@@ -463,6 +463,7 @@ textarea.code-input,
 #demo-project-select,
 #layout-preset-select {
   height: 22px;
+  max-width: 240px;
   padding: 0 22px 0 7px;
   border: 1px solid var(--viv-border);
   border-radius: 2px;
@@ -470,6 +471,9 @@ textarea.code-input,
   color: var(--viv-text-primary);
   font-size: 11.5px;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #demo-project-select:focus,

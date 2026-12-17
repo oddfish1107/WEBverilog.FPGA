@@ -766,7 +766,82 @@ function readTextFromTree(tree, relPath) {
   return null;
 }
 
+let _yosysWorker = null;
+let _yosysWorkerReqId = 0;
+
+function runYosysInBrowserWorker(script, filesTree, onProgress) {
+  return new Promise((resolve, reject) => {
+    try {
+      if (!_yosysWorker) {
+        const workerUrl = new URL('./yosys-worker.js', import.meta.url);
+        _yosysWorker = new Worker(workerUrl, { type: 'module' });
+      }
+      const id = ++_yosysWorkerReqId;
+      const localBundleUrl = new URL('../../vendor/yowasp-yosys/bundle.js', import.meta.url).href;
+
+      const onMsg = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.id !== id) return;
+        if (msg.type === 'progress') {
+          if (typeof onProgress === 'function') {
+            onProgress({
+              stage: msg.stage || 'yosys',
+              engine: 'yowasp-yosys-wasm',
+              percent: msg.percent,
+              message: msg.message,
+            });
+          }
+          return;
+        }
+        if (msg.type === 'done') {
+          _yosysWorker.removeEventListener('message', onMsg);
+          _yosysWorker.removeEventListener('error', onErr);
+          resolve({
+            ok: Boolean(msg.ok),
+            code: msg.exitCode ?? (msg.ok ? 0 : 1),
+            files: msg.outputFiles || {},
+            stdout: stripAnsi(msg.stdout || ''),
+            stderr: stripAnsi(msg.stderr || ''),
+            error: msg.error ? new Error(msg.error) : undefined,
+          });
+        }
+      };
+
+      const onErr = (err) => {
+        _yosysWorker?.removeEventListener('message', onMsg);
+        _yosysWorker?.removeEventListener('error', onErr);
+        _yosysWorker?.terminate?.();
+        _yosysWorker = null;
+        reject(new Error(err?.message || 'Yosys Web Worker failed to start'));
+      };
+
+      _yosysWorker.addEventListener('message', onMsg);
+      _yosysWorker.addEventListener('error', onErr);
+      _yosysWorker.postMessage({ id, script, filesTree, localBundleUrl });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 async function execYosysWasm(script, filesTree, onProgress) {
+  // In browser environments, run @yowasp/yosys inside a dedicated Module Web Worker
+  // so the 79 MB WASM download & XC7 synthesis NEVER freeze the Vivado UI main thread.
+  if (!isNodeEnv() && typeof Worker === 'function') {
+    try {
+      return await runYosysInBrowserWorker(script, filesTree, onProgress);
+    } catch {
+      // Fallback to direct main-thread execution if Module Worker is blocked
+    }
+  }
+
+  if (!isNodeEnv() && (typeof WebAssembly === 'undefined' || typeof WebAssembly.Suspending !== 'function')) {
+    const msg =
+      'Trình duyệt hiện tại chưa hỗ trợ WebAssembly JSPI (cần Chrome/Edge >= 137). ' +
+      'Hãy cập nhật trình duyệt hoặc dùng bản GitHub Codespaces / 1_CLICK_VIVADO_WEB.bat.';
+    return { ok: false, code: 1, files: {}, stdout: '', stderr: msg, error: new Error(msg) };
+  }
+
   const yosysMod = await loadYowaspYosys();
   const runYosys = yosysMod.runYosys || yosysMod.default?.runYosys;
   if (typeof runYosys !== 'function') {
@@ -827,7 +902,7 @@ async function execYosysWasm(script, filesTree, onProgress) {
 // ============================================================================
 
 const NOISY_INTERNAL_WARNINGS = [
-  /^Detected loop at /i,
+  /Detected loop at /i,
   /^Endpoint .* has no \(\* sta_arrival \*\) value/i,
   /^Cell type '.*' is not a black- nor white-box! Ignoring/i,
   /^Critical-path does not terminate in a recognised endpoint/i,

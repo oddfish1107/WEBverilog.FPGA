@@ -4,6 +4,24 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.1 — 2026-12-18 (Hotfix Trình Duyệt & UX WebAssembly)
+
+### 🚀 Cải tiến & Sửa lỗi lớn từ kiểm thử trực tiếp trên GitHub Pages
+- **Chống đơ trình duyệt 100% khi tổng hợp WebAssembly (`public/js/core/yosys-worker.js`):**
+  - Chuyển toàn bộ `@yowasp/yosys` WASM (~79 MB) sang chạy trong **Module Web Worker** tách biệt khỏi Main Thread UI — trình duyệt không còn bị treo/đứng hình 45–60s ở lần bấm *Run Synthesis* đầu tiên.
+  - Hiển thị trực tiếp tiến độ tải `%` (`Loading WASM 0% → 100%` + dung lượng MB) ngay trên góc phải & thanh trạng thái dưới cùng.
+  - Tự động kiểm tra hỗ trợ `WebAssembly.Suspending` (JSPI) của trình duyệt và thông báo rõ nếu trình duyệt cũ/Firefox/Safari chưa hỗ trợ (gợi ý dùng Chrome/Edge ≥ 137 hoặc bản Codespaces).
+- **1-Click `Set Top` & Hộp thoại tự động gán chân DRC (`public/js/ui/app-main.js`):**
+  - Thêm nút **`Set Top`** ngay cạnh từng module trong cây `Sources` (không cần mở Settings tìm chỗ đổi Top Module).
+  - Khi bấm *Open Hardware Manager* mà quên gán chân `.xdc`, tự bật hộp thoại **1-Click ✨ Auto-Assign Basys 3 Pins & Tiếp tục** thay vì dừng im lặng ở bảng Messages.
+- **Sửa lỗi log & giao diện gây hiểu nhầm:**
+  - Sửa log `[Bitgen]` in nhầm `(0 gates, 0 FFs)` → hiển thị đúng `numCombCells` & `numFfCells`.
+  - Sửa tiêu đề Hardware Manager bị lặp đuôi `.bit.bit`.
+  - Lọc bỏ cảnh báo nhiễu nội bộ `Detected loop at $auto$alumacc...` của Yosys khi tổng hợp bộ đếm cộng.
+  - Sửa dropdown chọn dự án mẫu (`#demo-project-select`) không bị tràn chữ xuống thanh công cụ.
+
+---
+
 ## v2025.2.0 — 2026-12-17 (Bản phát hành hoàn chỉnh — Verified End-to-End)
 
 ### ✨ Tính năng mới hoàn thiện

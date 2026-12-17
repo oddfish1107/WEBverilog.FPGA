@@ -831,7 +831,9 @@ class VivadoWebStudioApp {
             <div class="sources-node" data-open-file="${escapeHtml(m.file || designFiles[0]?.path || '')}" data-select-mod="${escapeHtml(m.name)}"
               style="padding:3px 6px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;${isTop ? 'font-weight:700;' : 'padding-left:18px;'}">
               <span>${isTop ? '🟩' : '🔹'} ${escapeHtml(m.name)} <span style="color:var(--viv-text-muted);font-weight:400;">(${escapeHtml((m.file || '').split('/').pop())})</span></span>
-              ${isTop ? '<span style="font-size:10px;padding:0 4px;border-radius:2px;background:var(--viv-green-bg);color:var(--viv-green-ok);">TOP</span>' : ''}
+              ${isTop
+                ? '<span style="font-size:10px;padding:0 4px;border-radius:2px;background:var(--viv-green-bg);color:var(--viv-green-ok);">TOP</span>'
+                : `<button type="button" class="vivado-btn" data-set-top="${escapeHtml(m.name)}" style="height:17px;padding:0 5px;font-size:9.5px;" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>`}
             </div>`;
         }).join('');
 
@@ -846,6 +848,19 @@ class VivadoWebStudioApp {
     }
 
     container.innerHTML = html;
+    container.querySelectorAll('[data-set-top]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const modName = btn.getAttribute('data-set-top');
+        if (!modName || !this.project) return;
+        this.project.topModule = modName;
+        this.resetDesignRuns();
+        this._refreshStaticAnalysis();
+        this._renderAllProjectViews();
+        this.tclConsole?.print(`INFO: [Project] Set Top Synthesis Module = "${modName}".`, 'info');
+      });
+    });
+
     container.querySelectorAll('[data-open-file]').forEach((el) => {
       el.addEventListener('click', () => {
         const fpath = el.getAttribute('data-open-file');
@@ -1340,6 +1355,13 @@ class VivadoWebStudioApp {
       const res = await runFullSynthesis(designFiles, xdcText, {
         topModule: this.project.topModule,
         preferBackend: this.backendInfo?.available === true,
+        onProgress: (ev) => {
+          if (!ev?.message) return;
+          if (ev.stage === 'fetch' && typeof ev.percent === 'number') {
+            this._updateTopStatusBadge(`Loading WASM ${ev.percent}%`, 'running');
+          }
+          this._setStatusHint(ev.message);
+        },
       });
 
       this.synthesisResult = res;
@@ -1435,10 +1457,35 @@ class VivadoWebStudioApp {
       this._updateTopStatusBadge(`DRC Failed (${blockingErrors.length} Errors)`, 'err');
       this.activateDockPanel('dock-messages');
       this.tclConsole?.print(
-        `ERROR: [DRC] Implementation blocked by ${blockingErrors.length} pin/IOSTANDARD error(s). Open I/O Pin Planner and click "Auto-Assign Basys 3 Pins".`,
+        `ERROR: [DRC] Implementation blocked by ${blockingErrors.length} pin/IOSTANDARD error(s). Auto-assigning Basys 3 pins...`,
         'error'
       );
-      return false;
+      // Offer immediate 1-click Auto-Assign Basys 3 Pins modal so users never get stuck on UCIO-1/NSTD-1
+      const autoFixed = await new Promise((resolve) => {
+        this._openModal(
+          `Vivado DRC Blocked (${blockingErrors.length} Unconstrained Port Errors)`,
+          `<p>Top module <strong>${escapeHtml(this.project.topModule)}</strong> có <strong>${blockingErrors.length}</strong> lỗi gán chân (<code>DRC UCIO-1 / NSTD-1</code>) trong <code>constraints/basys3.xdc</code>.</p>
+           <p>Bấm nút bên dưới để tự động gán chuẩn toàn bộ chân <strong>Digilent Basys 3 (xc7a35tcpg236-1)</strong> và tiếp tục chạy ngay:</p>`,
+          [
+            { label: 'Để tôi tự sửa XDC', onClick: () => resolve(false) },
+            {
+              label: '✨ Auto-Assign Basys 3 Pins & Tiếp tục',
+              primary: true,
+              onClick: () => {
+                const assigned = autoAssignBasys3Pins(this._getTopPorts());
+                const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+                this._setProjectXdcText(xdc);
+                this._refreshPinPlannerAndDrc();
+                this.tclConsole?.print('INFO: [DRC] Auto-assigned Basys 3 pins to constraints/basys3.xdc.', 'info');
+                resolve(true);
+              },
+            },
+          ]
+        );
+      });
+      if (!autoFixed) return false;
+      const recheck = this._refreshPinPlannerAndDrc();
+      if (recheck.drc.filter((d) => d.severity === 'ERROR').length > 0) return false;
     }
 
     this.implComplete = true;
@@ -1477,13 +1524,15 @@ class VivadoWebStudioApp {
     this.bitstreamReady = true;
 
     this.virtualBoard?.attachSimulator(sim, this.synthesisResult);
-    this.virtualBoard?.setBitfileLoaded(true, `${this.project.topModule}.bit`);
+    this.virtualBoard?.setBitfileLoaded(true, this.project.topModule);
     this.virtualBoard?.setTurboMode?.(Boolean(this.project.recommendedTurbo));
 
     this._updateTopStatusBadge('Bitstream Ready', 'ok');
     this._renderAllProjectViews();
+    const nGates = sim.info?.numCombCells ?? sim.info?.cells ?? 0;
+    const nFfs = sim.info?.numFfCells ?? sim.info?.ffs ?? 0;
     this.tclConsole?.print(
-      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to JIT (${sim.info?.cells || 0} gates, ${sim.info?.ffs || 0} FFs). Ready to run on Virtual Basys 3!`,
+      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to JIT (${nGates} gates, ${nFfs} FFs). Ready to run on Virtual Basys 3!`,
       'info'
     );
     return true;
