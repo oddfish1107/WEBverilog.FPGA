@@ -44,9 +44,12 @@ import {
   DEFAULT_DEMO_PROJECT_ID,
   getDemoProjectById,
 } from '../examples/demo-projects.js';
+import { VivadoContextMenu } from './vivado-context-menu.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
+const ALL_SOURCE_GROUP_KEYS = ['design', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
+const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|txt)$/i;
 
 /* ----------------------------------------------------------------------------
  * Utility Helpers
@@ -106,6 +109,29 @@ function getFileCategory(file) {
   return 'verilog';
 }
 
+function detectImportCategory(fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.xdc')) return 'xdc';
+  if (/(^|\/)(sim\/|tb_)|_tb\.|testbench/i.test(lower)) return 'sim';
+  return 'verilog';
+}
+
+function extractFirstModuleName(sourceText) {
+  if (typeof sourceText !== 'string' || !sourceText) return '';
+  const cleaned = sourceText
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
+  const m = /\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)/.exec(cleaned);
+  return m ? m[1] : '';
+}
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 /* ----------------------------------------------------------------------------
  * Vivado 2025.2 Web Application Class
  * -------------------------------------------------------------------------- */
@@ -118,6 +144,8 @@ class VivadoWebStudioApp {
     this.activeDockPanel = 'dock-runs';
     this.sourcesView = 'hierarchy';
     this.sourcesExpanded = true;
+    this.selectedSourcePath = null;
+    this.collapsedSourceGroups = new Set();
     this.summaryView = 'overview';
 
     this.backendInfo = { available: false, engines: {} };
@@ -147,6 +175,7 @@ class VivadoWebStudioApp {
     this.uartTerminal = null;
     this.pmodInspector = null;
     this.jitSim = null;
+    this.contextMenu = null;
 
     // Editor DOM refs
     this.editorTextarea = null;
@@ -163,9 +192,11 @@ class VivadoWebStudioApp {
     this._bindWorkspaceTabs();
     this._bindBottomDockTabs();
     this._bindSourcesPane();
+    this._bindDragAndDropImport();
     this._bindMessagesFilters();
     this._bindResizers();
     this._bindKeyboardShortcuts();
+    this._initContextMenu();
 
     // Load default project (restoring local edits if present)
     this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
@@ -477,6 +508,9 @@ class VivadoWebStudioApp {
         ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
         ta.selectionStart = ta.selectionEnd = start + 2;
         ta.dispatchEvent(new Event('input'));
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        this.editorAction('toggleComment');
       }
     });
 
@@ -499,7 +533,7 @@ class VivadoWebStudioApp {
       gutter.style.fontSize = px;
     });
 
-    $('btn-editor-add-file')?.addEventListener('click', () => this._openAddSourceModal());
+    $('btn-editor-add-file')?.addEventListener('click', () => this._openAddSourceModal('create'));
     $('btn-editor-lint')?.addEventListener('click', () => this.runLinterFlow());
   }
 
@@ -577,6 +611,7 @@ class VivadoWebStudioApp {
     if (primaryV) this.openTabs.push(primaryV.path);
     if (xdcFile && xdcFile.path !== primaryV?.path) this.openTabs.push(xdcFile.path);
     this.activeFilePath = primaryV?.path || null;
+    this.selectedSourcePath = this.activeFilePath;
 
     this._refreshStaticAnalysis();
     this._renderAllProjectViews();
@@ -678,6 +713,7 @@ class VivadoWebStudioApp {
     if (!file) return;
     if (!this.openTabs.includes(filePath)) this.openTabs.push(filePath);
     this.activeFilePath = filePath;
+    this.selectedSourcePath = filePath;
     this.activateWorkspacePanel('panel-editor');
     this._renderEditorTabs();
     this._renderEditorContent();
@@ -777,28 +813,41 @@ class VivadoWebStudioApp {
     const xdcFiles = this.project.files.filter((f) => getFileCategory(f) === 'xdc');
     const simFiles = this.project.files.filter((f) => getFileCategory(f) === 'sim');
 
-    const matchesQuery = (txt) => !query || txt.toLowerCase().includes(query);
+    const matchesQuery = (txt) => !query || String(txt || '').toLowerCase().includes(query);
 
-    const makeGroup = (title, count, itemsHtml) => `
-      <div class="sources-group" style="margin-bottom:4px;">
-        <div class="sources-group-title" style="padding:3px 6px;font-weight:600;color:var(--viv-text-primary);display:flex;align-items:center;gap:5px;">
-          <span>${this.sourcesExpanded ? '▾' : '▸'}</span>
+    const makeGroup = (groupKey, title, count, itemsHtml) => {
+      const isCollapsed = this.collapsedSourceGroups.has(groupKey);
+      return `
+      <div class="sources-group${isCollapsed ? ' is-collapsed' : ''}" data-source-group="${escapeHtml(groupKey)}">
+        <div class="sources-group-title" data-source-group="${escapeHtml(groupKey)}" role="button" aria-expanded="${isCollapsed ? 'false' : 'true'}">
+          <span class="sources-chevron${isCollapsed ? ' is-collapsed' : ''}" aria-hidden="true">▾</span>
           <span>📁 ${escapeHtml(title)} (${count})</span>
         </div>
-        <div class="sources-group-items" style="display:${this.sourcesExpanded ? 'block' : 'none'};padding-left:16px;">
+        <div class="sources-group-items${isCollapsed ? ' is-collapsed' : ''}">
           ${itemsHtml || '<div style="padding:2px 6px;color:var(--viv-text-muted);font-style:italic;">(empty)</div>'}
         </div>
-      </div>
-    `;
+      </div>`;
+    };
+
+    const renderDeleteBtn = (filePath) => {
+      if (!filePath) return '';
+      return `<button type="button" class="sources-delete-btn" data-delete-file="${escapeHtml(filePath)}" title="Remove ${escapeHtml(filePath)} from project (Del)" aria-label="Remove ${escapeHtml(filePath)} from project">🗑</button>`;
+    };
 
     const renderFileRow = (f, icon, badge = '') => {
       if (!matchesQuery(f.path)) return '';
-      const active = f.path === this.activeFilePath;
+      const cat = getFileCategory(f);
+      const isSelected = f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath);
       return `
-        <div class="sources-node" data-open-file="${escapeHtml(f.path)}"
-          style="padding:3px 6px;cursor:pointer;border-radius:2px;display:flex;align-items:center;justify-content:space-between;gap:6px;background:${active ? 'var(--viv-bg-row-selected)' : 'transparent'};">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${icon} ${escapeHtml(f.path)}${f.dirty ? ' ●' : ''}</span>
-          ${badge ? `<span style="font-size:10px;padding:0 4px;border-radius:2px;background:var(--viv-accent-soft);color:var(--viv-link);font-weight:700;">${escapeHtml(badge)}</span>` : ''}
+        <div class="sources-node${isSelected ? ' is-selected active' : ''}"
+          data-open-file="${escapeHtml(f.path)}"
+          data-file-path="${escapeHtml(f.path)}"
+          data-file-category="${escapeHtml(cat)}">
+          <span class="sources-node-label" title="${escapeHtml(f.path)}">${icon} ${escapeHtml(f.path)}${f.dirty ? ' ●' : ''}</span>
+          <span class="sources-node-actions">
+            ${badge ? `<span style="font-size:10px;padding:0 4px;border-radius:2px;background:var(--viv-accent-soft);color:var(--viv-link);font-weight:700;">${escapeHtml(badge)}</span>` : ''}
+            ${renderDeleteBtn(f.path)}
+          </span>
         </div>`;
     };
 
@@ -806,16 +855,19 @@ class VivadoWebStudioApp {
     if (this.sourcesView === 'compile-order') {
       const ordered = [...designFiles, ...xdcFiles, ...simFiles];
       html = makeGroup(
+        'compile',
         'Compile Order (Synthesis & Simulation)',
         ordered.length,
         ordered.map((f, i) => renderFileRow(f, `${i + 1}.`, getFileCategory(f).toUpperCase())).join('')
       );
     } else if (this.sourcesView === 'libraries') {
       html = makeGroup(
+        'lib_default',
         'xil_defaultlib',
         designFiles.length + simFiles.length,
         [...designFiles, ...simFiles].map((f) => renderFileRow(f, '📄', getFileCategory(f) === 'sim' ? 'SIM' : 'SYNTH')).join('')
       ) + makeGroup(
+        'lib_constrs',
         'constrs_1',
         xdcFiles.length,
         xdcFiles.map((f) => renderFileRow(f, '📌', 'XDC')).join('')
@@ -823,49 +875,101 @@ class VivadoWebStudioApp {
     } else {
       // Hierarchy view
       const topModName = this.project.topModule;
-      const modRows = (this.analysis?.modules || [])
+      const representedFiles = new Set();
+      const parsedMods = this.analysis?.modules || [];
+      for (const m of parsedMods) {
+        if (m.file) representedFiles.add(m.file);
+      }
+
+      const modRows = parsedMods
         .filter((m) => matchesQuery(m.name) || matchesQuery(m.file || ''))
         .map((m) => {
           const isTop = m.name === topModName;
+          const filePath = m.file || designFiles[0]?.path || '';
+          const fileObj = designFiles.find((f) => f.path === filePath);
+          const isSelected = filePath && (filePath === this.selectedSourcePath || (!this.selectedSourcePath && filePath === this.activeFilePath));
           return `
-            <div class="sources-node" data-open-file="${escapeHtml(m.file || designFiles[0]?.path || '')}" data-select-mod="${escapeHtml(m.name)}"
-              style="padding:3px 6px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;${isTop ? 'font-weight:700;' : 'padding-left:18px;'}">
-              <span>${isTop ? '🟩' : '🔹'} ${escapeHtml(m.name)} <span style="color:var(--viv-text-muted);font-weight:400;">(${escapeHtml((m.file || '').split('/').pop())})</span></span>
-              ${isTop
-                ? '<span style="font-size:10px;padding:0 4px;border-radius:2px;background:var(--viv-green-bg);color:var(--viv-green-ok);">TOP</span>'
-                : `<button type="button" class="vivado-btn" data-set-top="${escapeHtml(m.name)}" style="height:17px;padding:0 5px;font-size:9.5px;" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>`}
+            <div class="sources-node${isSelected ? ' is-selected active' : ''}"
+              data-open-file="${escapeHtml(filePath)}"
+              data-file-path="${escapeHtml(filePath)}"
+              data-file-category="verilog"
+              data-select-mod="${escapeHtml(m.name)}"
+              style="${isTop ? 'font-weight:700;' : 'padding-left:16px;'}">
+              <span class="sources-node-label" title="${escapeHtml(filePath)}">${isTop ? '🟩' : '🔹'} ${escapeHtml(m.name)} <span style="color:var(--viv-text-muted);font-weight:400;">(${escapeHtml((filePath || '').split('/').pop())})${fileObj?.dirty ? ' ●' : ''}</span></span>
+              <span class="sources-node-actions">
+                ${isTop
+                  ? '<span class="tree-badge-top">TOP</span>'
+                  : `<button type="button" class="vivado-btn sources-set-top-btn" data-set-top="${escapeHtml(m.name)}" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>`}
+                ${renderDeleteBtn(filePath)}
+              </span>
             </div>`;
         }).join('');
 
-      const designRows = modRows || designFiles.map((f) => renderFileRow(f, '📄')).join('');
+      // Always include every .v/.sv design file even if it has syntax errors or 0 parsed modules yet
+      const unparsedDesignRows = designFiles
+        .filter((f) => !representedFiles.has(f.path))
+        .map((f) => renderFileRow(f, '📄', 'HDL'))
+        .join('');
+
+      const designRows = (modRows + unparsedDesignRows) || designFiles.map((f) => renderFileRow(f, '📄')).join('');
       const xdcRows = xdcFiles.map((f) => renderFileRow(f, '📌', 'Active')).join('');
-      const simRows = simFiles.map((f) => renderFileRow(f, '🧪', f.path.includes(this.project.simTop) ? 'SIM TOP' : '')).join('');
+      const simRows = simFiles.map((f) => {
+        const isSimTop = Boolean(
+          this.project.simTop &&
+          (extractFirstModuleName(f.content) === this.project.simTop || f.path.includes(this.project.simTop))
+        );
+        return renderFileRow(f, '🧪', isSimTop ? 'SIM TOP' : '');
+      }).join('');
 
       html =
-        makeGroup('Design Sources', designFiles.length, designRows) +
-        makeGroup('Constraints (constrs_1)', xdcFiles.length, xdcRows) +
-        makeGroup('Simulation Sources (sim_1)', simFiles.length, simRows);
+        makeGroup('design', 'Design Sources', designFiles.length, designRows) +
+        makeGroup('constraints', 'Constraints (constrs_1)', xdcFiles.length, xdcRows) +
+        makeGroup('sim', 'Simulation Sources (sim_1)', simFiles.length, simRows);
     }
 
     container.innerHTML = html;
+
+    // Collapsible Sources group headers
+    container.querySelectorAll('.sources-group-title[data-source-group]').forEach((hdr) => {
+      hdr.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = hdr.getAttribute('data-source-group');
+        if (!key) return;
+        if (this.collapsedSourceGroups.has(key)) this.collapsedSourceGroups.delete(key);
+        else this.collapsedSourceGroups.add(key);
+        this.sourcesExpanded = this.collapsedSourceGroups.size < ALL_SOURCE_GROUP_KEYS.length;
+        this._renderSourcesTree();
+      });
+    });
+
+    // Inline Delete buttons
+    container.querySelectorAll('[data-delete-file]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const fpath = btn.getAttribute('data-delete-file');
+        if (fpath) this.deleteFileFromProject(fpath);
+      });
+    });
+
+    // Inline Set Top buttons
     container.querySelectorAll('[data-set-top]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const modName = btn.getAttribute('data-set-top');
-        if (!modName || !this.project) return;
-        this.project.topModule = modName;
-        this.resetDesignRuns();
-        this._refreshStaticAnalysis();
-        this._renderAllProjectViews();
-        this.tclConsole?.print(`INFO: [Project] Set Top Synthesis Module = "${modName}".`, 'info');
+        if (modName) this.setTopModule(modName);
       });
     });
 
+    // File / Module selection & open
     container.querySelectorAll('[data-open-file]').forEach((el) => {
       el.addEventListener('click', () => {
-        const fpath = el.getAttribute('data-open-file');
+        const fpath = el.getAttribute('data-file-path') || el.getAttribute('data-open-file');
         const modName = el.getAttribute('data-select-mod');
-        if (fpath) this.openFileInEditor(fpath);
+        if (fpath) {
+          this.selectedSourcePath = fpath;
+          this.openFileInEditor(fpath);
+          $('sources-tree')?.focus({ preventScroll: true });
+        }
         if (modName) {
           const mod = this.analysis?.modules?.find((m) => m.name === modName);
           if (mod) {
@@ -883,6 +987,552 @@ class VivadoWebStudioApp {
           }
         }
       });
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+   * Sources File Manager (Delete, Rename, Duplicate, Download, Local Import)
+   * ------------------------------------------------------------------------ */
+  setTopModule(modName) {
+    if (!modName || !this.project) return;
+    this.project.topModule = modName;
+    this.resetDesignRuns();
+    this._refreshStaticAnalysis();
+    this._renderAllProjectViews();
+    this._renderBlockDesignCanvas();
+    this.saveProjectToStorage();
+    this.tclConsole?.print(`INFO: [Project] Set Top Synthesis Module = "${modName}".`, 'info');
+  }
+
+  setSimTop(simTopName) {
+    if (!simTopName || !this.project) return;
+    this.project.simTop = simTopName;
+    this._renderAllProjectViews();
+    this.saveProjectToStorage();
+    this.tclConsole?.print(`INFO: [Project] Set Simulation Top Module = "${simTopName}".`, 'info');
+  }
+
+  async deleteFileFromProject(filePath, { skipConfirm = false } = {}) {
+    if (!this.project || !filePath) return false;
+    const file = this.project.files.find((f) => f.path === filePath);
+    if (!file) return false;
+
+    const isLastFile = this.project.files.length <= 1;
+    const hadTopModule = Boolean(
+      this.project.topModule &&
+      (this.analysis?.modules || []).some((m) => m.file === filePath && m.name === this.project.topModule)
+    );
+
+    if (!skipConfirm) {
+      const confirmed = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        this._openModal(
+          'Remove Source File from Project',
+          `
+            <p style="margin:0 0 8px 0;">Remove <code class="mono" style="font-weight:700;">${escapeHtml(filePath)}</code> from project <strong>${escapeHtml(this.project.name)}</strong>?</p>
+            ${hadTopModule ? `<p style="margin:0 0 6px 0;color:var(--viv-amber-warn);">⚠ This file contains the current Top Module (<code>${escapeHtml(this.project.topModule)}</code>). Top Module will be updated automatically to the best remaining module.</p>` : ''}
+            ${isLastFile ? `<p style="margin:0;color:var(--viv-amber-warn);">⚠ This is the last file in the project. You can import or create new files at any time via <strong>Add Sources (+)</strong> or drag-and-drop.</p>` : ''}
+          `,
+          [
+            { label: 'Cancel', onClick: () => finish(false) },
+            { label: '🗑 Remove File', primary: true, onClick: () => finish(true) },
+          ],
+          { onClose: () => finish(false) }
+        );
+      });
+      if (!confirmed) return false;
+    }
+
+    const deletedCat = getFileCategory(file);
+    const deletedModName = extractFirstModuleName(file.content);
+    const hadSimTop = deletedCat === 'sim' && Boolean(
+      this.project.simTop &&
+      (this.project.simTop === deletedModName || filePath.includes(this.project.simTop))
+    );
+
+    // Remove from project files and open tabs
+    this.project.files = this.project.files.filter((f) => f.path !== filePath);
+    this.openTabs = this.openTabs.filter((p) => p !== filePath);
+
+    if (this.activeFilePath === filePath) {
+      this.activeFilePath = this.openTabs[this.openTabs.length - 1] || this.project.files[0]?.path || null;
+      if (this.activeFilePath && !this.openTabs.includes(this.activeFilePath)) {
+        this.openTabs.push(this.activeFilePath);
+      }
+    }
+    if (this.selectedSourcePath === filePath) {
+      this.selectedSourcePath = this.activeFilePath;
+    }
+
+    // Re-analyze remaining Verilog design sources & auto-update topModule
+    const remainingDesign = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
+    try {
+      this.analysis = analyzeVerilogSources(remainingDesign);
+    } catch {
+      this.analysis = { modules: [], topModule: '', hierarchy: {} };
+    }
+    const topStillExists = Boolean(
+      this.project.topModule &&
+      (this.analysis?.modules || []).some((m) => m.name === this.project.topModule)
+    );
+    if (hadTopModule || !topStillExists) {
+      this.project.topModule = this.analysis?.topModule || this.analysis?.modules?.[0]?.name || '';
+    }
+
+    // Auto-update simTop if deleted file was simTop
+    const remainingSim = this.project.files.filter((f) => getFileCategory(f) === 'sim');
+    const simTopStillExists = Boolean(
+      this.project.simTop &&
+      remainingSim.some((f) => extractFirstModuleName(f.content) === this.project.simTop || f.path.includes(this.project.simTop))
+    );
+    if (hadSimTop || !simTopStillExists) {
+      const firstSim = remainingSim[0];
+      this.project.simTop = firstSim
+        ? (extractFirstModuleName(firstSim.content) || firstSim.path.split('/').pop().replace(/\.[^.]+$/, ''))
+        : '';
+    }
+
+    this.resetDesignRuns();
+    this._refreshStaticAnalysis();
+    this._renderEditorTabs();
+    this._renderEditorContent();
+    this._renderBlockDesignCanvas();
+    this.saveProjectToStorage();
+
+    this.tclConsole?.print(
+      `INFO: [Project] Removed "${filePath}" from project "${this.project.name}" (top: ${this.project.topModule || 'none'}).`,
+      'info'
+    );
+    this._setStatusHint(`Removed "${filePath}" from project.`);
+    return true;
+  }
+
+  renameFileInProject(filePath) {
+    if (!this.project || !filePath) return;
+    const file = this.project.files.find((f) => f.path === filePath);
+    if (!file) return;
+
+    const doRename = (close) => {
+      const inputEl = $('rename-file-input');
+      const errEl = $('rename-file-error');
+      const nextPath = (inputEl?.value || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!nextPath) {
+        if (errEl) errEl.textContent = 'File path cannot be empty.';
+        return true;
+      }
+      if (nextPath === filePath) return false;
+      if (this.project.files.some((f) => f !== file && f.path === nextPath)) {
+        if (errEl) errEl.textContent = `A file named "${nextPath}" already exists in this project.`;
+        return true;
+      }
+
+      file.path = nextPath;
+      file.type = getFileCategory({ path: nextPath });
+      file.dirty = true;
+      this.openTabs = this.openTabs.map((p) => (p === filePath ? nextPath : p));
+      if (this.activeFilePath === filePath) this.activeFilePath = nextPath;
+      if (this.selectedSourcePath === filePath) this.selectedSourcePath = nextPath;
+
+      this.resetDesignRuns();
+      this._refreshStaticAnalysis();
+      this._renderEditorTabs();
+      this._renderEditorContent();
+      this._renderBlockDesignCanvas();
+      this.saveProjectToStorage();
+      this.tclConsole?.print(`INFO: [Project] Renamed "${filePath}" -> "${nextPath}".`, 'info');
+      this._setStatusHint(`Renamed "${filePath}" to "${nextPath}".`);
+      if (typeof close === 'function') close();
+      return false;
+    };
+
+    const modal = this._openModal(
+      'Rename Source File',
+      `
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <label for="rename-file-input">New project path (e.g. <code>src/my_mod.v</code>, <code>sim/tb_mod.v</code>, <code>constraints/basys3.xdc</code>):</label>
+          <input id="rename-file-input" type="text" value="${escapeHtml(filePath)}" style="width:100%;padding:6px 8px;font-family:var(--viv-font-mono);border:1px solid var(--viv-border-strong);border-radius:2px;background:var(--viv-bg-input);" />
+          <div id="rename-file-error" style="color:var(--viv-red-err);font-size:11px;min-height:14px;"></div>
+        </div>
+      `,
+      [
+        { label: 'Cancel' },
+        { label: 'Rename', primary: true, onClick: (close) => doRename(close) },
+      ]
+    );
+
+    const inputEl = $('rename-file-input');
+    if (inputEl) {
+      inputEl.focus();
+      const slashIdx = filePath.lastIndexOf('/');
+      const dotIdx = filePath.lastIndexOf('.');
+      const selStart = slashIdx >= 0 ? slashIdx + 1 : 0;
+      const selEnd = dotIdx > selStart ? dotIdx : filePath.length;
+      inputEl.setSelectionRange(selStart, selEnd);
+      inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          doRename(modal?.close);
+        }
+      });
+    }
+  }
+
+  duplicateFileInProject(filePath) {
+    if (!this.project || !filePath) return null;
+    const file = this.project.files.find((f) => f.path === filePath);
+    if (!file) return null;
+
+    const slashIdx = filePath.lastIndexOf('/');
+    const dir = slashIdx >= 0 ? filePath.slice(0, slashIdx + 1) : '';
+    const base = slashIdx >= 0 ? filePath.slice(slashIdx + 1) : filePath;
+    const dotIdx = base.lastIndexOf('.');
+    const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+    const ext = dotIdx > 0 ? base.slice(dotIdx) : '';
+
+    let candidate = `${dir}${stem}_copy${ext}`;
+    let n = 2;
+    while (this.project.files.some((f) => f.path === candidate)) {
+      candidate = `${dir}${stem}_copy${n}${ext}`;
+      n++;
+    }
+
+    const clone = {
+      path: candidate,
+      type: file.type || getFileCategory(file),
+      content: file.content || '',
+      dirty: true,
+    };
+    this.project.files.push(clone);
+    this._refreshStaticAnalysis();
+    this._renderBlockDesignCanvas();
+    this.openFileInEditor(candidate);
+    this.saveProjectToStorage();
+    this.tclConsole?.print(`INFO: [Project] Duplicated "${filePath}" -> "${candidate}".`, 'info');
+    return candidate;
+  }
+
+  downloadSingleFile(filePath) {
+    if (!this.project) return;
+    const file = this.project.files.find((f) => f.path === filePath) || this._getActiveFile();
+    if (!file) return;
+    const base = file.path.split('/').pop() || 'source.v';
+    downloadTextFile(base, file.content || '');
+    this.tclConsole?.print(`INFO: [Export] Downloaded "${file.path}".`, 'info');
+  }
+
+  async importLocalFiles(inputItems, { setTopIfSingle = true, defaultCategory = null } = {}) {
+    if (!this.project || !inputItems) return [];
+    const rawList = Array.from(inputItems);
+    if (rawList.length === 0) return [];
+
+    const importedPaths = [];
+    const importedDesignFiles = [];
+    const importedSimFiles = [];
+    const skippedNames = [];
+
+    for (const entry of rawList) {
+      const fileObj = entry instanceof File ? entry : entry?.file;
+      if (!fileObj || typeof fileObj.text !== 'function') continue;
+
+      const rawName = String(fileObj.name || '').trim();
+      if (!rawName || !IMPORTABLE_EXT_RE.test(rawName)) {
+        skippedNames.push(rawName || '(unknown)');
+        continue;
+      }
+
+      const explicitCat = entry instanceof File ? null : entry?.category;
+      const category = explicitCat || (rawName.toLowerCase().endsWith('.xdc') ? 'xdc' : (defaultCategory || detectImportCategory(rawName)));
+      const rawText = await fileObj.text();
+      const content = rawText.replace(/^\uFEFF/, '');
+
+      if (category === 'xdc') {
+        this._setProjectXdcText(content);
+        const xdcPath = this._getProjectXdcFile()?.path || 'constraints/basys3.xdc';
+        importedPaths.push(xdcPath);
+        this.tclConsole?.print(
+          `INFO: [Import] Updated "${xdcPath}" from local file "${rawName}" (${formatFileSize(content.length)}).`,
+          'info'
+        );
+      } else {
+        const cleanBase = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+        const prefix = category === 'sim' ? 'sim/' : 'src/';
+        const targetPath = cleanBase.includes('/') ? cleanBase : prefix + cleanBase;
+
+        const existing = this.project.files.find((f) => f.path === targetPath);
+        let fileRec;
+        if (existing) {
+          existing.content = content;
+          existing.type = category;
+          existing.dirty = true;
+          fileRec = existing;
+        } else {
+          fileRec = { path: targetPath, type: category, content, dirty: true };
+          this.project.files.push(fileRec);
+        }
+        importedPaths.push(targetPath);
+        if (category === 'verilog') importedDesignFiles.push(fileRec);
+        else if (category === 'sim') importedSimFiles.push(fileRec);
+
+        this.tclConsole?.print(
+          `INFO: [Import] ${existing ? 'Replaced' : 'Added'} "${targetPath}" (${formatFileSize(content.length)}).`,
+          'info'
+        );
+      }
+    }
+
+    if (skippedNames.length > 0) {
+      this.tclConsole?.print(
+        `WARNING: [Import] Skipped unsupported file(s): ${skippedNames.join(', ')} (supported: .v, .sv, .vh, .xdc, .mem, .hex, .txt).`,
+        'warning'
+      );
+    }
+
+    if (importedPaths.length === 0) return [];
+
+    // Update topModule if requested and imported Verilog defines a single/clear top module
+    if (setTopIfSingle && importedDesignFiles.length > 0) {
+      try {
+        const impAnalysis = analyzeVerilogSources(importedDesignFiles);
+        if (impAnalysis?.modules?.length === 1) {
+          this.project.topModule = impAnalysis.modules[0].name;
+          this.tclConsole?.print(
+            `INFO: [Import] Automatically set Top Module = "${this.project.topModule}".`,
+            'info'
+          );
+        } else if (impAnalysis?.topModule && !this.project.topModule) {
+          this.project.topModule = impAnalysis.topModule;
+        }
+      } catch {
+        /* fallback to static analysis below */
+      }
+    }
+
+    // Update simTop if a testbench was imported
+    if (importedSimFiles.length > 0) {
+      const simMod = extractFirstModuleName(importedSimFiles[0].content);
+      if (simMod) {
+        this.project.simTop = simMod;
+        this.tclConsole?.print(`INFO: [Import] Updated Simulation Top = "${simMod}".`, 'info');
+      }
+    }
+
+    this.resetDesignRuns();
+    this._refreshStaticAnalysis();
+    this._renderBlockDesignCanvas();
+
+    const firstOpen = importedDesignFiles[0]?.path || importedPaths[0];
+    if (firstOpen) {
+      this.openFileInEditor(firstOpen);
+    }
+    this.saveProjectToStorage();
+    this._setStatusHint(`Imported ${importedPaths.length} file(s): ${importedPaths.map((p) => p.split('/').pop()).join(', ')}`);
+    return importedPaths;
+  }
+
+  async _copyTextToClipboard(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* fallback below */
+    }
+    try {
+      const tmp = document.createElement('textarea');
+      tmp.value = text;
+      tmp.style.cssText = 'position:fixed;left:-9999px;top:-9999px;';
+      document.body.appendChild(tmp);
+      tmp.select();
+      const ok = document.execCommand('copy');
+      tmp.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async editorAction(action) {
+    const ta = this.editorTextarea;
+    if (!ta) return;
+    ta.focus();
+
+    const start = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? start;
+    const value = ta.value || '';
+
+    if (action === 'selectAll') {
+      ta.setSelectionRange(0, value.length);
+      return;
+    }
+
+    if (action === 'copy') {
+      const selected = start !== end ? value.slice(start, end) : (() => {
+        const ls = value.lastIndexOf('\n', start - 1) + 1;
+        const le = value.indexOf('\n', start);
+        return value.slice(ls, le === -1 ? value.length : le);
+      })();
+      if (selected) {
+        await this._copyTextToClipboard(selected);
+        this._setStatusHint('Copied text to clipboard.');
+      }
+      return;
+    }
+
+    if (action === 'cut') {
+      if (start === end) return;
+      const selected = value.slice(start, end);
+      await this._copyTextToClipboard(selected);
+      ta.value = value.slice(0, start) + value.slice(end);
+      ta.setSelectionRange(start, start);
+      ta.dispatchEvent(new Event('input'));
+      this._setStatusHint('Cut selection to clipboard.');
+      return;
+    }
+
+    if (action === 'paste') {
+      let clip = '';
+      try {
+        if (navigator.clipboard?.readText) {
+          clip = await navigator.clipboard.readText();
+        }
+      } catch {
+        this._setStatusHint('Clipboard paste blocked by browser permission — use Ctrl+V directly.');
+        return;
+      }
+      if (typeof clip === 'string' && clip.length > 0) {
+        ta.value = value.slice(0, start) + clip + value.slice(end);
+        const caret = start + clip.length;
+        ta.setSelectionRange(caret, caret);
+        ta.dispatchEvent(new Event('input'));
+      }
+      return;
+    }
+
+    if (action === 'toggleComment') {
+      const activeFile = this._getActiveFile();
+      const isXdc = activeFile && getFileCategory(activeFile) === 'xdc';
+      const prefix = isXdc ? '# ' : '// ';
+      const prefixRe = isXdc ? /^(\s*)#\s?/ : /^(\s*)\/\/\s?/;
+
+      const lineStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      let lineEnd = value.indexOf('\n', end);
+      if (lineEnd === -1) lineEnd = value.length;
+      if (end > start && value[end - 1] === '\n') {
+        lineEnd = end - 1;
+      }
+
+      const block = value.slice(lineStart, lineEnd);
+      const lines = block.split('\n');
+      const nonEmpty = lines.filter((l) => l.trim().length > 0);
+      const allCommented = nonEmpty.length > 0 && nonEmpty.every((l) => prefixRe.test(l));
+
+      const updatedLines = lines.map((line) => {
+        if (line.trim().length === 0) return line;
+        if (allCommented) return line.replace(prefixRe, '$1');
+        return line.replace(/^(\s*)/, `$1${prefix}`);
+      });
+
+      const nextBlock = updatedLines.join('\n');
+      ta.value = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      ta.setSelectionRange(lineStart, lineStart + nextBlock.length);
+      ta.dispatchEvent(new Event('input'));
+    }
+  }
+
+  hwAction(action) {
+    const board = this.virtualBoard;
+    if (!board) return;
+    switch (action) {
+      case 'toggleRun':
+        if (board.running) {
+          board.pause();
+        } else if (!this.bitstreamReady) {
+          this.openHardwareManagerFlow({ autoProgram: true });
+        } else {
+          board.start();
+        }
+        break;
+      case 'step1':
+        board.step?.(1);
+        break;
+      case 'reset':
+        board.reset?.();
+        break;
+      case 'toggleBounce':
+        board.setBounceEnabled?.(!board.bounceEnabled);
+        break;
+      case 'toggleTurbo':
+        board.setTurboMode?.(!board.turboMode);
+        break;
+      default:
+        break;
+    }
+  }
+
+  _initContextMenu() {
+    this.contextMenu = new VivadoContextMenu($('vivado-app') || document.body, {
+      getState: () => ({
+        project: this.project,
+        activeFilePath: this.activeFilePath,
+        synthesisResult: this.synthesisResult,
+      }),
+      openFile: (filePath) => this.openFileInEditor(filePath),
+      setTopModule: (modName) => this.setTopModule(modName),
+      setSimTop: (simTopName) => this.setSimTop(simTopName),
+      renameFile: (filePath) => this.renameFileInProject(filePath),
+      duplicateFile: (filePath) => this.duplicateFileInProject(filePath),
+      downloadFile: (filePath) => this.downloadSingleFile(filePath),
+      deleteFile: (filePath) => this.deleteFileFromProject(filePath),
+      openImportModal: (defaultCategory) => this._openAddSourceModal('import', defaultCategory || 'verilog'),
+      openCreateModal: (defaultCategory) => this._openAddSourceModal('create', defaultCategory || 'verilog'),
+      expandAllSources: () => {
+        this.collapsedSourceGroups.clear();
+        this.sourcesExpanded = true;
+        this._renderSourcesTree();
+      },
+      collapseAllSources: () => {
+        ALL_SOURCE_GROUP_KEYS.forEach((k) => this.collapsedSourceGroups.add(k));
+        this.sourcesExpanded = false;
+        this._renderSourcesTree();
+      },
+      refreshSources: () => {
+        this._refreshStaticAnalysis();
+        this._renderSourcesTree();
+      },
+      editorAction: (action) => this.editorAction(action),
+      openTemplates: () => this._openTemplates(),
+      runLinter: () => this.runLinterFlow(),
+      runSynthesis: () => this.runSynthesisFlow({ switchToSchematic: false }),
+      runSimulation: () => this.runSimulationFlow(),
+      runImplementation: () => this.runImplementationFlow(),
+      generateBitstream: () => this.runGenerateBitstreamFlow(),
+      openSchematic: (mode) => this.openSchematicFlow(mode || 'rtl'),
+      openReports: () => {
+        this.activateDockPanel('dock-reports');
+        if (this.synthesisResult) renderReportsPanel($('reports-mount'), this.synthesisResult);
+      },
+      resetRuns: () => this.resetDesignRuns(),
+      copyText: (text) => this._copyTextToClipboard(text),
+      clearTcl: () => {
+        this.tclConsole?.clear?.();
+      },
+      clearLog: () => {
+        this._appendCompilerLog('', true);
+      },
+      clearMessages: () => {
+        this._setMessages([]);
+      },
+      hwAction: (action) => this.hwAction(action),
+      autoAssignPins: () => this._executeMenuCommand('auto-assign-pins'),
+      openHardwareManager: () => this.openHardwareManagerFlow(),
+      openSettings: () => this._openSettingsModal(),
     });
   }
 
@@ -1615,9 +2265,12 @@ class VivadoWebStudioApp {
   /* --------------------------------------------------------------------------
    * Modals (Settings, Add Sources, Templates, IP Catalog, Pinout Ref, About)
    * ------------------------------------------------------------------------ */
-  _openModal(title, bodyHtml, footerButtons = []) {
+  _openModal(title, bodyHtml, footerButtons = [], { onClose } = {}) {
     const root = $('vivado-modal-root');
-    if (!root) return;
+    if (!root) return null;
+    if (typeof this._activeModalCleanup === 'function') {
+      this._activeModalCleanup();
+    }
     root.innerHTML = `
       <div class="vivado-modal" role="dialog" aria-modal="true">
         <div class="vivado-modal-header">
@@ -1628,9 +2281,26 @@ class VivadoWebStudioApp {
         <div class="vivado-modal-footer" id="modal-footer-btns"></div>
       </div>
     `;
-    const close = () => {
-      root.innerHTML = '';
+    let closed = false;
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
     };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener('keydown', onEsc);
+      this._activeModalCleanup = null;
+      root.innerHTML = '';
+      if (typeof onClose === 'function') onClose();
+    };
+    this._activeModalCleanup = () => {
+      window.removeEventListener('keydown', onEsc);
+      this._activeModalCleanup = null;
+    };
+    window.addEventListener('keydown', onEsc);
     $('modal-close-x')?.addEventListener('click', close);
     root.onclick = (e) => {
       if (e.target === root) close();
@@ -1639,6 +2309,7 @@ class VivadoWebStudioApp {
     for (const btnCfg of footerButtons) {
       const b = document.createElement('button');
       b.type = 'button';
+      if (btnCfg.id) b.id = btnCfg.id;
       b.className = 'vivado-btn' + (btnCfg.primary ? ' vivado-btn-primary' : '');
       b.textContent = btnCfg.label;
       b.addEventListener('click', () => {
@@ -1687,39 +2358,86 @@ class VivadoWebStudioApp {
     );
   }
 
-  _openAddSourceModal() {
-    this._openModal(
-      'Add Sources — Create Design / Constraints / Simulation File',
+  _openAddSourceModal(initialTab = 'import', defaultCategory = 'verilog') {
+    const startTab = initialTab === 'create' ? 'create' : 'import';
+    const validCat = ['verilog', 'sim', 'xdc'].includes(defaultCategory) ? defaultCategory : 'verilog';
+    const defaultNameForCat = (cat) => (
+      cat === 'xdc' ? 'custom.xdc' : cat === 'sim' ? 'tb_my_module.v' : 'my_module.v'
+    );
+
+    let activeTab = startTab;
+    const stagedFiles = [];
+
+    const modal = this._openModal(
+      'Add Sources — Import Local Files or Create New HDL / XDC',
       `
-        <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="vivado-modal-tabs" role="tablist">
+          <button type="button" class="vivado-modal-tab${startTab === 'import' ? ' active' : ''}" data-add-tab="import" role="tab" aria-selected="${startTab === 'import' ? 'true' : 'false'}">
+            📂 Import Existing Files (.v / .sv / .xdc)
+          </button>
+          <button type="button" class="vivado-modal-tab${startTab === 'create' ? ' active' : ''}" data-add-tab="create" role="tab" aria-selected="${startTab === 'create' ? 'true' : 'false'}">
+            ➕ Create New File
+          </button>
+        </div>
+
+        <div id="add-src-pane-import" style="display:${startTab === 'import' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
+          <input type="file" id="import-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt" style="display:none;" />
+          <div id="import-dropzone" class="import-dropzone" tabindex="0" role="button" aria-label="Click or drag and drop Verilog or XDC files here">
+            <div style="font-size:24px;line-height:1;">📂</div>
+            <div style="font-weight:600;color:var(--viv-text-primary);">Click to browse computer or Drag &amp; Drop files here</div>
+            <div style="font-size:11px;color:var(--viv-text-muted);">Supports multiple <code>.v</code>, <code>.sv</code>, <code>.vh</code>, <code>.xdc</code>, <code>.mem</code>, <code>.hex</code>, <code>.txt</code> files</div>
+          </div>
+          <div id="import-file-list" class="import-file-list"></div>
+          <div id="import-status-msg" style="font-size:11px;color:var(--viv-text-muted);">No files selected yet.</div>
+          <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;user-select:none;">
+            <input type="checkbox" id="import-set-top-chk" checked />
+            <span>Set imported Verilog as Top Module if single module</span>
+          </label>
+        </div>
+
+        <div id="add-src-pane-create" style="display:${startTab === 'create' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
           <label>File Category:
             <select id="new-file-type" style="width:100%;padding:5px;margin-top:4px;">
-              <option value="verilog">Design Source (src/*.v)</option>
-              <option value="sim">Simulation Testbench (sim/tb_*.v)</option>
-              <option value="xdc">Constraints File (constraints/*.xdc)</option>
+              <option value="verilog"${validCat === 'verilog' ? ' selected' : ''}>Design Source (src/*.v)</option>
+              <option value="sim"${validCat === 'sim' ? ' selected' : ''}>Simulation Testbench (sim/tb_*.v)</option>
+              <option value="xdc"${validCat === 'xdc' ? ' selected' : ''}>Constraints File (constraints/*.xdc)</option>
             </select>
           </label>
           <label>File Name:
-            <input id="new-file-name" type="text" value="my_module.v" style="width:100%;padding:5px;margin-top:4px;"/>
+            <input id="new-file-name" type="text" value="${escapeHtml(defaultNameForCat(validCat))}" style="width:100%;padding:5px;margin-top:4px;font-family:var(--viv-font-mono);"/>
           </label>
         </div>
       `,
       [
         { label: 'Cancel' },
         {
-          label: 'Create File',
+          id: 'add-src-primary-btn',
+          label: startTab === 'import' ? 'Import Selected Files' : 'Create File',
           primary: true,
-          onClick: () => {
+          onClick: (close) => {
+            if (activeTab === 'import') {
+              if (stagedFiles.length === 0) {
+                $('import-file-input')?.click();
+                return true;
+              }
+              const setTopIfSingle = Boolean($('import-set-top-chk')?.checked);
+              this.importLocalFiles(stagedFiles, { setTopIfSingle }).then(() => {
+                close();
+              });
+              return true;
+            }
+
+            // Create New File tab
             const type = $('new-file-type')?.value || 'verilog';
-            let rawName = ($('new-file-name')?.value || '').trim();
-            if (!rawName) return;
+            const rawName = ($('new-file-name')?.value || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+            if (!rawName) return true;
             const prefix = type === 'xdc' ? 'constraints/' : type === 'sim' ? 'sim/' : 'src/';
             const path = rawName.includes('/') ? rawName : prefix + rawName;
             if (this.project.files.some((f) => f.path === path)) {
               this.openFileInEditor(path);
-              return;
+              return false;
             }
-            const modName = path.split('/').pop().replace(/\.(v|sv|xdc)$/i, '').replace(/[^a-zA-Z0-9_]/g, '_');
+            const modName = path.split('/').pop().replace(/\.(v|sv|vh|xdc)$/i, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'my_module';
             const template = type === 'xdc'
               ? `# Constraints for Digilent Basys 3 (xc7a35tcpg236-1)\n`
               : type === 'sim'
@@ -1727,11 +2445,154 @@ class VivadoWebStudioApp {
                 : `module ${modName} (\n  input  wire clk,\n  input  wire [3:0] sw,\n  output reg  [3:0] led\n);\n  always @(posedge clk) begin\n    led <= sw;\n  end\nendmodule\n`;
             this.project.files.push({ path, type, content: template, dirty: true });
             this._refreshStaticAnalysis();
+            this._renderBlockDesignCanvas();
             this.openFileInEditor(path);
+            this.saveProjectToStorage();
+            this.tclConsole?.print(`INFO: [Project] Created new source file "${path}".`, 'info');
+            return false;
           },
         },
       ]
     );
+
+    const primaryBtn = $('add-src-primary-btn');
+    const importPane = $('add-src-pane-import');
+    const createPane = $('add-src-pane-create');
+    const dropzone = $('import-dropzone');
+    const fileInput = $('import-file-input');
+    const listEl = $('import-file-list');
+    const statusEl = $('import-status-msg');
+    const newTypeSel = $('new-file-type');
+    const newNameInput = $('new-file-name');
+
+    const renderStaged = () => {
+      if (!listEl || !statusEl) return;
+      if (stagedFiles.length === 0) {
+        listEl.innerHTML = '';
+        statusEl.textContent = 'No files selected yet. Click the dropzone above or drop files from your computer.';
+        if (activeTab === 'import' && primaryBtn) primaryBtn.textContent = 'Browse & Import Files...';
+        return;
+      }
+      statusEl.textContent = `${stagedFiles.length} file(s) staged for import into "${this.project?.name || 'project_1'}".`;
+      if (activeTab === 'import' && primaryBtn) {
+        primaryBtn.textContent = `Import Selected Files (${stagedFiles.length})`;
+      }
+      listEl.innerHTML = stagedFiles.map((item, idx) => `
+        <div class="import-file-row" data-stage-idx="${idx}">
+          <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.file.name)}">
+            ${item.category === 'xdc' ? '📌' : item.category === 'sim' ? '🧪' : '📄'} ${escapeHtml(item.file.name)}
+            <span style="color:var(--viv-text-muted);font-size:10.5px;">(${formatFileSize(item.file.size)})</span>
+          </span>
+          <select data-stage-cat="${idx}" style="height:22px;padding:0 4px;font-size:11px;border:1px solid var(--viv-border);background:var(--viv-bg-input);">
+            <option value="verilog"${item.category === 'verilog' ? ' selected' : ''}>Design Source (src/)</option>
+            <option value="xdc"${item.category === 'xdc' ? ' selected' : ''}>Constraints (constraints/)</option>
+            <option value="sim"${item.category === 'sim' ? ' selected' : ''}>Simulation (sim/)</option>
+          </select>
+          <button type="button" class="mini-icon-btn" data-stage-remove="${idx}" title="Remove from import list">×</button>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('[data-stage-cat]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const i = Number(sel.getAttribute('data-stage-cat'));
+          if (stagedFiles[i]) {
+            stagedFiles[i].category = sel.value;
+            renderStaged();
+          }
+        });
+      });
+      listEl.querySelectorAll('[data-stage-remove]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.getAttribute('data-stage-remove'));
+          stagedFiles.splice(i, 1);
+          renderStaged();
+        });
+      });
+    };
+
+    const addFilesToStage = (fileList) => {
+      if (!fileList) return;
+      let rejected = 0;
+      for (const f of Array.from(fileList)) {
+        if (!IMPORTABLE_EXT_RE.test(f.name)) {
+          rejected++;
+          continue;
+        }
+        const existingIdx = stagedFiles.findIndex((s) => s.file.name === f.name);
+        const cat = f.name.toLowerCase().endsWith('.xdc')
+          ? 'xdc'
+          : (validCat !== 'verilog' && stagedFiles.length === 0 ? validCat : detectImportCategory(f.name));
+        if (existingIdx >= 0) stagedFiles[existingIdx] = { file: f, category: cat };
+        else stagedFiles.push({ file: f, category: cat });
+      }
+      renderStaged();
+      if (rejected > 0 && statusEl) {
+        statusEl.textContent += ` (${rejected} unsupported file(s) ignored)`;
+      }
+    };
+
+    const switchTab = (tab) => {
+      activeTab = tab;
+      document.querySelectorAll('.vivado-modal-tab[data-add-tab]').forEach((b) => {
+        const on = b.getAttribute('data-add-tab') === tab;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (importPane) importPane.style.display = tab === 'import' ? 'flex' : 'none';
+      if (createPane) createPane.style.display = tab === 'create' ? 'flex' : 'none';
+      if (primaryBtn) {
+        primaryBtn.textContent = tab === 'import'
+          ? (stagedFiles.length > 0 ? `Import Selected Files (${stagedFiles.length})` : 'Browse & Import Files...')
+          : 'Create File';
+      }
+      if (tab === 'create') newNameInput?.focus();
+    };
+
+    document.querySelectorAll('.vivado-modal-tab[data-add-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.getAttribute('data-add-tab')));
+    });
+
+    dropzone?.addEventListener('click', () => fileInput?.click());
+    dropzone?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput?.click();
+      }
+    });
+    dropzone?.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      dropzone.classList.add('is-drag-over');
+    });
+    dropzone?.addEventListener('dragleave', (e) => {
+      if (!dropzone.contains(e.relatedTarget)) dropzone.classList.remove('is-drag-over');
+    });
+    dropzone?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('is-drag-over');
+      if (e.dataTransfer?.files?.length) addFilesToStage(e.dataTransfer.files);
+    });
+    fileInput?.addEventListener('change', () => {
+      if (fileInput.files?.length) addFilesToStage(fileInput.files);
+      fileInput.value = '';
+    });
+
+    let nameManuallyEdited = false;
+    newNameInput?.addEventListener('input', () => { nameManuallyEdited = true; });
+    newTypeSel?.addEventListener('change', () => {
+      if (!nameManuallyEdited && newNameInput) {
+        newNameInput.value = defaultNameForCat(newTypeSel.value);
+      }
+    });
+    newNameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        primaryBtn?.click();
+      }
+    });
+
+    renderStaged();
+    return modal;
   }
 
   _openTemplates() {
@@ -1825,7 +2686,8 @@ class VivadoWebStudioApp {
 
   _executeMenuCommand(cmd) {
     switch (cmd) {
-      case 'new-file': return this._openAddSourceModal();
+      case 'new-file': return this._openAddSourceModal('create');
+      case 'import-files': return this._openAddSourceModal('import');
       case 'save-project': return this.saveProjectToStorage();
       case 'export-vivado': return this.exportToRealVivadoFlow();
       case 'export-xdc': return downloadTextFile('basys3.xdc', this._getProjectXdcText());
@@ -1887,33 +2749,59 @@ class VivadoWebStudioApp {
   }
 
   _bindGlobalMenusAndButtons() {
-    // Dropdown menus
+    // Top Menubar (#vivado-menubar) authentic desktop dropdown behavior
     const menubar = $('vivado-menubar');
-    menubar?.querySelectorAll('.menu-item > .menu-trigger, .vivado-menu-group > button').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+    const closeAllMenus = () => {
+      menubar?.querySelectorAll('.menu-root.open, .menu-root.is-open, .open, .is-open').forEach((el) => {
+        el.classList.remove('open', 'is-open');
+        el.querySelector(':scope > .menu-trigger')?.setAttribute('aria-expanded', 'false');
+      });
+    };
+
+    const menuRoots = menubar ? Array.from(menubar.querySelectorAll('.menu-root')) : [];
+    menuRoots.forEach((root) => {
+      const trigger = root.querySelector(':scope > .menu-trigger');
+      if (!trigger) return;
+      trigger.setAttribute('aria-expanded', 'false');
+
+      trigger.addEventListener('click', (e) => {
         e.stopPropagation();
-        const group = btn.parentElement;
-        const wasOpen = group.classList.contains('open') || group.classList.contains('is-open');
-        menubar.querySelectorAll('.open, .is-open').forEach((el) => el.classList.remove('open', 'is-open'));
+        const wasOpen = root.classList.contains('is-open') || root.classList.contains('open');
+        closeAllMenus();
         if (!wasOpen) {
-          group.classList.add('open', 'is-open');
+          root.classList.add('is-open', 'open');
+          trigger.setAttribute('aria-expanded', 'true');
         }
       });
+
+      // Desktop menubar hover-switch when any menu is already open
+      root.addEventListener('mouseenter', () => {
+        const anyOpen = menuRoots.some((r) => r.classList.contains('is-open') || r.classList.contains('open'));
+        if (!anyOpen || root.classList.contains('is-open')) return;
+        closeAllMenus();
+        root.classList.add('is-open', 'open');
+        trigger.setAttribute('aria-expanded', 'true');
+      });
     });
-    document.addEventListener('click', () => {
-      menubar?.querySelectorAll('.open, .is-open').forEach((el) => el.classList.remove('open', 'is-open'));
+
+    document.addEventListener('click', (e) => {
+      if (menubar && e.target instanceof Node && menubar.contains(e.target)) return;
+      closeAllMenus();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAllMenus();
     });
 
     document.querySelectorAll('[data-menu-cmd]').forEach((el) => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        menubar?.querySelectorAll('.open, .is-open').forEach((m) => m.classList.remove('open', 'is-open'));
+        closeAllMenus();
         this._executeMenuCommand(el.getAttribute('data-menu-cmd'));
       });
     });
 
     // Toolbar buttons
-    $('btn-new-file')?.addEventListener('click', () => this._openAddSourceModal());
+    $('btn-new-file')?.addEventListener('click', () => this._openAddSourceModal('create'));
     $('btn-save-project')?.addEventListener('click', () => this.saveProjectToStorage());
     $('btn-run-linter')?.addEventListener('click', () => this.runLinterFlow());
     $('btn-run-sim')?.addEventListener('click', () => this.runSimulationFlow());
@@ -1965,11 +2853,47 @@ class VivadoWebStudioApp {
     const nav = $('flow-navigator');
     if (!nav) return;
 
+    const setGroupCollapsed = (group, collapsed) => {
+      if (!group) return;
+      group.classList.toggle('is-collapsed', collapsed);
+      group.setAttribute('data-collapsed', collapsed ? 'true' : 'false');
+      const hdr = group.querySelector(':scope > .flow-group-header');
+      hdr?.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    };
+
     // Collapsible Flow Navigator group headers
-    nav.querySelectorAll('.flow-group-header, [data-flow-group] > button:first-child').forEach((hdr) => {
+    nav.querySelectorAll('.flow-group-header').forEach((hdr) => {
       hdr.addEventListener('click', () => {
         const group = hdr.closest('[data-flow-group]');
-        if (group) group.classList.toggle('collapsed');
+        if (!group) return;
+        const willCollapse = !group.classList.contains('is-collapsed') && group.getAttribute('data-collapsed') !== 'true';
+        setGroupCollapsed(group, willCollapse);
+      });
+    });
+
+    // Flow Navigator titlebar ⇕ button: Expand All / Collapse All groups
+    const toggleAllBtn = nav.querySelector('.flow-nav-controls button:first-child');
+    toggleAllBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const groups = Array.from(nav.querySelectorAll('[data-flow-group]'));
+      const anyExpanded = groups.some((g) => !g.classList.contains('is-collapsed') && g.getAttribute('data-collapsed') !== 'true');
+      groups.forEach((g) => setGroupCollapsed(g, anyExpanded));
+    });
+
+    // Collapsible Flow Navigator sub-item chevrons (.flow-sub-chevron[data-toggle-subitems])
+    nav.querySelectorAll('.flow-sub-chevron[data-toggle-subitems]').forEach((chev) => {
+      chev.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const parentItem = chev.closest('.flow-item');
+        const siblingSubitems = parentItem?.nextElementSibling?.classList?.contains('flow-subitems')
+          ? parentItem.nextElementSibling
+          : null;
+        if (!siblingSubitems) return;
+        const willCollapse = !siblingSubitems.classList.contains('is-collapsed');
+        chev.classList.toggle('is-collapsed', willCollapse);
+        siblingSubitems.classList.toggle('is-collapsed', willCollapse);
+        chev.setAttribute('aria-expanded', willCollapse ? 'false' : 'true');
       });
     });
 
@@ -2038,13 +2962,16 @@ class VivadoWebStudioApp {
   }
 
   _bindSourcesPane() {
-    $('btn-add-source')?.addEventListener('click', () => this._openAddSourceModal());
+    $('btn-add-source')?.addEventListener('click', () => this._openAddSourceModal('import'));
+    $('btn-import-source')?.addEventListener('click', () => this._openAddSourceModal('import'));
     $('sources-search-input')?.addEventListener('input', () => this._renderSourcesTree());
     $('btn-sources-expand')?.addEventListener('click', () => {
+      this.collapsedSourceGroups.clear();
       this.sourcesExpanded = true;
       this._renderSourcesTree();
     });
     $('btn-sources-collapse')?.addEventListener('click', () => {
+      ALL_SOURCE_GROUP_KEYS.forEach((k) => this.collapsedSourceGroups.add(k));
       this.sourcesExpanded = false;
       this._renderSourcesTree();
     });
@@ -2056,6 +2983,49 @@ class VivadoWebStudioApp {
         this._renderSourcesTree();
       });
     });
+
+    // Keyboard Delete / F2 inside Sources pane
+    const sourcesTree = $('sources-tree');
+    if (sourcesTree) {
+      sourcesTree.tabIndex = 0;
+    }
+    const sourcesPane = $('sources-pane');
+    sourcesPane?.addEventListener('keydown', (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (!this.selectedSourcePath) return;
+      if (e.key === 'Delete') {
+        e.preventDefault();
+        this.deleteFileFromProject(this.selectedSourcePath);
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        this.renameFileInProject(this.selectedSourcePath);
+      }
+    });
+  }
+
+  _bindDragAndDropImport() {
+    const targets = [$('sources-pane'), $('panel-editor')].filter(Boolean);
+    for (const el of targets) {
+      el.addEventListener('dragover', (e) => {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        el.classList.add('is-drag-over');
+      });
+      el.addEventListener('dragleave', (e) => {
+        if (!el.contains(e.relatedTarget)) {
+          el.classList.remove('is-drag-over');
+        }
+      });
+      el.addEventListener('drop', (e) => {
+        el.classList.remove('is-drag-over');
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+        e.preventDefault();
+        this.importLocalFiles(files, { setTopIfSingle: true });
+      });
+    }
   }
 
   _bindMessagesFilters() {
@@ -2114,12 +3084,16 @@ class VivadoWebStudioApp {
 
   _bindKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 's') {
         e.preventDefault();
         this.saveProjectToStorage();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      } else if ((e.ctrlKey || e.metaKey) && key === 'k') {
         e.preventDefault();
         $('quick-access-input')?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && key === 'i') {
+        e.preventDefault();
+        this._openAddSourceModal('import');
       } else if (e.key === 'F11' && e.shiftKey) {
         e.preventDefault();
         this.runSynthesisFlow({ switchToSchematic: false });

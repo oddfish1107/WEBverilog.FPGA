@@ -341,7 +341,8 @@ textarea.code-input,
 }
 
 .menu-root:hover > .menu-trigger,
-.menu-root:focus-within > .menu-trigger {
+.menu-root.open > .menu-trigger,
+.menu-root.is-open > .menu-trigger {
   background: var(--viv-accent-soft);
   border-color: var(--viv-border-banner);
 }
@@ -351,18 +352,19 @@ textarea.code-input,
   position: absolute;
   top: 100%;
   left: 0;
-  min-width: 220px;
+  min-width: 240px;
   background: var(--viv-bg-dropdown);
   border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
   box-shadow: var(--viv-shadow-dropdown);
   padding: 4px 0;
   z-index: 1200;
 }
 
-.menu-root:hover > .menu-dropdown,
-.menu-root:focus-within > .menu-dropdown,
+.menu-root.open > .menu-dropdown,
 .menu-root.is-open > .menu-dropdown {
-  display: block;
+  display: flex;
+  flex-direction: column;
 }
 
 .menu-cmd {
@@ -378,6 +380,7 @@ textarea.code-input,
   color: var(--viv-text-primary);
   cursor: pointer;
   gap: 16px;
+  white-space: nowrap;
 }
 
 .menu-cmd:hover,
@@ -787,11 +790,13 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 }
 
 .flow-group.is-collapsed .flow-group-chevron,
+.flow-group.collapsed .flow-group-chevron,
 .flow-group[data-collapsed="true"] .flow-group-chevron {
   transform: rotate(-90deg);
 }
 
 .flow-group.is-collapsed .flow-group-items,
+.flow-group.collapsed .flow-group-items,
 .flow-group[data-collapsed="true"] .flow-group-items {
   display: none;
 }
@@ -857,10 +862,42 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   font-size: 11px;
 }
 
+.flow-sub-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--viv-text-secondary);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.flow-sub-chevron:hover {
+  background: var(--viv-accent-soft);
+  color: var(--viv-link);
+}
+
+.flow-sub-chevron.is-collapsed,
+.flow-sub-chevron.collapsed {
+  transform: rotate(-90deg);
+  display: inline-block;
+  text-align: center;
+  line-height: 14px;
+}
+
 .flow-subitems {
   display: flex;
   flex-direction: column;
   padding-left: 16px;
+}
+
+.flow-subitems.is-collapsed,
+.flow-subitems.collapsed {
+  display: none;
 }
 
 .flow-subitem {
@@ -1111,6 +1148,152 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   background: var(--viv-green-bg);
   color: var(--viv-green-ok);
   border: 1px solid rgba(31, 157, 58, 0.3);
+}
+
+/* Sources Tree Collapsible Groups, Inline Actions & Drag-and-Drop */
+.sources-group {
+  margin-bottom: 4px;
+}
+
+.sources-group-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  font-weight: 600;
+  color: var(--viv-text-primary);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.1s ease;
+}
+
+.sources-group-title:hover {
+  background: var(--viv-bg-flow-hover);
+}
+
+.sources-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  font-size: 10px;
+  color: var(--viv-text-secondary);
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+
+.sources-chevron.is-collapsed,
+.sources-group.is-collapsed .sources-chevron,
+.sources-group.collapsed .sources-chevron {
+  transform: rotate(-90deg);
+}
+
+.sources-group-items {
+  padding-left: 14px;
+}
+
+.sources-group-items.is-collapsed,
+.sources-group.is-collapsed .sources-group-items,
+.sources-group.collapsed .sources-group-items {
+  display: none;
+}
+
+.sources-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  min-height: 23px;
+  border-radius: 2px;
+  cursor: pointer;
+  color: var(--viv-text-primary);
+  user-select: none;
+  transition: background-color 0.08s ease;
+}
+
+.sources-node:hover {
+  background: var(--viv-bg-row-hover);
+}
+
+.sources-node.is-selected,
+.sources-node.active {
+  background: var(--viv-bg-row-selected);
+  color: var(--viv-link);
+  font-weight: 600;
+}
+
+.sources-node-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sources-node-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sources-node-actions .vivado-btn,
+.sources-set-top-btn {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.sources-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.42;
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.sources-node:hover .sources-delete-btn,
+.sources-node.is-selected .sources-delete-btn,
+.sources-node.active .sources-delete-btn {
+  opacity: 0.92;
+}
+
+.sources-delete-btn:hover,
+.sources-delete-btn:focus-visible {
+  opacity: 1;
+  color: var(--viv-red-err);
+  background: var(--viv-red-bg);
+  border-color: rgba(220, 38, 38, 0.35);
+  outline: none;
+}
+
+/* Drag-and-Drop File Import Highlight */
+#sources-pane.is-drag-over,
+#panel-editor.is-drag-over {
+  border: 2px dashed var(--viv-accent);
+  background: var(--viv-bg-flow-hover);
+  box-shadow: inset 0 0 0 2px var(--viv-accent-soft);
+}
+
+#sources-pane.is-drag-over #sources-tree,
+#panel-editor.is-drag-over #code-editor-mount {
+  background: var(--viv-bg-flow-hover);
 }
 
 /* Bottom Sub-Tabs on Sources Pane: Hierarchy | Libraries | Compile Order */
@@ -2088,6 +2271,205 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   background: var(--viv-link-hover);
   border-color: var(--viv-link-hover);
   color: #ffffff;
+}
+
+/* Add Sources / Import Local Files Modal Tabs & Dropzone */
+.vivado-modal-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin: -14px -14px 12px -14px;
+  padding: 6px 12px 0 12px;
+  background: var(--viv-bg-tab-strip);
+  border-bottom: 1px solid var(--viv-border);
+}
+
+.vivado-modal-tab {
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-top: 2px solid transparent;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  margin-bottom: -1px;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.vivado-modal-tab:hover {
+  background: var(--viv-bg-tab-hover);
+  color: var(--viv-text-primary);
+}
+
+.vivado-modal-tab.active,
+.vivado-modal-tab.is-active {
+  background: var(--viv-bg-panel);
+  color: var(--viv-text-primary);
+  font-weight: 600;
+  border-color: var(--viv-border);
+  border-top-color: var(--viv-accent);
+}
+
+.import-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 16px;
+  border: 2px dashed var(--viv-border-strong);
+  border-radius: 4px;
+  background: var(--viv-bg-panel-alt);
+  color: var(--viv-text-secondary);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.import-dropzone:hover {
+  border-color: var(--viv-accent);
+  background: var(--viv-bg-flow-hover);
+  color: var(--viv-text-primary);
+}
+
+.import-dropzone.is-drag-over {
+  border-color: var(--viv-accent);
+  background: var(--viv-accent-soft);
+  color: var(--viv-link);
+  box-shadow: inset 0 0 0 2px rgba(29, 111, 216, 0.18);
+}
+
+.import-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 10px;
+  padding: 4px;
+  border: 1px solid var(--viv-border-subtle);
+  border-radius: 3px;
+  background: var(--viv-bg-panel);
+}
+
+.import-file-list:empty {
+  display: none;
+}
+
+.import-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  background: var(--viv-bg-panel-alt);
+  border: 1px solid var(--viv-border-subtle);
+  font-size: 11.5px;
+  color: var(--viv-text-primary);
+}
+
+.import-file-row:hover {
+  background: var(--viv-bg-row-hover);
+  border-color: var(--viv-border);
+}
+
+/* ============================================================================
+ * 13B. Vivado 2025.2 Desktop Right-Click Context Menu (.vivado-ctx-menu)
+ * ============================================================================ */
+.vivado-ctx-menu {
+  position: fixed;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 4px 0;
+  background: var(--viv-bg-dropdown);
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 3px;
+  box-shadow: var(--viv-shadow-dropdown);
+  font-size: 12px;
+  color: var(--viv-text-primary);
+  user-select: none;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+}
+
+.vivado-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--viv-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vivado-ctx-item:hover,
+.vivado-ctx-item:focus-visible {
+  background: var(--viv-bg-flow-hover);
+  color: var(--viv-text-primary);
+  outline: none;
+}
+
+.vivado-ctx-icon {
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--viv-text-secondary);
+}
+
+.vivado-ctx-label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vivado-ctx-shortcut {
+  margin-left: 16px;
+  font-size: 11px;
+  font-family: var(--viv-font-mono);
+  color: var(--viv-text-muted);
+  flex-shrink: 0;
+}
+
+.vivado-ctx-item.is-bold {
+  font-weight: 600;
+}
+
+.vivado-ctx-item.is-danger {
+  color: var(--viv-red-err);
+}
+
+.vivado-ctx-item.is-danger .vivado-ctx-icon {
+  color: var(--viv-red-err);
+}
+
+.vivado-ctx-item.is-danger:hover,
+.vivado-ctx-item.is-danger:focus-visible {
+  background: var(--viv-red-bg);
+  color: var(--viv-red-err);
+}
+
+.vivado-ctx-item.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.vivado-ctx-sep {
+  height: 1px;
+  background: var(--viv-border-subtle);
+  margin: 4px 0;
 }
 
 /* ============================================================================

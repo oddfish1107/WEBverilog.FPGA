@@ -48,6 +48,9 @@
               <button type="button" class="menu-cmd" data-menu-cmd="new-file">
                 <span>Add / New Source File...</span><span class="menu-cmd-shortcut">Ctrl+N</span>
               </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="import-files">
+                <span>Import Existing Local Files (.v / .sv / .xdc)...</span><span class="menu-cmd-shortcut">Ctrl+I</span>
+              </button>
               <button type="button" class="menu-cmd" data-menu-cmd="save-project">
                 <span>Save Project State</span><span class="menu-cmd-shortcut">Ctrl+S</span>
               </button>
@@ -438,7 +441,7 @@
                 <span>Run Linter</span>
               </button>
               <button type="button" class="flow-item" data-flow-action="open-elaborated">
-                <span class="flow-item-icon">&#9656;</span>
+                <span class="flow-sub-chevron" data-toggle-subitems="true" title="Expand / Collapse Sub-items">&#9662;</span>
                 <span>Open Elaborated Design</span>
               </button>
               <div class="flow-subitems">
@@ -464,7 +467,7 @@
                 <span>Run Synthesis</span>
               </button>
               <button type="button" class="flow-item" data-flow-action="open-synthesized">
-                <span class="flow-item-icon">&#9656;</span>
+                <span class="flow-sub-chevron" data-toggle-subitems="true" title="Expand / Collapse Sub-items">&#9662;</span>
                 <span>Open Synthesized Design</span>
               </button>
               <div class="flow-subitems">
@@ -493,7 +496,7 @@
                 <span>Run Implementation</span>
               </button>
               <button type="button" class="flow-item" data-flow-action="open-implemented">
-                <span class="flow-item-icon">&#9656;</span>
+                <span class="flow-sub-chevron" data-toggle-subitems="true" title="Expand / Collapse Sub-items">&#9662;</span>
                 <span>Open Implemented Design</span>
               </button>
               <div class="flow-subitems">
@@ -522,7 +525,7 @@
                 <span>Generate Bitstream</span>
               </button>
               <button type="button" class="flow-item" data-flow-action="open-hw-manager">
-                <span class="flow-item-icon">&#9656;</span>
+                <span class="flow-sub-chevron" data-toggle-subitems="true" title="Expand / Collapse Sub-items">&#9662;</span>
                 <span>Open Hardware Manager</span>
               </button>
               <div class="flow-subitems">
@@ -591,6 +594,7 @@
                   <button type="button" id="btn-sources-expand" class="mini-icon-btn" title="Expand All">&#8615;</button>
                   <button type="button" id="btn-sources-collapse" class="mini-icon-btn" title="Collapse All">&#8613;</button>
                   <button type="button" id="btn-add-source" class="mini-icon-btn plus-accent" title="Add Sources (+)">+</button>
+                  <button type="button" id="btn-import-source" class="mini-icon-btn" title="Import Existing Local Files (.v / .sv / .xdc)">&#128194;</button>
                 </div>
                 <div class="pane-tool-group">
                   <span style="font-size:11px;color:var(--viv-text-muted);">Ready</span>
@@ -1410,6 +1414,7 @@
   <!-- ======================================================================
        6. MODALS ROOT (#vivado-modal-root) & SCRIPTS
        ====================================================================== -->
+  <input type="file" id="vivado-hidden-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt" hidden>
   <div id="vivado-modal-root"></div>
 
   <script src="./vendor/elk.bundled.js"></script>

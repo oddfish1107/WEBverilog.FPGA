@@ -4,6 +4,29 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.2 — 2026-12-18 (Desktop Vivado UX: Xóa file, Import file, Đóng/Mở Dropdown & Chuột phải Native)
+
+### ✨ Tính năng & Sửa lỗi lớn
+- **Quản lý file hoàn chỉnh trong `Sources` (`Design Sources`, `Constraints`, `Simulation Sources`):**
+  - Thêm nút **Xóa file (`🗑`)** trực tiếp trên từng dòng file trong `Sources` + phím tắt **`Delete`**, kèm hộp thoại xác nhận chuẩn Vivado, tự đóng tab đang mở, tự chọn lại `Top Module` / `Sim Top` mới và lưu `localStorage`.
+  - Hỗ trợ thêm **Đổi tên (`F2`)**, **Nhân bản file**, **Tải xuống file lẻ**, và luôn hiển thị cả file `.v` mới/lỗi cú pháp trong Hierarchy để không bao giờ bị mất dấu file.
+- **Import file thật từ máy tính & Kéo-thả trực tiếp (`.v / .sv / .vh / .xdc / .mem / .hex`):**
+  - Nâng cấp **Add Sources** thành hộp thoại 2 tab chuẩn Vivado (**Import Existing Files** có vùng kéo-thả + chọn nhiều file + tự nhận diện loại `src / constraints / sim` + tùy chọn tự đặt làm Top Module | **Create New File**).
+  - Thêm nút **`📂` Import** ngay trên thanh công cụ `Sources`, menu `File → Import Existing Local Files (Ctrl+I)`, và hỗ trợ **kéo-thả file từ máy tính thẳng vào khung `Sources` hoặc `Code Editor`**.
+- **Sửa toàn bộ các hộp xổ xuống (Drop-box) & Mục đóng mở:**
+  - **Thanh Menu trên (`File / Edit / Flow / Tools / Reports / Window / Layout / View / Help`)**: Sửa selector `.menu-root`, mở chuẩn khi click, rê chuột chuyển mượt sang menu bên cạnh khi đang mở, đóng bằng `Esc` hoặc click ra ngoài.
+  - **Flow Navigator**: Sửa class `.is-collapsed` cho toàn bộ 7 nhóm lớn, nối nút `⇕` trên thanh tiêu đề để Mở tất cả / Thu gọn tất cả, và thêm mũi tên đóng/mở riêng cho từng mục con (`Open Elaborated/Synthesized/Implemented/Hardware`).
+  - **Cây `Sources`**: Bấm trực tiếp vào từng thư mục (`Design Sources`, `Constraints`, `Simulation Sources`) để đóng/mở độc lập từng mục.
+- **Menu chuột phải chuẩn phần mềm AMD Vivado 2025.2 desktop (`public/js/ui/vivado-context-menu.js`):**
+  - Chặn hoàn toàn menu chuột phải mặc định của trình duyệt trên toàn bộ IDE (vẫn giữ nút chuột phải giữ chốt nút Basys 3, con trỏ C2 trên Waveform và `Shift+Alt+Right-Click` cho DevTools).
+  - Tự động hiển thị bộ lệnh đúng ngữ cảnh tại: **Sources file/module**, **Sources folder**, **Code Editor** (`Cut/Copy/Paste/Select All/Toggle Comment Ctrl+//Insert Template/Lint/Synth/Sim`), **Design Runs** (`Launch Synth/Impl/Bitgen/Reset Runs`), **Messages/Log/Tcl Console**, **Hardware Manager**, và **Flow Navigator / Project Summary**.
+
+### ✅ Kiểm chứng
+- `npm test`: **13 / 13 PASS**.
+- Kiểm thử trình duyệt thực tế (`http://127.0.0.1:8080`): **5 / 5 hạng mục PASS, 0 lỗi JS Console, 0 lỗi mạng** (đóng/mở mọi dropdown, upload `led_blink.v` thật, chuột phải trên Sources/Editor/Design Runs, và xóa file sạch khỏi dự án).
+
+---
+
 ## v2025.2.1 — 2026-12-18 (Hotfix Trình Duyệt & UX WebAssembly)
 
 ### 🚀 Cải tiến & Sửa lỗi lớn từ kiểm thử trực tiếp trên GitHub Pages
