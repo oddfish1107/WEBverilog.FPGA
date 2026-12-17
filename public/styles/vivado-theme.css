@@ -1,0 +1,2147 @@
+/* ============================================================================
+ * WEBverilog.FPGA — AMD Vivado 2025.2 Web Studio Theme & Desktop Layout CSS
+ * File: public/styles/vivado-theme.css
+ * Default: Authentic Vivado 2025.2 Light Theme
+ * Alternate: Sleek Vivado 2025.2 Dark Mode ([data-theme="dark"])
+ * ============================================================================ */
+
+:root {
+  /* Core Surfaces (Vivado 2025.2 Light Desktop Palette) */
+  --viv-bg-app: #eaecf0;
+  --viv-bg-window-title: #ffffff;
+  --viv-bg-menubar: #f3f4f6;
+  --viv-bg-toolbar: #eceef1;
+  --viv-bg-panel: #ffffff;
+  --viv-bg-panel-alt: #f8f9fb;
+  --viv-bg-panel-header: #e5e7eb;
+  --viv-bg-panel-subbar: #f3f4f6;
+  --viv-bg-flow-header: #606366;
+  --viv-bg-flow-group-active: #cde0f7;
+  --viv-bg-flow-hover: #edf4fd;
+  --viv-bg-flow-selected: #d6e6fb;
+  --viv-bg-banner: linear-gradient(180deg, #cde0f8 0%, #c3d8f4 100%);
+  --viv-bg-banner-solid: #c7ddf5;
+  --viv-bg-input: #ffffff;
+  --viv-bg-quick-access: #e3e6ea;
+  --viv-bg-tab-strip: #e3e5e8;
+  --viv-bg-tab-active: #ffffff;
+  --viv-bg-tab-hover: #eef0f3;
+  --viv-bg-table-head: #eceef2;
+  --viv-bg-row-even: #ffffff;
+  --viv-bg-row-odd: #f9fafb;
+  --viv-bg-row-hover: #eef5ff;
+  --viv-bg-row-selected: #dbeafe;
+  --viv-bg-code: #ffffff;
+  --viv-bg-code-gutter: #f3f4f6;
+  --viv-bg-statusbar: #eceef1;
+  --viv-bg-dropdown: #ffffff;
+  --viv-bg-badge: #eef2f6;
+
+  /* Borders & Splitters */
+  --viv-border: #cfd4dc;
+  --viv-border-strong: #b6beca;
+  --viv-border-subtle: #e4e7ec;
+  --viv-border-banner: #a7c2e4;
+  --viv-splitter-bg: #dfe3e8;
+  --viv-splitter-hover: #3b82f6;
+
+  /* Typography */
+  --viv-text-primary: #181c23;
+  --viv-text-secondary: #475467;
+  --viv-text-muted: #667085;
+  --viv-text-on-flow-header: #ffffff;
+  --viv-text-banner: #111827;
+  --viv-link: #175cd3;
+  --viv-link-hover: #1849a9;
+
+  /* Semantic Accents (Vivado 2025.2 Icons & Status) */
+  --viv-accent: #1d6fd8;
+  --viv-accent-soft: #dbeafe;
+  --viv-green-play: #25a23a;
+  --viv-green-ok: #1f9d3a;
+  --viv-green-bg: #e7f7ec;
+  --viv-amber-warn: #d97706;
+  --viv-amber-bg: #fef3c7;
+  --viv-orange-crit: #ea580c;
+  --viv-orange-bg: #ffedd5;
+  --viv-red-err: #dc2626;
+  --viv-red-bg: #fee2e2;
+  --viv-info-blue: #2563eb;
+  --viv-info-bg: #dbeafe;
+
+  /* Elevation & Sizing */
+  --viv-shadow-dropdown: 0 8px 24px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.08);
+  --viv-shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.28);
+  --viv-font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --viv-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", "Liberation Mono", monospace;
+
+  /* Adjustable Workbench Geometry (Driven by [data-resizer] or Layout Presets) */
+  --flow-nav-width: 222px;
+  --left-col-width: 300px;
+  --sources-pane-ratio: 56%;
+  --bottom-dock-height: 235px;
+}
+
+/* ============================================================================
+ * Sleek Vivado 2025.2 Dark Theme Support
+ * ============================================================================ */
+:root[data-theme="dark"],
+body[data-theme="dark"],
+#vivado-app[data-theme="dark"],
+body.dark-theme {
+  --viv-bg-app: #14171c;
+  --viv-bg-window-title: #181c22;
+  --viv-bg-menubar: #1e232b;
+  --viv-bg-toolbar: #222831;
+  --viv-bg-panel: #1b2027;
+  --viv-bg-panel-alt: #20262f;
+  --viv-bg-panel-header: #28303b;
+  --viv-bg-panel-subbar: #222832;
+  --viv-bg-flow-header: #313946;
+  --viv-bg-flow-group-active: #1e3a5f;
+  --viv-bg-flow-hover: #253041;
+  --viv-bg-flow-selected: #1f3b63;
+  --viv-bg-banner: linear-gradient(180deg, #1f3858 0%, #192f4b 100%);
+  --viv-bg-banner-solid: #1d3554;
+  --viv-bg-input: #14181e;
+  --viv-bg-quick-access: #14181f;
+  --viv-bg-tab-strip: #171b21;
+  --viv-bg-tab-active: #1b2027;
+  --viv-bg-tab-hover: #242b35;
+  --viv-bg-table-head: #252c37;
+  --viv-bg-row-even: #1b2027;
+  --viv-bg-row-odd: #1e242c;
+  --viv-bg-row-hover: #243142;
+  --viv-bg-row-selected: #1e3a5f;
+  --viv-bg-code: #151920;
+  --viv-bg-code-gutter: #1b2028;
+  --viv-bg-statusbar: #181c22;
+  --viv-bg-dropdown: #222831;
+  --viv-bg-badge: #2a323e;
+
+  --viv-border: #343d4b;
+  --viv-border-strong: #455163;
+  --viv-border-subtle: #28303c;
+  --viv-border-banner: #2d4f7c;
+  --viv-splitter-bg: #262d37;
+  --viv-splitter-hover: #60a5fa;
+
+  --viv-text-primary: #e6edf5;
+  --viv-text-secondary: #b2becd;
+  --viv-text-muted: #8695a8;
+  --viv-text-on-flow-header: #f1f5f9;
+  --viv-text-banner: #e2eeff;
+  --viv-link: #60a5fa;
+  --viv-link-hover: #93c5fd;
+
+  --viv-accent: #3b82f6;
+  --viv-accent-soft: rgba(59, 130, 246, 0.2);
+  --viv-green-play: #34d058;
+  --viv-green-ok: #3fb950;
+  --viv-green-bg: rgba(46, 160, 67, 0.18);
+  --viv-amber-warn: #f59e0b;
+  --viv-amber-bg: rgba(245, 158, 11, 0.18);
+  --viv-orange-crit: #fb923c;
+  --viv-orange-bg: rgba(249, 115, 22, 0.18);
+  --viv-red-err: #f87171;
+  --viv-red-bg: rgba(239, 68, 68, 0.18);
+  --viv-info-blue: #60a5fa;
+  --viv-info-bg: rgba(59, 130, 246, 0.18);
+
+  --viv-shadow-dropdown: 0 12px 28px rgba(0, 0, 0, 0.55);
+  --viv-shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+/* ============================================================================
+ * Reset & Full-Viewport Desktop Shell
+ * ============================================================================ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--viv-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--viv-text-primary);
+  background: var(--viv-bg-app);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+select,
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+pre,
+code,
+textarea.code-input,
+.mono {
+  font-family: var(--viv-font-mono);
+  user-select: text;
+}
+
+/* Crisp custom scrollbars matching desktop Qt/Swing Vivado */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--viv-bg-panel-alt);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--viv-border-strong);
+  border: 2px solid var(--viv-bg-panel-alt);
+  border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--viv-text-muted);
+}
+
+.vivado-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--viv-bg-app);
+}
+
+/* ============================================================================
+ * 1. Top Desktop Window Title Bar
+ * ============================================================================ */
+.vivado-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  background: var(--viv-bg-window-title);
+  border-bottom: 1px solid var(--viv-border-subtle);
+  flex-shrink: 0;
+}
+
+.window-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vivado-app-logo {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.window-title-text {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--viv-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.window-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.window-part-pill {
+  font-size: 11px;
+  color: var(--viv-text-secondary);
+  background: var(--viv-bg-badge);
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  padding: 1px 7px;
+  font-family: var(--viv-font-mono);
+}
+
+.window-chrome-dots {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--viv-text-muted);
+  font-size: 11px;
+  padding-left: 4px;
+}
+
+.window-chrome-dots span {
+  opacity: 0.75;
+}
+
+/* ============================================================================
+ * 2. Vivado Menu Bar (#vivado-menubar)
+ * ============================================================================ */
+#vivado-menubar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 29px;
+  padding: 0 10px 0 6px;
+  background: var(--viv-bg-menubar);
+  border-bottom: 1px solid var(--viv-border);
+  flex-shrink: 0;
+  gap: 8px;
+  z-index: 400;
+}
+
+.menubar-left {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menubar-menus {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.menu-root {
+  position: relative;
+}
+
+.menu-trigger {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 3px 8px;
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--viv-text-primary);
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.menu-trigger u {
+  text-decoration-color: var(--viv-text-secondary);
+}
+
+.menu-root:hover > .menu-trigger,
+.menu-root:focus-within > .menu-trigger {
+  background: var(--viv-accent-soft);
+  border-color: var(--viv-border-banner);
+}
+
+.menu-dropdown {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  min-width: 220px;
+  background: var(--viv-bg-dropdown);
+  border: 1px solid var(--viv-border-strong);
+  box-shadow: var(--viv-shadow-dropdown);
+  padding: 4px 0;
+  z-index: 1200;
+}
+
+.menu-root:hover > .menu-dropdown,
+.menu-root:focus-within > .menu-dropdown,
+.menu-root.is-open > .menu-dropdown {
+  display: block;
+}
+
+.menu-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 5px 12px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--viv-text-primary);
+  cursor: pointer;
+  gap: 16px;
+}
+
+.menu-cmd:hover,
+.menu-cmd:focus-visible {
+  background: var(--viv-bg-row-selected);
+  outline: none;
+}
+
+.menu-cmd-shortcut {
+  font-size: 11px;
+  color: var(--viv-text-muted);
+  font-family: var(--viv-font-mono);
+}
+
+.menu-sep {
+  height: 1px;
+  background: var(--viv-border-subtle);
+  margin: 3px 6px;
+}
+
+/* Quick Access Input (Matches Q- Quick Access pill in Vivado 2025.2 screenshot) */
+.quick-access-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-left: 10px;
+}
+
+.quick-access-icon {
+  position: absolute;
+  left: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--viv-text-muted);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+#quick-access-input {
+  width: 175px;
+  height: 21px;
+  padding: 1px 8px 1px 28px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-quick-access);
+  color: var(--viv-text-primary);
+  font-size: 11.5px;
+  transition: width 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+#quick-access-input::placeholder {
+  color: var(--viv-text-muted);
+}
+
+#quick-access-input:focus {
+  width: 230px;
+  background: var(--viv-bg-input);
+  border-color: var(--viv-accent);
+  outline: none;
+}
+
+.menubar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.demo-select-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.demo-select-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--viv-text-secondary);
+}
+
+#demo-project-select,
+#layout-preset-select {
+  height: 22px;
+  padding: 0 22px 0 7px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background-color: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+#demo-project-select:focus,
+#layout-preset-select:focus {
+  border-color: var(--viv-accent);
+  outline: none;
+}
+
+/* Right-side Live Phase Status (#top-status-badge) */
+#top-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--viv-text-primary);
+  border-radius: 3px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+#top-status-badge::after {
+  content: "✓";
+  font-weight: 800;
+  color: var(--viv-green-ok);
+  font-size: 13px;
+}
+
+#top-status-badge[data-state="running"]::after,
+#top-status-badge.is-running::after {
+  content: "⟳";
+  color: var(--viv-accent);
+  display: inline-block;
+  animation: vivado-spin 1s linear infinite;
+}
+
+#top-status-badge[data-state="error"]::after,
+#top-status-badge.is-error::after {
+  content: "✕";
+  color: var(--viv-red-err);
+}
+
+@keyframes vivado-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ============================================================================
+ * 3. Vivado Main Icon Toolbar
+ * ============================================================================ */
+.vivado-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  background: var(--viv-bg-toolbar);
+  border-bottom: 1px solid var(--viv-border);
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--viv-border-strong);
+  margin: 0 4px;
+}
+
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-primary);
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.tool-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.tool-btn:hover {
+  background: var(--viv-bg-tab-active);
+  border-color: var(--viv-border-strong);
+}
+
+.tool-btn:active {
+  background: var(--viv-accent-soft);
+  border-color: var(--viv-accent);
+}
+
+.tool-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.tool-btn-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding-right: 2px;
+}
+
+.tool-btn-sigma {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.layout-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+}
+
+.layout-picker-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--viv-text-secondary);
+}
+
+#theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+#theme-toggle-btn:hover {
+  border-color: var(--viv-accent);
+  background: var(--viv-bg-flow-hover);
+}
+
+#theme-toggle-btn .icon-moon {
+  display: inline;
+}
+
+#theme-toggle-btn .icon-sun {
+  display: none;
+}
+
+:root[data-theme="dark"] #theme-toggle-btn .icon-moon,
+body[data-theme="dark"] #theme-toggle-btn .icon-moon {
+  display: none;
+}
+
+:root[data-theme="dark"] #theme-toggle-btn .icon-sun,
+body[data-theme="dark"] #theme-toggle-btn .icon-sun {
+  display: inline;
+}
+
+/* ============================================================================
+ * 4. Main Desktop Workbench Body (Flow Navigator | Right Workbench)
+ * ============================================================================ */
+.vivado-workbench {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Draggable Splitters ([data-resizer]) */
+.vivado-resizer {
+  flex-shrink: 0;
+  background: var(--viv-splitter-bg);
+  position: relative;
+  z-index: 40;
+  transition: background-color 0.12s ease;
+}
+
+.vivado-resizer:hover,
+.vivado-resizer.is-dragging {
+  background: var(--viv-splitter-hover);
+}
+
+.vivado-resizer-v {
+  width: 4px;
+  cursor: col-resize;
+  border-left: 1px solid var(--viv-border);
+  border-right: 1px solid var(--viv-border);
+}
+
+.vivado-resizer-h {
+  height: 4px;
+  cursor: row-resize;
+  border-top: 1px solid var(--viv-border);
+  border-bottom: 1px solid var(--viv-border);
+}
+
+/* ============================================================================
+ * 5. Left Flow Navigator (#flow-navigator)
+ * ============================================================================ */
+#flow-navigator {
+  width: var(--flow-nav-width);
+  min-width: 175px;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-panel);
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.flow-nav-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 8px;
+  background: var(--viv-bg-flow-header);
+  color: var(--viv-text-on-flow-header);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.flow-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.9;
+}
+
+.flow-nav-controls button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0.88;
+}
+
+.flow-nav-controls button:hover {
+  opacity: 1;
+}
+
+.flow-nav-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 12px;
+}
+
+.flow-group {
+  border-bottom: 1px solid var(--viv-border-subtle);
+  padding-bottom: 4px;
+}
+
+.flow-group-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 25px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--viv-text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+}
+
+.flow-group.is-current > .flow-group-header {
+  background: var(--viv-bg-flow-group-active);
+}
+
+.flow-group-header:hover {
+  background: var(--viv-bg-flow-hover);
+}
+
+.flow-group-chevron {
+  display: inline-block;
+  width: 11px;
+  font-size: 10px;
+  color: var(--viv-text-secondary);
+  transition: transform 0.12s ease;
+}
+
+.flow-group.is-collapsed .flow-group-chevron,
+.flow-group[data-collapsed="true"] .flow-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.flow-group.is-collapsed .flow-group-items,
+.flow-group[data-collapsed="true"] .flow-group-items {
+  display: none;
+}
+
+.flow-group-items {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+}
+
+.flow-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 23px;
+  padding: 2px 8px 2px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--viv-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.flow-item:hover {
+  background: var(--viv-bg-flow-hover);
+  color: var(--viv-link);
+}
+
+.flow-item.active,
+.flow-item.is-active {
+  background: var(--viv-bg-flow-selected);
+  color: var(--viv-link);
+  font-weight: 600;
+}
+
+.flow-item.is-muted {
+  color: var(--viv-text-muted);
+}
+
+.flow-item-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.flow-play-triangle {
+  color: var(--viv-green-play);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.flow-ok-badge {
+  margin-left: auto;
+  color: var(--viv-green-ok);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.flow-subitems {
+  display: flex;
+  flex-direction: column;
+  padding-left: 16px;
+}
+
+.flow-subitem {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 21px;
+  padding: 1px 8px 1px 18px;
+  border: 0;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.flow-subitem:hover {
+  background: var(--viv-bg-flow-hover);
+  color: var(--viv-link);
+}
+
+/* ============================================================================
+ * 6. Right Main Workbench (Steel-Blue Banner + Upper Area + Bottom Dock)
+ * ============================================================================ */
+.vivado-main-area {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-app);
+}
+
+/* Authentic Pale Steel-Blue Context Banner (`PROJECT MANAGER - project_1 (...)`) */
+.vivado-context-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 10px;
+  background: var(--viv-bg-banner);
+  border-bottom: 1px solid var(--viv-border-banner);
+  color: var(--viv-text-banner);
+  flex-shrink: 0;
+}
+
+.context-banner-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-banner-title span.banner-sub {
+  font-weight: 400;
+}
+
+.context-banner-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--viv-text-secondary);
+}
+
+.banner-board-tag {
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  color: var(--viv-text-banner);
+  opacity: 0.88;
+}
+
+.pane-window-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--viv-text-muted);
+  font-size: 11px;
+}
+
+.pane-window-controls span {
+  cursor: default;
+}
+
+/* Upper Split Area (Left Column: Sources + Properties | Right Workspace) */
+.vivado-upper-area {
+  flex: 1 1 auto;
+  min-height: 160px;
+  display: flex;
+  padding: 4px 4px 0 4px;
+  gap: 0;
+  overflow: hidden;
+}
+
+.vivado-left-column {
+  width: var(--left-col-width);
+  min-width: 200px;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+/* Standard Vivado Docked Pane Box */
+.vivado-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-panel);
+  border: 1px solid var(--viv-border);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vivado-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 8px;
+  background: var(--viv-bg-panel-header);
+  border-bottom: 1px solid var(--viv-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--viv-text-primary);
+  flex-shrink: 0;
+}
+
+.vivado-pane-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 27px;
+  padding: 2px 6px;
+  background: var(--viv-bg-panel);
+  border-bottom: 1px solid var(--viv-border-subtle);
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pane-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mini-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 21px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mini-icon-btn:hover {
+  background: var(--viv-bg-flow-hover);
+  border-color: var(--viv-border);
+  color: var(--viv-text-primary);
+}
+
+.mini-icon-btn.plus-accent {
+  color: var(--viv-accent);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.mini-search-input {
+  height: 20px;
+  width: 112px;
+  padding: 0 6px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background: var(--viv-bg-input);
+  font-size: 11px;
+}
+
+.mini-search-input:focus {
+  border-color: var(--viv-accent);
+  outline: none;
+}
+
+/* ============================================================================
+ * 7. Sources Pane (#sources-pane) & Properties Pane (#properties-pane)
+ * ============================================================================ */
+#sources-pane {
+  height: var(--sources-pane-ratio);
+  min-height: 120px;
+}
+
+#properties-pane {
+  flex: 1 1 auto;
+  min-height: 105px;
+}
+
+#sources-tree {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.tree-node,
+.source-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--viv-text-primary);
+}
+
+.tree-node:hover,
+.source-tree-item:hover {
+  background: var(--viv-bg-row-hover);
+}
+
+.tree-node.active,
+.tree-node.is-selected,
+.source-tree-item.active,
+.source-tree-item.is-selected {
+  background: var(--viv-bg-row-selected);
+  color: var(--viv-link);
+  font-weight: 600;
+}
+
+.tree-children {
+  padding-left: 16px;
+}
+
+.tree-badge-top {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--viv-green-bg);
+  color: var(--viv-green-ok);
+  border: 1px solid rgba(31, 157, 58, 0.3);
+}
+
+/* Bottom Sub-Tabs on Sources Pane: Hierarchy | Libraries | Compile Order */
+.sources-bottom-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 24px;
+  background: var(--viv-bg-tab-strip);
+  border-top: 1px dashed var(--viv-border-strong);
+  flex-shrink: 0;
+}
+
+.sources-subtab {
+  border: 0;
+  border-right: 1px solid var(--viv-border);
+  background: transparent;
+  padding: 0 10px;
+  font-size: 11.5px;
+  color: var(--viv-text-secondary);
+  cursor: pointer;
+}
+
+.sources-subtab:hover {
+  background: var(--viv-bg-tab-hover);
+}
+
+.sources-subtab.active,
+.sources-subtab.is-active {
+  background: var(--viv-bg-tab-active);
+  color: var(--viv-text-primary);
+  font-weight: 600;
+}
+
+/* Properties Two-Column Grid (#properties-content) */
+#properties-content {
+  flex: 1 1 auto;
+  overflow: auto;
+  background: var(--viv-bg-panel);
+}
+
+.properties-empty-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--viv-text-muted);
+  font-size: 12px;
+  padding: 12px;
+  text-align: center;
+}
+
+.vivado-prop-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.vivado-prop-table th,
+.vivado-prop-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--viv-border-subtle);
+  border-right: 1px solid var(--viv-border-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.vivado-prop-table th {
+  background: var(--viv-bg-table-head);
+  font-weight: 600;
+  color: var(--viv-text-secondary);
+  position: sticky;
+  top: 0;
+}
+
+.vivado-prop-table td:first-child {
+  width: 44%;
+  color: var(--viv-text-secondary);
+  font-weight: 500;
+}
+
+.vivado-prop-table td:last-child {
+  border-right: 0;
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  color: var(--viv-text-primary);
+}
+
+.vivado-prop-grid {
+  display: grid;
+  grid-template-columns: minmax(105px, 44%) 1fr;
+}
+
+.vivado-prop-grid > div {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--viv-border-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vivado-prop-grid > div:nth-child(odd) {
+  color: var(--viv-text-secondary);
+  font-weight: 500;
+  border-right: 1px solid var(--viv-border-subtle);
+}
+
+/* ============================================================================
+ * 8. Multi-Tab Main Workspace (#workspace-tabbar + #workspace-panels)
+ * ============================================================================ */
+.vivado-workspace-column {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-panel);
+  border: 1px solid var(--viv-border);
+  overflow: hidden;
+}
+
+#workspace-tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 27px;
+  background: var(--viv-bg-tab-strip);
+  border-bottom: 1px solid var(--viv-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+}
+
+#workspace-tabbar::-webkit-scrollbar {
+  height: 3px;
+}
+
+.workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 0;
+  border-right: 1px solid var(--viv-border);
+  border-top: 2px solid transparent;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.workspace-tab:hover {
+  background: var(--viv-bg-tab-hover);
+  color: var(--viv-text-primary);
+}
+
+.workspace-tab.active,
+.workspace-tab.is-active,
+.workspace-tab[aria-selected="true"] {
+  background: var(--viv-bg-tab-active);
+  color: var(--viv-text-primary);
+  font-weight: 600;
+  border-top-color: var(--viv-accent);
+}
+
+.workspace-tab-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+#workspace-panels {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--viv-bg-panel);
+}
+
+.workspace-panel {
+  display: none;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.workspace-panel.active,
+.workspace-panel.is-active {
+  display: flex;
+}
+
+#workspace-panels:not(:has(> .active:not([hidden]):not(.hidden), > .is-active:not([hidden]):not(.hidden))) > .workspace-panel:not([hidden]):not(.hidden) {
+  display: flex;
+}
+
+.workspace-panel[hidden],
+.workspace-panel.hidden {
+  display: none !important;
+}
+
+/* ============================================================================
+ * 9. Project Summary Panel (#panel-summary — Vivado 2025.2 Dashboard Cards)
+ * ============================================================================ */
+.summary-subtab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 14px;
+  background: var(--viv-bg-panel);
+  border-bottom: 1px solid var(--viv-border-subtle);
+  flex-shrink: 0;
+}
+
+.summary-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.summary-subtab {
+  border: 0;
+  background: transparent;
+  padding: 3px 4px;
+  font-size: 12px;
+  color: var(--viv-text-secondary);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+
+.summary-subtab.active,
+.summary-subtab.is-active {
+  color: var(--viv-text-primary);
+  font-weight: 700;
+  border-bottom-color: var(--viv-accent);
+}
+
+.summary-subtab-sep {
+  color: var(--viv-border-strong);
+}
+
+.summary-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 12px 14px 18px;
+  background: var(--viv-bg-panel);
+}
+
+.summary-dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(270px, 1fr));
+  gap: 14px;
+}
+
+.summary-card {
+  border: 1px solid var(--viv-border-subtle);
+  background: var(--viv-bg-panel);
+  display: flex;
+  flex-direction: column;
+}
+
+.summary-card.span-2 {
+  grid-column: 1 / -1;
+}
+
+.summary-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 10px;
+  background: var(--viv-bg-panel-header);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--viv-text-primary);
+}
+
+.summary-card-link {
+  border: 0;
+  background: transparent;
+  color: var(--viv-link);
+  font-size: 11.5px;
+  font-weight: 400;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.summary-card-link:hover {
+  text-decoration: underline;
+  color: var(--viv-link-hover);
+}
+
+.summary-card-body {
+  padding: 8px 10px;
+}
+
+.summary-kv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.summary-kv-table td {
+  padding: 3px 4px;
+  vertical-align: top;
+}
+
+.summary-kv-table td:first-child {
+  width: 165px;
+  color: var(--viv-text-primary);
+  white-space: nowrap;
+}
+
+.summary-kv-val-link {
+  color: var(--viv-link);
+  cursor: pointer;
+}
+
+.summary-kv-val-link:hover {
+  text-decoration: underline;
+}
+
+.status-ok {
+  color: var(--viv-green-ok);
+  font-weight: 600;
+}
+
+.status-warn {
+  color: var(--viv-amber-warn);
+  font-weight: 600;
+}
+
+.status-err {
+  color: var(--viv-red-err);
+  font-weight: 600;
+}
+
+/* Timing KPI Mini Tiles inside Timing Summary Card */
+.timing-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.timing-kpi {
+  padding: 6px 8px;
+  background: var(--viv-bg-panel-alt);
+  border: 1px solid var(--viv-border-subtle);
+  border-radius: 2px;
+}
+
+.timing-kpi-label {
+  font-size: 10.5px;
+  color: var(--viv-text-muted);
+  text-transform: uppercase;
+}
+
+.timing-kpi-value {
+  font-family: var(--viv-font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  margin-top: 2px;
+  color: var(--viv-green-ok);
+}
+
+/* Utilization Table & Visual Progress Bars */
+.util-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.util-table th,
+.util-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--viv-border-subtle);
+  text-align: left;
+}
+
+.util-table th {
+  background: var(--viv-bg-table-head);
+  color: var(--viv-text-secondary);
+  font-weight: 600;
+}
+
+.util-table td.num,
+.util-table th.num {
+  text-align: right;
+  font-family: var(--viv-font-mono);
+}
+
+.util-bar-track {
+  width: 100%;
+  min-width: 110px;
+  height: 9px;
+  background: var(--viv-bg-panel-subbar);
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.util-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+  transition: width 0.25s ease;
+}
+
+.util-bar-fill.is-warn {
+  background: var(--viv-amber-warn);
+}
+
+.util-bar-fill.is-high {
+  background: var(--viv-red-err);
+}
+
+/* ============================================================================
+ * 10. Source Editor Panel (#panel-editor) & Viewer Mounts
+ * ============================================================================ */
+.editor-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 27px;
+  background: var(--viv-bg-panel-subbar);
+  border-bottom: 1px solid var(--viv-border);
+  padding-right: 8px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#editor-file-tabs {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  min-height: 27px;
+  flex: 1 1 auto;
+}
+
+.editor-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 27px;
+  border: 0;
+  border-right: 1px solid var(--viv-border);
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 11.5px;
+  font-family: var(--viv-font-mono);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.editor-file-tab:hover {
+  background: var(--viv-bg-tab-hover);
+}
+
+.editor-file-tab.active,
+.editor-file-tab.is-active {
+  background: var(--viv-bg-code);
+  color: var(--viv-text-primary);
+  font-weight: 600;
+  box-shadow: inset 0 2px 0 var(--viv-accent);
+}
+
+.editor-file-close {
+  opacity: 0.6;
+  font-size: 11px;
+  padding: 0 2px;
+}
+
+.editor-file-close:hover {
+  opacity: 1;
+  color: var(--viv-red-err);
+}
+
+.editor-subtoolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 10px;
+  background: var(--viv-bg-panel-alt);
+  border-bottom: 1px solid var(--viv-border-subtle);
+  font-size: 11px;
+  color: var(--viv-text-secondary);
+  flex-shrink: 0;
+}
+
+.editor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#code-editor-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  position: relative;
+  overflow: auto;
+  background: var(--viv-bg-code);
+  display: flex;
+}
+
+#code-editor-mount textarea {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  resize: none;
+  padding: 10px 12px;
+  background: var(--viv-bg-code);
+  color: var(--viv-text-primary);
+  font-family: var(--viv-font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  tab-size: 2;
+  outline: none;
+}
+
+.editor-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 22px;
+  padding: 0 10px;
+  background: var(--viv-bg-panel-subbar);
+  border-top: 1px solid var(--viv-border);
+  font-size: 11px;
+  color: var(--viv-text-secondary);
+  font-family: var(--viv-font-mono);
+  flex-shrink: 0;
+}
+
+/* Full-Bleed Sub-Viewer Mounts (Agents 05, 06, 08, 09, 10) */
+#schematic-mount,
+#waveform-mount,
+#pin-planner-mount,
+#virtual-basys3-mount,
+#block-design-mount {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: auto;
+  background: var(--viv-bg-panel);
+}
+
+#schematic-mount,
+#waveform-mount {
+  overflow: hidden;
+}
+
+/* Block Design Default IP Integrator Canvas Preview */
+.bd-canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: var(--viv-bg-panel);
+  background-image: radial-gradient(var(--viv-border) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.bd-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 29px;
+  padding: 0 10px;
+  background: var(--viv-bg-panel-subbar);
+  border-bottom: 1px solid var(--viv-border);
+}
+
+.bd-diagram-stage {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+}
+
+/* ============================================================================
+ * 11. Bottom Dock (#bottom-dock-tabs + Tcl / Messages / Log / Reports / Runs)
+ * ============================================================================ */
+.vivado-bottom-dock {
+  height: var(--bottom-dock-height);
+  min-height: 115px;
+  max-height: 65vh;
+  margin: 0 4px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-panel);
+  border: 1px solid var(--viv-border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.bottom-dock-header {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  height: 26px;
+  background: var(--viv-bg-tab-strip);
+  border-bottom: 1px solid var(--viv-border);
+  padding-right: 8px;
+  flex-shrink: 0;
+}
+
+#bottom-dock-tabs {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+}
+
+.dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 0;
+  border-right: 1px solid var(--viv-border);
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dock-tab:hover {
+  background: var(--viv-bg-tab-hover);
+  color: var(--viv-text-primary);
+}
+
+.dock-tab.active,
+.dock-tab.is-active,
+.dock-tab[aria-selected="true"] {
+  background: var(--viv-bg-tab-active);
+  color: var(--viv-text-primary);
+  font-weight: 700;
+}
+
+.bottom-dock-panels {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dock-panel {
+  display: none;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.dock-panel.active,
+.dock-panel.is-active {
+  display: flex;
+}
+
+.bottom-dock-panels:not(:has(> .active:not([hidden]):not(.hidden), > .is-active:not([hidden]):not(.hidden))) > .dock-panel:not([hidden]):not(.hidden) {
+  display: flex;
+}
+
+.dock-panel[hidden],
+.dock-panel.hidden {
+  display: none !important;
+}
+
+/* Tcl Console (#dock-tcl / #tcl-console-mount) */
+#tcl-console-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--viv-font-mono);
+  font-size: 12px;
+  background: var(--viv-bg-code);
+  overflow: auto;
+}
+
+/* Messages Panel (#dock-messages) */
+.messages-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.severity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1px solid var(--viv-border);
+  background: var(--viv-bg-panel-alt);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.severity-pill.is-off {
+  opacity: 0.45;
+}
+
+.severity-pill.pill-error {
+  color: var(--viv-red-err);
+  background: var(--viv-red-bg);
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+.severity-pill.pill-crit {
+  color: var(--viv-orange-crit);
+  background: var(--viv-orange-bg);
+  border-color: rgba(234, 88, 12, 0.3);
+}
+
+.severity-pill.pill-warn {
+  color: var(--viv-amber-warn);
+  background: var(--viv-amber-bg);
+  border-color: rgba(217, 119, 6, 0.3);
+}
+
+.severity-pill.pill-info {
+  color: var(--viv-info-blue);
+  background: var(--viv-info-bg);
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+#messages-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.msg-item,
+.message-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--viv-border-subtle);
+  user-select: text;
+}
+
+.msg-item:hover,
+.message-row:hover {
+  background: var(--viv-bg-row-hover);
+}
+
+.msg-code {
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--viv-link);
+  white-space: nowrap;
+}
+
+/* Compiler Log (#dock-log / #compiler-log-output) */
+#compiler-log-output {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 12px;
+  overflow: auto;
+  background: var(--viv-bg-code);
+  color: var(--viv-text-primary);
+  font-family: var(--viv-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Reports (#dock-reports / #reports-mount) */
+#reports-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  background: var(--viv-bg-panel);
+}
+
+/* Design Runs Table (#dock-runs / #design-runs-tbody) */
+.design-runs-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.vivado-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.vivado-grid-table th,
+.vivado-grid-table td {
+  padding: 4px 9px;
+  border-bottom: 1px solid var(--viv-border-subtle);
+  border-right: 1px solid var(--viv-border-subtle);
+  text-align: left;
+}
+
+.vivado-grid-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--viv-bg-table-head);
+  color: var(--viv-text-primary);
+  font-weight: 600;
+  border-bottom: 1px solid var(--viv-border);
+}
+
+.vivado-grid-table tbody tr:nth-child(even) {
+  background: var(--viv-bg-row-odd);
+}
+
+.vivado-grid-table tbody tr:hover {
+  background: var(--viv-bg-row-hover);
+}
+
+.vivado-grid-table td.num,
+.vivado-grid-table th.num {
+  text-align: right;
+  font-family: var(--viv-font-mono);
+}
+
+.run-child-indent {
+  padding-left: 22px !important;
+}
+
+.run-check {
+  color: var(--viv-green-ok);
+  font-weight: 800;
+  margin-right: 4px;
+}
+
+/* ============================================================================
+ * 12. Bottom Application Status Bar
+ * ============================================================================ */
+.vivado-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 22px;
+  padding: 0 10px;
+  background: var(--viv-bg-statusbar);
+  border-top: 1px solid var(--viv-border);
+  font-size: 11px;
+  color: var(--viv-text-secondary);
+  flex-shrink: 0;
+}
+
+.statusbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--viv-font-mono);
+  font-size: 10.5px;
+}
+
+/* ============================================================================
+ * 13. Modals Container (#vivado-modal-root) & Shared Vivado Controls
+ * ============================================================================ */
+#vivado-modal-root:empty,
+#vivado-modal-root[hidden],
+#vivado-modal-root.hidden {
+  display: none !important;
+}
+
+#vivado-modal-root:not(:empty) {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.42);
+  padding: 20px;
+}
+
+.vivado-modal,
+.modal-dialog,
+.vivado-dialog {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--viv-bg-panel);
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 3px;
+  box-shadow: var(--viv-shadow-modal);
+  overflow: hidden;
+}
+
+.vivado-modal-header,
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 12px;
+  background: var(--viv-bg-banner);
+  border-bottom: 1px solid var(--viv-border-banner);
+  font-weight: 700;
+  color: var(--viv-text-banner);
+}
+
+.vivado-modal-body,
+.modal-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px;
+}
+
+.vivado-modal-footer,
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--viv-bg-panel-subbar);
+  border-top: 1px solid var(--viv-border);
+}
+
+.vivado-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 11px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background: var(--viv-bg-panel);
+  color: var(--viv-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vivado-btn:hover {
+  background: var(--viv-bg-flow-hover);
+  border-color: var(--viv-accent);
+}
+
+.vivado-btn-primary {
+  background: var(--viv-accent);
+  border-color: var(--viv-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.vivado-btn-primary:hover {
+  background: var(--viv-link-hover);
+  border-color: var(--viv-link-hover);
+  color: #ffffff;
+}
+
+/* ============================================================================
+ * 14. Layout Presets Support ([data-layout="..."])
+ * ============================================================================ */
+[data-layout="io-planning"] {
+  --left-col-width: 240px;
+  --bottom-dock-height: 195px;
+}
+
+[data-layout="simulation"] {
+  --left-col-width: 230px;
+  --bottom-dock-height: 250px;
+}
+
+[data-layout="schematic"] .vivado-left-column,
+[data-layout="schematic"] [data-resizer="left-column"] {
+  display: none;
+}
+
+[data-layout="hardware"] .vivado-left-column,
+[data-layout="hardware"] [data-resizer="left-column"] {
+  display: none;
+}
+
+[data-layout="hardware"] {
+  --flow-nav-width: 196px;
+  --bottom-dock-height: 175px;
+}
+
+/* Responsive Safeguards for Smaller Laptop Screens */
+@media (max-width: 1180px) {
+  :root {
+    --flow-nav-width: 195px;
+    --left-col-width: 245px;
+  }
+
+  .summary-dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #quick-access-input {
+    width: 120px;
+  }
+
+  #demo-project-select {
+    max-width: 170px;
+  }
+}
+
+@media (max-width: 960px) {
+  #vivado-menubar {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  #quick-access-input,
+  .menubar-demo-label {
+    display: none;
+  }
+}

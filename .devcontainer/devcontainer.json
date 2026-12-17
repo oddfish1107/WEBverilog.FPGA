@@ -1,0 +1,37 @@
+{
+  "name": "WEBverilog.FPGA — Vivado 2025.2 Web IDE + Virtual Digilent Basys 3",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "onCreateCommand": "DEBIAN_FRONTEND=noninteractive sudo apt-get update && DEBIAN_FRONTEND=noninteractive sudo apt-get install -y --no-install-recommends yosys iverilog verilator && npm install --no-audit --no-fund && chmod +x 1_click_vivado_web.sh",
+  "updateContentCommand": "npm install --no-audit --no-fund && chmod +x 1_click_vivado_web.sh",
+  "postStartCommand": "bash -c 'if ! node -e \"const s=require(\\\"net\\\").connect(Number(process.env.PORT||8080),\\\"127.0.0.1\\\",()=>{s.destroy();process.exit(0)});s.on(\\\"error\\\",()=>process.exit(1));\" 2>/dev/null; then nohup node server/index.js </dev/null >/tmp/vivado-web.log 2>&1 & sleep 1; fi'",
+  "postAttachCommand": "bash -c 'if ! node -e \"const s=require(\\\"net\\\").connect(Number(process.env.PORT||8080),\\\"127.0.0.1\\\",()=>{s.destroy();process.exit(0)});s.on(\\\"error\\\",()=>process.exit(1));\" 2>/dev/null; then nohup node server/index.js </dev/null >/tmp/vivado-web.log 2>&1 & sleep 1; fi; if [ -n \"${CODESPACE_NAME:-}\" ]; then echo \"[Vivado 2025.2 Web IDE] Live URL: https://${CODESPACE_NAME}-8080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}\"; else echo \"[Vivado 2025.2 Web IDE] Live URL: http://127.0.0.1:8080\"; fi'",
+  "forwardPorts": [
+    8080
+  ],
+  "portsAttributes": {
+    "8080": {
+      "label": "Vivado 2025.2 Web IDE + Virtual Basys 3",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "silent"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "mshr-h.VerilogHDL"
+      ],
+      "settings": {
+        "files.associations": {
+          "*.v": "verilog",
+          "*.vh": "verilog",
+          "*.sv": "systemverilog",
+          "*.xdc": "tcl"
+        },
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}

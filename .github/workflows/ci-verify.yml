@@ -1,0 +1,41 @@
+name: CI Verification — Vivado 2025.2 Web IDE & Virtual Basys 3
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify Toolchains, Synthesis, Simulation & API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install native C++ open-source FPGA toolchains (Yosys & Icarus Verilog)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends yosys iverilog
+
+      - name: Install npm dependencies & prepare vendor bundles
+        run: npm install --no-audit --no-fund
+
+      - name: Validate .devcontainer/devcontainer.json syntax
+        run: node -e "JSON.parse(require('fs').readFileSync('.devcontainer/devcontainer.json', 'utf8')); console.log('devcontainer.json OK');"
+
+      - name: Run full verification suite
+        run: npm test

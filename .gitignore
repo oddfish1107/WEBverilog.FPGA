@@ -1,0 +1,11 @@
+node_modules/
+.tmp-work/
+.sim-cache/
+*.vcd.tmp
+*.jou
+*.str
+.DS_Store
+Thumbs.db
+.env
+*.pem
+*.key

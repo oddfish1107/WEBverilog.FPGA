@@ -1,0 +1,63 @@
+name: Deploy Vivado 2025.2 Web IDE to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Bundle WebAssembly FPGA Studio
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Stage ELK.js & YoWASP Yosys WebAssembly assets into public/vendor
+        run: |
+          mkdir -p public/vendor/yowasp-yosys
+          cp -f node_modules/elkjs/lib/elk.bundled.js public/vendor/elk.bundled.js
+          cp -rf node_modules/@yowasp/yosys/gen/* public/vendor/yowasp-yosys/
+          touch public/.nojekyll
+          ls -lh public/vendor/ public/vendor/yowasp-yosys/
+          test -f public/vendor/elk.bundled.js
+          test -f public/vendor/yowasp-yosys/bundle.js
+          test -f public/vendor/yowasp-yosys/yosys.core.wasm
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload public/ site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './public'
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

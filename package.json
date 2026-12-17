@@ -1,0 +1,30 @@
+{
+  "name": "webverilog-fpga-vivado-basys3",
+  "version": "2025.2.0",
+  "description": "Vivado 2025.2 Web IDE + Cycle-Accurate Virtual Digilent Basys 3 (xc7a35tcpg236-1) FPGA Studio",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "prepare-vendor": "node -e \"import('fs').then(fs=>{fs.mkdirSync('public/vendor',{recursive:true});if(fs.existsSync('node_modules/elkjs/lib/elk.bundled.js'))fs.copyFileSync('node_modules/elkjs/lib/elk.bundled.js','public/vendor/elk.bundled.js');})\"",
+    "postinstall": "npm run prepare-vendor",
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "test": "node tests/verify-all.mjs"
+  },
+  "keywords": [
+    "verilog",
+    "fpga",
+    "vivado",
+    "basys3",
+    "artix-7",
+    "yosys",
+    "wasm",
+    "simulator"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@yowasp/yosys": "^0.71.188-dev.1267",
+    "elkjs": "^0.12.2",
+    "ws": "^8.23.3"
+  }
+}

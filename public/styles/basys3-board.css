@@ -1,0 +1,1511 @@
+/* ==========================================================================
+   WEBverilog.FPGA — Virtual Digilent Basys 3 (Rev C) Hardware Workbench CSS
+   File: public/styles/basys3-board.css
+   ========================================================================== */
+
+.vb3-workbench {
+  --vb3-bg: var(--vivado-panel-bg, #161a22);
+  --vb3-surface: var(--vivado-surface, #1e2430);
+  --vb3-surface-alt: var(--vivado-surface-2, #252c3a);
+  --vb3-border: var(--vivado-border, #323b4d);
+  --vb3-text: var(--vivado-text, #e6edf7);
+  --vb3-text-muted: var(--vivado-text-muted, #9aa7bd);
+  --vb3-accent: #2b8cff;
+  --vb3-green: #2ee56b;
+  --vb3-amber: #ffb020;
+  --vb3-red: #ff4747;
+  --vb3-pcb-top: #0d5799;
+  --vb3-pcb-mid: #09447a;
+  --vb3-pcb-bot: #063159;
+  --vb3-pcb-trace: rgba(24, 130, 214, 0.22);
+  --vb3-silk: #f1f6fc;
+  --vb3-silk-dim: rgba(241, 246, 252, 0.72);
+  --vb3-gold: #e4b84a;
+  --vb3-gold-dark: #a67c1e;
+
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 8px 10px 14px;
+  background: var(--vb3-bg);
+  color: var(--vb3-text);
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+  user-select: none;
+}
+
+.vb3-workbench:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--vb3-accent);
+}
+
+/* Light theme compatibility when parent sets data-theme="light" or .light-theme */
+[data-theme="light"] .vb3-workbench,
+.light-theme .vb3-workbench,
+.theme-light .vb3-workbench {
+  --vb3-bg: #eef1f6;
+  --vb3-surface: #ffffff;
+  --vb3-surface-alt: #f4f6fa;
+  --vb3-border: #cfd6e3;
+  --vb3-text: #1b2230;
+  --vb3-text-muted: #596579;
+}
+
+/* ==========================================================================
+   1. Top Hardware Manager Control Ribbon & Telemetry Bar
+   ========================================================================== */
+
+.vb3-ribbon {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--vb3-surface);
+  border: 1px solid var(--vb3-border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  flex-shrink: 0;
+}
+
+.vb3-ribbon-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vb3-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--vb3-surface-alt);
+  border: 1px solid var(--vb3-border);
+  font-family: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+  font-size: 11px;
+  color: var(--vb3-text);
+  max-width: 100%;
+}
+
+.vb3-target-pill.is-programmed {
+  border-color: rgba(46, 229, 107, 0.45);
+  background: rgba(46, 229, 107, 0.08);
+}
+
+.vb3-done-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #3d4654;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+  flex-shrink: 0;
+}
+
+.vb3-done-dot.is-lit {
+  background: #30ff6e;
+  box-shadow: 0 0 8px #2ee56b, 0 0 14px rgba(46, 229, 107, 0.7);
+}
+
+.vb3-done-tag {
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(120, 132, 155, 0.18);
+  color: var(--vb3-text-muted);
+}
+
+.vb3-done-tag.is-lit {
+  background: rgba(46, 229, 107, 0.2);
+  color: #2ee56b;
+}
+
+.vb3-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--vb3-border);
+  flex-shrink: 0;
+}
+
+.vb3-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vb3-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--vb3-border);
+  background: var(--vb3-surface-alt);
+  color: var(--vb3-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
+  white-space: nowrap;
+}
+
+.vb3-btn:hover {
+  border-color: var(--vb3-accent);
+  background: rgba(43, 140, 255, 0.14);
+}
+
+.vb3-btn:active {
+  transform: translateY(1px);
+}
+
+.vb3-btn-run {
+  background: linear-gradient(180deg, #1d74e4, #155bb8);
+  border-color: #2e88ff;
+  color: #ffffff;
+}
+
+.vb3-btn-run:hover {
+  background: linear-gradient(180deg, #2982f5, #1966cc);
+  border-color: #5ea5ff;
+}
+
+.vb3-btn-run.is-running {
+  background: linear-gradient(180deg, #d97706, #b45309);
+  border-color: #f59e0b;
+  color: #ffffff;
+}
+
+.vb3-btn-reset:hover {
+  border-color: var(--vb3-red);
+  background: rgba(255, 71, 71, 0.14);
+}
+
+.vb3-select,
+.vb3-hex-input {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--vb3-border);
+  background: var(--vb3-surface-alt);
+  color: var(--vb3-text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.vb3-select:focus,
+.vb3-hex-input:focus {
+  border-color: var(--vb3-accent);
+}
+
+.vb3-hex-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vb3-hex-label {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  color: var(--vb3-text-muted);
+}
+
+.vb3-hex-input {
+  width: 72px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-weight: 600;
+  text-transform: uppercase;
+  user-select: text;
+}
+
+.vb3-hex-input.is-invalid {
+  border-color: var(--vb3-red);
+  background: rgba(255, 71, 71, 0.12);
+}
+
+.vb3-toggle-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  height: 26px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1px solid var(--vb3-border);
+  background: var(--vb3-surface-alt);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vb3-toggle-check:hover {
+  border-color: var(--vb3-accent);
+}
+
+.vb3-toggle-check input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--vb3-accent);
+  cursor: pointer;
+}
+
+.vb3-toggle-check.is-turbo-active {
+  border-color: rgba(255, 176, 32, 0.65);
+  background: rgba(255, 176, 32, 0.13);
+  color: #ffc54d;
+}
+
+[data-theme="light"] .vb3-toggle-check.is-turbo-active,
+.light-theme .vb3-toggle-check.is-turbo-active {
+  color: #9c5b00;
+}
+
+.vb3-toggle-check.is-bounce-active {
+  border-color: rgba(43, 140, 255, 0.65);
+  background: rgba(43, 140, 255, 0.14);
+}
+
+/* Telemetry Strip */
+.vb3-telemetry-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding-top: 5px;
+  border-top: 1px solid var(--vb3-border);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+}
+
+.vb3-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vb3-metric-key {
+  color: var(--vb3-text-muted);
+}
+
+.vb3-metric-val {
+  font-weight: 700;
+  color: var(--vb3-text);
+}
+
+.vb3-scan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 10.5px;
+  background: rgba(46, 229, 107, 0.13);
+  border: 1px solid rgba(46, 229, 107, 0.4);
+  color: #2ee56b;
+}
+
+[data-theme="light"] .vb3-scan-badge,
+.light-theme .vb3-scan-badge {
+  color: #117a37;
+}
+
+.vb3-scan-badge.is-idle {
+  background: rgba(154, 167, 189, 0.14);
+  border-color: rgba(154, 167, 189, 0.32);
+  color: var(--vb3-text-muted);
+}
+
+.vb3-scan-badge.is-ghosting {
+  background: rgba(255, 56, 56, 0.2);
+  border-color: #ff4747;
+  color: #ff6b6b;
+  animation: vb3-ghost-pulse 0.9s infinite alternate;
+}
+
+[data-theme="light"] .vb3-scan-badge.is-ghosting,
+.light-theme .vb3-scan-badge.is-ghosting {
+  color: #b80000;
+}
+
+@keyframes vb3-ghost-pulse {
+  from { box-shadow: 0 0 0 rgba(255, 71, 71, 0); }
+  to { box-shadow: 0 0 10px rgba(255, 71, 71, 0.55); }
+}
+
+.vb3-kbd-hint {
+  margin-left: auto;
+  color: var(--vb3-text-muted);
+  font-size: 10.5px;
+  font-family: "Segoe UI", sans-serif;
+}
+
+/* ==========================================================================
+   2. Photorealistic Digilent Basys 3 (Rev C) Blue PCB Stage
+   ========================================================================== */
+
+.vb3-board-stage {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 6px 4px;
+  background: radial-gradient(circle at 50% 45%, rgba(22, 65, 114, 0.22), rgba(7, 10, 15, 0.35));
+  border: 1px solid var(--vb3-border);
+  border-radius: 8px;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.vb3-pcb {
+  position: relative;
+  width: 920px;
+  min-width: 880px;
+  padding: 14px 16px 16px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background:
+    /* Subtle diagonal & orthogonal copper PCB routing traces */
+    repeating-linear-gradient(
+      90deg,
+      transparent 0px,
+      transparent 19px,
+      var(--vb3-pcb-trace) 19px,
+      var(--vb3-pcb-trace) 20px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 19px,
+      rgba(16, 114, 194, 0.14) 19px,
+      rgba(16, 114, 194, 0.14) 20px
+    ),
+    radial-gradient(circle at 48% 42%, #1162ad 0%, var(--vb3-pcb-top) 36%, var(--vb3-pcb-mid) 72%, var(--vb3-pcb-bot) 100%);
+  border: 2.5px solid #1b75c4;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.12),
+    inset 0 -6px 18px rgba(0, 12, 28, 0.55),
+    0 12px 28px rgba(0, 0, 0, 0.45),
+    0 3px 0 #04223e;
+  color: var(--vb3-silk);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vb3-pcb.is-powered-off {
+  filter: saturate(0.75) brightness(0.88);
+}
+
+/* Corner Gold Plated Mounting Holes */
+.vb3-mount-hole {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #12161f 44%, var(--vb3-gold) 47%, #fff0b3 58%, var(--vb3-gold-dark) 72%, rgba(255,255,255,0.4) 76%);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.85), 0 0 0 1.5px rgba(255, 255, 255, 0.35);
+  z-index: 2;
+  pointer-events: none;
+}
+.vb3-mount-hole.tl { top: 8px; left: 8px; }
+.vb3-mount-hole.tr { top: 8px; right: 8px; }
+.vb3-mount-hole.bl { bottom: 8px; left: 8px; }
+.vb3-mount-hole.br { bottom: 8px; right: 8px; }
+
+/* Universal Clickable FPGA Ball Pin Badge */
+.vb3-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  min-height: 14px;
+  border-radius: 3px;
+  background: rgba(4, 21, 41, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #aee2ff;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.08s;
+}
+
+.vb3-pin-badge:hover {
+  background: #ffd24d;
+  border-color: #ffffff;
+  color: #07192e;
+  transform: scale(1.07);
+  z-index: 5;
+}
+
+/* Top Edge Connectors Row: Power + Micro-USB | VGA D-Sub 15 | USB Host + Mode + PROG/DONE */
+.vb3-top-connectors {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 0 22px;
+}
+
+.vb3-top-left,
+.vb3-top-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vb3-top-right {
+  justify-content: flex-end;
+}
+
+/* Red Power Switch + PWR LED */
+.vb3-power-cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: rgba(4, 22, 43, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 5px;
+}
+
+.vb3-pwr-switch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.vb3-pwr-track {
+  width: 32px;
+  height: 16px;
+  border-radius: 3px;
+  background: #1b222c;
+  border: 1.5px solid #9ba8ba;
+  position: relative;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.8);
+}
+
+.vb3-pwr-knob {
+  position: absolute;
+  top: 1px;
+  left: 2px;
+  width: 13px;
+  height: 12px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ff5959, #b81919);
+  border: 1px solid #ff9c9c;
+  transition: left 0.14s ease;
+}
+
+.vb3-pwr-switch.is-on .vb3-pwr-knob {
+  left: 15px;
+}
+
+.vb3-silk-tiny {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--vb3-silk);
+}
+
+.vb3-smd-indicator {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.vb3-smd-pip {
+  width: 10px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: #2b2323;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  transition: background 0.15s, box-shadow 0.15s;
+}
+
+.vb3-smd-pip.pwr-on {
+  background: #ff3838;
+  box-shadow: 0 0 8px #ff2929, 0 0 14px rgba(255, 45, 45, 0.75);
+}
+
+.vb3-smd-pip.done-on {
+  background: #35ff72;
+  box-shadow: 0 0 9px #29f065, 0 0 16px rgba(46, 229, 107, 0.85);
+}
+
+.vb3-smd-pip.txrx-on {
+  background: #ffc43d;
+  box-shadow: 0 0 7px #ffb020;
+}
+
+/* Micro-USB PROG / UART Port */
+.vb3-micro-usb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 9px 5px;
+  background: rgba(4, 22, 43, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 5px;
+}
+
+.vb3-usb-shell {
+  width: 44px;
+  height: 15px;
+  margin-top: -8px;
+  border-radius: 2px 2px 5px 5px;
+  background: linear-gradient(180deg, #e3e8ef 0%, #9faab8 48%, #c6cfd9 100%);
+  border: 1.5px solid #596370;
+  box-shadow: inset 0 -2px 3px rgba(0, 0, 0, 0.45), 0 2px 4px rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vb3-usb-slot {
+  width: 26px;
+  height: 4px;
+  background: #1a2029;
+  border-radius: 1px;
+}
+
+.vb3-uart-pins-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* VGA 15-Pin D-Sub Blue Connector */
+.vb3-vga-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 12px 5px;
+  background: rgba(4, 22, 43, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+}
+
+.vb3-vga-metal {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: -9px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #dde3ec, #8f9baa 55%, #bec7d4);
+  border: 1.5px solid #4e5866;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+
+.vb3-vga-screw {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #6d7785 25%, #cfd6e0 60%, #58616e 100%);
+  border: 1px solid #3f4652;
+}
+
+.vb3-vga-dsub {
+  width: 68px;
+  height: 22px;
+  background: #0d43a3;
+  border: 1.5px solid #051f52;
+  border-radius: 4px 4px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 2px 6px;
+  box-sizing: border-box;
+}
+
+.vb3-vga-pinrow {
+  display: flex;
+  justify-content: space-around;
+}
+
+.vb3-vga-pinrow.offset {
+  padding-left: 4px;
+}
+
+.vb3-vga-hole {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: #071124;
+  box-shadow: 0 0 0 0.8px #d7b153;
+}
+
+.vb3-vga-pins-summary {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Top-Right USB Host + JP1 Mode + PROG button + DONE LED */
+.vb3-usb-host {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px 5px;
+  background: rgba(4, 22, 43, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 5px;
+}
+
+.vb3-usb-a-shell {
+  width: 48px;
+  height: 16px;
+  margin-top: -8px;
+  background: linear-gradient(180deg, #dfe5ee, #98a4b3);
+  border: 1.5px solid #55606e;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vb3-usb-a-tongue {
+  width: 36px;
+  height: 5px;
+  background: #f5f7fa;
+  border-top: 3px solid #1b222c;
+}
+
+.vb3-config-cluster {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 9px;
+  background: rgba(4, 22, 43, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 5px;
+}
+
+.vb3-prog-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  background: #cfd6e0;
+  border: 1px solid #596370;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.vb3-prog-btn::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ff6b6b, #b81414);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.vb3-prog-btn:active::after {
+  transform: scale(0.9);
+}
+
+/* ==========================================================================
+   3. Middle PCB Zone: Left PMODs (JXADC, JA) | Central Artix-7 BGA | Right PMODs (JB, JC)
+   ========================================================================== */
+
+.vb3-mid-pcb {
+  display: grid;
+  grid-template-columns: 158px 1fr 158px;
+  align-items: center;
+  gap: 12px;
+}
+
+.vb3-pmod-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vb3-pmod-card {
+  background: rgba(4, 20, 39, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 5px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vb3-pmod-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.vb3-pmod-header-socket {
+  background: #14181f;
+  border: 1.5px solid #3c4452;
+  border-radius: 3px;
+  padding: 4px;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
+}
+
+.vb3-pmod-hole {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  border-radius: 2px;
+  background: #0a0c10;
+  border: 1px solid #2d3542;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8px;
+  color: #b9d9f7;
+  cursor: pointer;
+  position: relative;
+}
+
+.vb3-pmod-hole.is-pwr {
+  cursor: default;
+  color: #ff9c9c;
+  border-color: rgba(255, 90, 90, 0.35);
+}
+
+.vb3-pmod-hole.is-gnd {
+  cursor: default;
+  color: #9ba8ba;
+}
+
+.vb3-pmod-hole.is-high {
+  border-color: #2ee56b;
+  background: rgba(46, 229, 107, 0.22);
+  color: #ffffff;
+  box-shadow: 0 0 5px rgba(46, 229, 107, 0.55);
+}
+
+.vb3-pmod-hole:not(.is-pwr):not(.is-gnd):hover {
+  border-color: #ffd24d;
+  color: #ffd24d;
+}
+
+/* Central PCB Silkscreen + AMD Artix-7 BGA Chip + 100MHz Crystal */
+.vb3-center-core {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 10px;
+  position: relative;
+}
+
+.vb3-brand-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.vb3-digilent-logo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  color: var(--vb3-silk);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.vb3-digilent-glyph {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(135deg, #57d96c 50%, #ffffff 50%);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.vb3-board-title {
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+}
+
+.vb3-board-rev {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10px;
+  color: var(--vb3-silk-dim);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.vb3-core-chips-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  width: 100%;
+}
+
+/* Auxiliary ICs (FTDI FT2232H, QSPI Flash, 100MHz Oscillator) */
+.vb3-aux-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.vb3-ic-small {
+  padding: 6px 8px;
+  border-radius: 3px;
+  background: linear-gradient(145deg, #252a33, #171a20);
+  border: 1px solid #4d5666;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.5);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8.5px;
+  color: #cfd7e3;
+  text-align: center;
+  line-height: 1.3;
+}
+
+.vb3-xtal-can {
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #eef3f9 0%, #aeb9c7 50%, #dce3ec 100%);
+  border: 1.5px solid #6b7685;
+  color: #16202e;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Central Artix-7 XC7A35T-1CPG236C BGA Package */
+.vb3-fpga-socket {
+  position: relative;
+  padding: 11px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.45);
+  border-radius: 6px;
+  background: rgba(5, 28, 54, 0.45);
+}
+
+/* SMD Decoupling Capacitors Ring */
+.vb3-fpga-bga {
+  width: 138px;
+  height: 138px;
+  border-radius: 4px;
+  background:
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 2px,
+      transparent 2px,
+      transparent 5px
+    ),
+    radial-gradient(circle at 32% 28%, #353c48, #1c2028 62%, #13161c 100%);
+  border: 2px solid #4f5969;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.2),
+    0 6px 14px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 8px;
+  box-sizing: border-box;
+  position: relative;
+  text-align: center;
+}
+
+.vb3-bga-fiducial {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--vb3-gold);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.vb3-bga-vendor {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #d6deeb;
+}
+
+.vb3-bga-family {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  margin-top: 2px;
+}
+
+.vb3-bga-part {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #9ecaff;
+  margin-top: 4px;
+}
+
+.vb3-bga-sub {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8px;
+  color: #8f9bb0;
+  margin-top: 3px;
+}
+
+/* ==========================================================================
+   4. Lower-Mid Interactive Zone: 4-Digit 7-Segment (Left) & 5-Button Cross (Right)
+   ========================================================================== */
+
+.vb3-io-upper-deck {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 16px;
+  align-items: center;
+  padding: 2px 10px;
+}
+
+/* 4-Digit 7-Segment Display Module */
+.vb3-sevenseg-panel {
+  background: rgba(4, 20, 39, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  padding: 8px 12px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vb3-sevenseg-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vb3-silk-heading {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+.vb3-active-low-tip {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 196, 61, 0.16);
+  border: 1px solid rgba(255, 196, 61, 0.45);
+  color: #ffe08a;
+  cursor: help;
+}
+
+.vb3-an-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  text-align: center;
+}
+
+.vb3-an-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--vb3-silk);
+}
+
+.vb3-sevenseg-bezel {
+  background: linear-gradient(180deg, #120f12, #090708);
+  border: 2.5px solid #2d323b;
+  border-radius: 5px;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  box-shadow:
+    inset 0 3px 10px rgba(0, 0, 0, 0.95),
+    0 3px 8px rgba(0, 0, 0, 0.55);
+}
+
+.vb3-digit-svg {
+  width: 100%;
+  max-height: 76px;
+  display: block;
+  overflow: visible;
+}
+
+.vb3-seg-poly {
+  fill: #271b1d;
+  stroke: rgba(0, 0, 0, 0.35);
+  stroke-width: 0.6;
+  transition: fill 0.03s linear;
+}
+
+.vb3-seg-lit {
+  fill: #ff3818;
+  pointer-events: none;
+}
+
+.vb3-cathode-pins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 2px;
+}
+
+.vb3-cathode-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9px;
+  color: var(--vb3-silk-dim);
+}
+
+/* 5-Tactile Pushbuttons Cross Pattern (BTNU, BTNL, BTNC, BTNR, BTND) */
+.vb3-buttons-panel {
+  background: rgba(4, 20, 39, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.vb3-buttons-header {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.vb3-latch-hint {
+  font-size: 9.5px;
+  color: #b7d7fa;
+}
+
+.vb3-btn-cross {
+  display: grid;
+  grid-template-columns: repeat(3, 76px);
+  grid-template-rows: repeat(3, 46px);
+  gap: 5px 8px;
+  align-items: center;
+  justify-items: center;
+}
+
+.vb3-tactile-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.vb3-tactile-wrap.pos-u { grid-column: 2; grid-row: 1; }
+.vb3-tactile-wrap.pos-l { grid-column: 1; grid-row: 2; }
+.vb3-tactile-wrap.pos-c { grid-column: 2; grid-row: 2; }
+.vb3-tactile-wrap.pos-r { grid-column: 3; grid-row: 2; }
+.vb3-tactile-wrap.pos-d { grid-column: 2; grid-row: 3; }
+
+.vb3-tactile-meta {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.vb3-tactile-body {
+  width: 30px;
+  height: 26px;
+  border-radius: 4px;
+  background: linear-gradient(145deg, #d7dee8, #9aa5b5);
+  border: 1.5px solid #49525e;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  padding: 0;
+  touch-action: none;
+}
+
+.vb3-tactile-plunger {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #4c5563, #191d24 72%);
+  border: 1px solid #0d1014;
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.75);
+  transition: transform 0.06s ease, box-shadow 0.06s ease, background 0.1s ease;
+}
+
+.vb3-tactile-body.is-pressed .vb3-tactile-plunger {
+  transform: scale(0.88) translateY(1px);
+  background: radial-gradient(circle at 40% 40%, #ff5a36, #b82200 78%);
+  box-shadow: 0 0 8px rgba(255, 90, 54, 0.85);
+}
+
+.vb3-tactile-body.is-latched {
+  box-shadow: 0 0 0 2.5px #ffb020, 0 0 12px rgba(255, 176, 32, 0.85);
+}
+
+/* ==========================================================================
+   5. Bottom Edge: 16 SMD LEDs (LD15..LD0) above 16 Slide Switches (SW15..SW0)
+   ========================================================================== */
+
+.vb3-led-sw-strip {
+  background: rgba(4, 19, 38, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 7px;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vb3-strip-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10px;
+  color: var(--vb3-silk-dim);
+}
+
+.vb3-16-grid {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.vb3-channel-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 1px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.vb3-channel-col:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* SMD 0603 LED Element */
+.vb3-led-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.vb3-led-name {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.vb3-led-lens {
+  position: relative;
+  width: 18px;
+  height: 10px;
+  border-radius: 2px;
+  background: #232c26;
+  border: 1.5px solid #9aa8b8;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.75);
+  overflow: visible;
+}
+
+.vb3-led-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 1px;
+  background: radial-gradient(circle, #dcffe6 5%, #3dff6e 52%, #11c93e 100%);
+  opacity: 0;
+  box-shadow: 0 0 10px #2ee56b, 0 0 20px rgba(46, 229, 107, 0.85);
+  pointer-events: none;
+}
+
+/* Slide Switch Element */
+.vb3-sw-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  margin-top: 3px;
+}
+
+.vb3-sw-housing {
+  width: 22px;
+  height: 42px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #1b2029, #101319);
+  border: 1.5px solid #8c99ab;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.9), 0 2px 4px rgba(0, 0, 0, 0.5);
+  position: relative;
+  cursor: pointer;
+  padding: 2px;
+  box-sizing: border-box;
+  touch-action: none;
+}
+
+.vb3-sw-housing:focus-visible {
+  outline: 2px solid #ffd24d;
+  outline-offset: 1px;
+}
+
+.vb3-sw-actuator {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 17px;
+  bottom: 2px;
+  border-radius: 2px;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      #eef3f8 0px,
+      #eef3f8 2px,
+      #9aa6b8 2px,
+      #9aa6b8 4px
+    );
+  border: 1px solid #596373;
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.75);
+  transition: transform 0.1s cubic-bezier(0.22, 0.8, 0.32, 1);
+}
+
+.vb3-sw-housing.is-on {
+  border-color: #4be87e;
+  background: linear-gradient(180deg, #123322, #111916);
+}
+
+.vb3-sw-housing.is-on .vb3-sw-actuator {
+  transform: translateY(-19px);
+}
+
+.vb3-sw-bit {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 9px;
+  font-weight: 900;
+  color: #8fa3bd;
+}
+
+.vb3-sw-bit.is-on {
+  color: #3dff6e;
+}
+
+.vb3-sw-name {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   6. Virtual ILA Live Logic Analyzer Strip (256 Samples x Up to 8 Signals)
+   ========================================================================== */
+
+.vb3-ila-panel {
+  background: var(--vb3-surface);
+  border: 1px solid var(--vb3-border);
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.vb3-ila-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--vb3-surface-alt);
+  border-bottom: 1px solid var(--vb3-border);
+}
+
+.vb3-ila-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 11.5px;
+}
+
+.vb3-ila-badge {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(43, 140, 255, 0.16);
+  color: #6ab0ff;
+  border: 1px solid rgba(43, 140, 255, 0.38);
+}
+
+.vb3-ila-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.vb3-ila-cursor-readout {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10.5px;
+  color: var(--vb3-text-muted);
+}
+
+.vb3-ila-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 156px;
+  background: #0d1117;
+}
+
+.vb3-ila-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+/* Probe Picker Popover */
+.vb3-probe-popover {
+  position: absolute;
+  top: 30px;
+  right: 0;
+  width: 250px;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--vb3-surface);
+  border: 1px solid var(--vb3-border);
+  border-radius: 6px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  padding: 8px;
+  z-index: 30;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vb3-probe-popover.is-open {
+  display: flex;
+}
+
+.vb3-probe-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  padding: 3px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.vb3-probe-item:hover {
+  background: var(--vb3-surface-alt);
+}
+
+/* ==========================================================================
+   7. Integrated Live Peripheral Expansion Dock (Agent 06 Mounts)
+   ========================================================================== */
+
+.vb3-expansion-dock {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.vb3-peripheral-mount {
+  min-height: 80px;
+  background: var(--vb3-surface);
+  border: 1px solid var(--vb3-border);
+  border-radius: 6px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.vb3-peripheral-mount:empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 88px;
+  border-style: dashed;
+  color: var(--vb3-text-muted);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  padding: 12px;
+  text-align: center;
+}
+
+#basys3-vga-mount:empty::before {
+  content: "VGA 640×480 @ 60Hz Monitor Expansion Slot (#basys3-vga-mount)";
+}
+
+#basys3-uart-mount:empty::before {
+  content: "USB-UART 115200 8N1 Serial Terminal Slot (#basys3-uart-mount)";
+}
+
+#basys3-pmod-mount:empty::before {
+  content: "PMOD JA / JB / JC / JXADC GPIO Inspector Slot (#basys3-pmod-mount)";
+}

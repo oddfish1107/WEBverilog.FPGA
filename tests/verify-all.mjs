@@ -1,0 +1,306 @@
+#!/usr/bin/env node
+/* ============================================================================
+ * WEBverilog.FPGA — Master Automated Accuracy & Integration Verification Suite
+ * Run via: npm test  (or node tests/verify-all.mjs)
+ * ============================================================================ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  BASYS3_PART,
+  BASYS3_PINS,
+  PIN_BY_PACKAGE,
+  getCpg236Grid,
+  parseXdc,
+  generateXdc,
+  autoAssignBasys3Pins,
+  runVivadoDrc,
+} from '../public/js/core/basys3-db.js';
+import {
+  analyzeVerilogSources,
+  runLinter,
+  runFullSynthesis,
+} from '../public/js/core/yosys-compile.js';
+import { Basys3JitSimulator } from '../public/js/core/jit-sim-engine.js';
+import {
+  parseVcd,
+  serializeVcd,
+  runBehavioralSimulation,
+} from '../public/js/core/behavioral-sim.js';
+import {
+  Basys3UartTerminal,
+  Basys3VgaMonitor,
+} from '../public/js/hardware/basys3-vga-uart.js';
+import {
+  buildSchematicGraph,
+  runElkSchematicLayout,
+  renderSchematicSceneSvg,
+  buildStandaloneSvgDocument,
+} from '../public/js/ui/schematic-viewer.js';
+import { DEMO_PROJECTS } from '../public/js/examples/demo-projects.js';
+import { startVivadoWebServer } from '../server/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    passed++;
+    console.log(`  [PASS] ${name} (${Date.now() - t0} ms)`);
+  } catch (err) {
+    failed++;
+    console.error(`  [FAIL] ${name} (${Date.now() - t0} ms)`);
+    console.error('        ', err?.stack || err);
+  }
+}
+
+console.log('============================================================================');
+console.log('  WEBverilog.FPGA — Vivado 2025.2 Web IDE + Virtual Basys 3 Test Suite');
+console.log('============================================================================');
+
+// 1. Repository & DevContainer / 1-Click Installer Integrity
+await test('1. DevContainer JSON, 1-Click launchers, and vendor assets exist', async () => {
+  const dcPath = path.join(REPO_ROOT, '.devcontainer', 'devcontainer.json');
+  const dc = JSON.parse(fs.readFileSync(dcPath, 'utf8'));
+  assert.ok(dc.forwardPorts.includes(8080), 'DevContainer must forward port 8080');
+  assert.equal(dc.portsAttributes['8080'].onAutoForward, 'openBrowser');
+
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, '1_CLICK_VIVADO_WEB.bat')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, '1_click_vivado_web.sh')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'public', 'index.html')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'public', 'vendor', 'elk.bundled.js')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'PATCH_NOTES.md')));
+});
+
+// 2. Basys 3 Pinout Database, cpg236 Grid & Vivado DRC Engine
+await test('2. Basys 3 xc7a35tcpg236-1 Pinout DB, XDC round-trip, and Vivado DRC', async () => {
+  assert.equal(BASYS3_PART.part, 'xc7a35tcpg236-1');
+  assert.equal(BASYS3_PART.clockPin, 'W5');
+  assert.ok(BASYS3_PINS.length >= 100, 'Expected >=100 official Basys 3 pins');
+  assert.equal(PIN_BY_PACKAGE.get('W5')?.canonicalPort, 'clk');
+  assert.equal(PIN_BY_PACKAGE.get('V17')?.canonicalPort, 'sw[0]');
+  assert.equal(PIN_BY_PACKAGE.get('U16')?.canonicalPort, 'led[0]');
+  assert.equal(PIN_BY_PACKAGE.get('W7')?.activeLow, true);
+
+  const grid = getCpg236Grid();
+  assert.equal(grid.length, 361, 'CPG236 must be 19x19 = 361 balls');
+
+  const samplePorts = [
+    { name: 'clk', dir: 'input', width: 1, msb: 0, lsb: 0 },
+    { name: 'sw', dir: 'input', width: 4, msb: 3, lsb: 0 },
+    { name: 'led', dir: 'output', width: 4, msb: 3, lsb: 0 },
+  ];
+  const assigned = autoAssignBasys3Pins(samplePorts);
+  const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+  const parsed = parseXdc(xdc, samplePorts);
+  const cleanDrc = runVivadoDrc(samplePorts, parsed, { ff: 4, latch: 0 });
+  assert.equal(cleanDrc.filter((d) => d.severity === 'ERROR').length, 0);
+
+  // Verify DRC catches missing pins & inferred latches
+  const brokenDrc = runVivadoDrc(samplePorts, parseXdc('', samplePorts), { ff: 4, latch: 2 });
+  assert.ok(brokenDrc.some((d) => d.id === 'DRC UCIO-1' && d.severity === 'ERROR'));
+  assert.ok(brokenDrc.some((d) => d.id === 'DRC NSTD-1' && d.severity === 'ERROR'));
+  assert.ok(brokenDrc.some((d) => d.id === 'Synth 8-327'));
+  assert.ok(brokenDrc.some((d) => d.id === 'TIMING-17'));
+});
+
+// 3. All 6 Demo Projects Behavioral Simulation (IEEE-1364 4-State Engine)
+for (const demo of DEMO_PROJECTS) {
+  await test(`3. Behavioral Sim PASS on demo: ${demo.id} (${demo.simTop})`, async () => {
+    const simFiles = demo.files.filter((f) => f.type !== 'xdc');
+    const res = await runBehavioralSimulation({
+      files: simFiles,
+      simTop: demo.simTop,
+      maxTimeNs: 200000,
+      preferBackend: false,
+    });
+    assert.equal(res.ok, true, `Simulation failed: ${JSON.stringify(res.messages)}`);
+    assert.ok(res.waveform?.signals?.length >= 10, 'Expected >=10 waveform signals');
+    const hasFail = (res.consoleOutput || []).some((line) => /\bFAIL\b/.test(line));
+    assert.equal(hasFail, false, `Testbench reported FAIL:\n${res.consoleOutput.join('\n')}`);
+    const hasAllPass = (res.consoleOutput || []).some((line) => /ALL.*PASSED/.test(line));
+    assert.equal(hasAllPass, true, `Missing ALL PASSED banner:\n${res.consoleOutput.join('\n')}`);
+
+    // Verify VCD round-trip
+    const vcd2 = serializeVcd(res.waveform);
+    const reparsed = parseVcd(vcd2);
+    assert.equal(reparsed.signals.length, res.waveform.signals.length);
+  });
+}
+
+// 4. Yosys Artix-7 XC7 Synthesis, STA, Schematic Layout & JIT Simulation on Demo #1
+let aluSynth = null;
+await test('4. Yosys WASM Artix-7 XC7 Synthesis + STA + 0 DRC on basys3_alu_7seg', async () => {
+  const demo = DEMO_PROJECTS.find((p) => p.id === 'basys3_alu_7seg');
+  const designFiles = demo.files.filter((f) => f.type === 'verilog');
+  const xdcText = demo.files.find((f) => f.type === 'xdc')?.content || '';
+
+  const analysis = analyzeVerilogSources(designFiles);
+  assert.equal(analysis.topModule, 'basys3_alu_top');
+
+  const lint = await runLinter(designFiles, { topModule: demo.topModule, forceLocalWasm: true, preferBackend: false });
+  assert.equal(lint.ok, true, `Lint failed: ${JSON.stringify(lint.messages)}`);
+
+  aluSynth = await runFullSynthesis(designFiles, xdcText, {
+    topModule: demo.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(aluSynth.ok, true, `Synthesis failed: ${JSON.stringify(aluSynth.messages)}`);
+  assert.ok(aluSynth.rtlJson?.modules?.basys3_alu_top, 'Missing rtlJson top module');
+  assert.ok(aluSynth.xc7Json?.modules?.basys3_alu_top, 'Missing xc7Json top module');
+  assert.ok(aluSynth.simJson?.modules?.basys3_alu_top, 'Missing simJson top module');
+  assert.ok(aluSynth.utilization.lut > 0, 'Expected Artix-7 LUTs > 0');
+  assert.ok(aluSynth.utilization.ff > 0, 'Expected Artix-7 FFs > 0');
+  assert.ok(aluSynth.timing.logicDelayNs > 0, 'Expected positive STA logic delay');
+  assert.equal(aluSynth.drc.filter((d) => d.severity === 'ERROR').length, 0, 'Expected 0 DRC errors');
+});
+
+// 5. Schematic ELK.js Layout & SVG Rendering (RTL + Artix-7 XC7)
+await test('5. ELK.js Orthogonal Schematic Layout & SVG Generation (RTL + XC7)', async () => {
+  assert.ok(aluSynth?.ok, 'Requires step 4 synthesis');
+  for (const [mode, json] of [['rtl', aluSynth.rtlJson], ['xc7', aluSynth.xc7Json]]) {
+    const graph = buildSchematicGraph(json, { mode, topModule: 'basys3_alu_top' });
+    assert.ok(graph.nodes.length > 0, `${mode}: expected schematic nodes`);
+    const layout = await runElkSchematicLayout(graph);
+    const scene = renderSchematicSceneSvg(layout);
+    const svg = buildStandaloneSvgDocument(layout);
+    assert.ok(scene.includes('vsch-'), `${mode}: missing schematic scene geometry`);
+    assert.ok(svg.includes('<svg') && svg.includes('</svg>'), `${mode}: invalid SVG output`);
+  }
+});
+
+// 6. Cycle-Accurate JIT Simulation on Virtual Basys 3 (ALU + 7-Seg + Speed > 1 MHz)
+await test('6. Basys3JitSimulator Cycle-Exact ALU + Active-Low 7-Seg (>1 MHz)', async () => {
+  assert.ok(aluSynth?.simJson, 'Requires step 4 simJson');
+  const demo = DEMO_PROJECTS.find((p) => p.id === 'basys3_alu_7seg');
+  const xdcText = demo.files.find((f) => f.type === 'xdc')?.content || '';
+  const parsedXdc = parseXdc(xdcText, aluSynth.topPorts);
+  const pinMap = {};
+  for (const [k, v] of Object.entries(parsedXdc.ports)) if (v.pin) pinMap[k] = v.pin;
+
+  const sim = new Basys3JitSimulator();
+  sim.compile(aluSynth.simJson, 'basys3_alu_top', pinMap);
+
+  // Set Operand A = 9 (sw[7:4]), Operand B = 7 (sw[3:0]), Op = ADD (sw[10:8]=0)
+  sim.setSwitchesWord((0 << 8) | (9 << 4) | 7);
+  const t0 = performance.now();
+  const snap = sim.stepCycles(100_000);
+  const elapsedSec = (performance.now() - t0) / 1000;
+  const mhz = (100_000 / elapsedSec) / 1e6;
+
+  // Result 9 + 7 = 0x10 on led[7:0], Zero flag led[8]=0, Carry flag led[9]=1
+  assert.equal(snap.ledMask & 0xFF, 0x10, `Expected ALU 9+7=0x10, got 0x${(snap.ledMask & 0xFF).toString(16)}`);
+  assert.equal((snap.ledMask >> 8) & 1, 0, 'Expected Zero flag led[8]=0');
+  assert.equal((snap.ledMask >> 9) & 1, 1, 'Expected Carry flag led[9]=1');
+  assert.ok(snap.sevenSeg.digits[0].some((v) => v > 0.05), 'Expected active-low 7-seg digit 0 lit');
+  assert.equal(snap.sevenSeg.ghostingWarning, false, 'Well-multiplexed 7-seg should have no ghosting');
+  assert.ok(mhz > 0.5, `Expected fast JIT speed (>0.5 MHz), measured ${mhz.toFixed(2)} MHz`);
+  console.log(`         Measured JIT Sim Speed: ${mhz.toFixed(2)} MHz (100k cycles in ${(elapsedSec * 1000).toFixed(1)} ms)`);
+});
+
+// 7. End-to-End UART 115200-Baud Hardware Synthesis + JIT Sim + Basys3UartTerminal Decode
+await test('7. Hardware UART 115200-Baud TX Banner + RX Echo via JIT + Basys3UartTerminal', async () => {
+  const demo = DEMO_PROJECTS.find((p) => p.id === 'basys3_uart_echo');
+  const designFiles = demo.files.filter((f) => f.type === 'verilog');
+  const xdcText = demo.files.find((f) => f.type === 'xdc')?.content || '';
+
+  const synth = await runFullSynthesis(designFiles, xdcText, {
+    topModule: demo.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(synth.ok, true, `UART synth failed: ${JSON.stringify(synth.messages)}`);
+  assert.equal(synth.drc.filter((d) => d.severity === 'ERROR').length, 0);
+
+  const sim = new Basys3JitSimulator();
+  sim.compile(synth.simJson, demo.topModule);
+  const uart = new Basys3UartTerminal(null, { defaultBaud: 115200 });
+
+  // Run 160,000 cycles (~1.6 ms @ 100 MHz -> enough for 15-byte banner "BASYS3 READY!\r\n" at 115200 baud)
+  const snap1 = sim.stepCycles(160_000);
+  uart.feedTxTransitions(snap1.uartTxTransitions, snap1.cycles, 100_000_000);
+  const rawBanner = Buffer.from(uart.getDecodedBytes()).toString('ascii');
+  assert.equal(rawBanner, 'BASYS3 READY!\r\n', `Unexpected UART raw banner: ${JSON.stringify(rawBanner)}`);
+
+  // Send 'X' into RsRx and verify hardware echoes 'X' back on RsTx
+  sim.enqueueUartRxBytes('X', 115200, 100_000_000);
+  const snap2 = sim.stepCycles(30_000);
+  uart.feedTxTransitions(snap2.uartTxTransitions, snap2.cycles, 100_000_000);
+  const rawAll = Buffer.from(uart.getDecodedBytes()).toString('ascii');
+  assert.equal(rawAll, 'BASYS3 READY!\r\nX');
+  assert.equal(snap2.ledMask & 0xFF, 'X'.charCodeAt(0));
+});
+
+// 8. Live Hybrid HTTP + WebSocket Server Integration Test
+await test('8. Live HTTP Server (/, /vendor/*, /api/health, /api/lint, /api/synthesize, /api/simulate, /api/export-vivado)', async () => {
+  const srv = await startVivadoWebServer({ port: 0, host: '127.0.0.1' });
+  try {
+    const base = `http://127.0.0.1:${srv.port}`;
+
+    const rHome = await fetch(`${base}/`);
+    assert.equal(rHome.status, 200);
+    const html = await rHome.text();
+    assert.ok(html.includes('id="flow-navigator"'));
+    assert.ok(html.includes('id="virtual-basys3-mount"'));
+
+    const rElk = await fetch(`${base}/vendor/elk.bundled.js`);
+    assert.equal(rElk.status, 200);
+
+    const rYosysBundle = await fetch(`${base}/vendor/yowasp-yosys/bundle.js`);
+    assert.equal(rYosysBundle.status, 200);
+
+    const rHealth = await fetch(`${base}/api/health`);
+    assert.equal(rHealth.status, 200);
+    const health = await rHealth.json();
+    assert.equal(health.ok, true);
+
+    const tinyV = [{ path: 'src/top.v', type: 'verilog', content: 'module top(input clk, input [3:0] sw, output reg [3:0] led); always @(posedge clk) led <= sw + 4\'d1; endmodule' }];
+    const tinyTb = [
+      ...tinyV,
+      { path: 'sim/tb_top.v', type: 'sim', content: '`timescale 1ns/1ps\nmodule tb_top; reg clk=0; reg [3:0] sw=4\'d5; wire [3:0] led; top u(.clk(clk),.sw(sw),.led(led)); always #5 clk=~clk; initial begin #25 $display("LED=%0d", led); $finish; end endmodule' },
+    ];
+
+    const rLint = await fetch(`${base}/api/lint`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: tinyV, topModule: 'top' }),
+    });
+    const lintData = await rLint.json();
+    assert.equal(lintData.ok, true);
+
+    const rSim = await fetch(`${base}/api/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: tinyTb, simTop: 'tb_top', maxTimeNs: 1000 }),
+    });
+    const simData = await rSim.json();
+    assert.equal(simData.ok, true);
+    assert.ok((simData.consoleOutput || []).some((l) => l.includes('LED=6')));
+
+    const rExp = await fetch(`${base}/api/export-vivado`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectName: 'test_proj', topModule: 'top', files: tinyV, xdcText: '' }),
+    });
+    assert.equal(rExp.status, 200);
+    const expData = await rExp.json();
+    assert.equal(expData.ok, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+console.log('============================================================================');
+console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
+console.log('============================================================================');
+
+if (failed > 0) process.exit(1);

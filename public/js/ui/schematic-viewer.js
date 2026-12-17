@@ -1,0 +1,3318 @@
+/**
+ * WEBverilog.FPGA — Vivado 2025.2 Interactive Orthogonal RTL & Artix-7 Schematic Viewer
+ * Target Device: Digilent Basys 3 — AMD Artix-7 (xc7a35tcpg236-1)
+ *
+ * Renders Yosys `write_json` netlists (`rtl` Elaborated RTL & `xc7` Synthesized Artix-7)
+ * using ELK.js (`layered`, `RIGHT`, `ORTHOGONAL`, `FIXED_POS`) into interactive Vivado SVG
+ * with multi-bit bus bundling, bit-slice annotations, exact T-junction dots, LUT truth-table
+ * decoding, net/cell highlighting, search/jump, pan/zoom, and SVG/PNG export.
+ */
+
+const STYLE_TAG_ID = 'vivado-schematic-viewer-styles-v2025';
+
+let cachedElkInstancePromise = null;
+
+/**
+ * Resolves a singleton ELK layout engine across Browser (`window.ELK`) and Node.js (`elkjs`).
+ */
+async function getElkInstance() {
+  if (cachedElkInstancePromise) return cachedElkInstancePromise;
+
+  cachedElkInstancePromise = (async () => {
+    // 1. Browser global from <script src="./vendor/elk.bundled.js"></script>
+    if (typeof globalThis !== 'undefined' && globalThis.ELK) {
+      const Ctor = typeof globalThis.ELK === 'function' ? globalThis.ELK : globalThis.ELK.default;
+      if (typeof Ctor === 'function') return new Ctor();
+    }
+    if (typeof window !== 'undefined' && window.ELK) {
+      const Ctor = typeof window.ELK === 'function' ? window.ELK : window.ELK.default;
+      if (typeof Ctor === 'function') return new Ctor();
+    }
+
+    // 2. Node.js or bundler dynamic import
+    try {
+      const mod = await import('elkjs/lib/elk.bundled.js');
+      const Ctor = typeof mod === 'function' ? mod : (mod.default || globalThis.ELK);
+      if (typeof Ctor === 'function') return new Ctor();
+    } catch (_err) {
+      // Fallback for standalone browser test without preloaded script tag
+    }
+
+    // 3. Browser dynamic script injection fallback (local vendor -> jsDelivr CDN)
+    if (typeof document !== 'undefined' && document.head) {
+      const urls = [
+        './vendor/elk.bundled.js',
+        '/vendor/elk.bundled.js',
+        'https://cdn.jsdelivr.net/npm/elkjs@0.12.2/lib/elk.bundled.js'
+      ];
+      for (const src of urls) {
+        try {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = src;
+            script.async = true;
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.appendChild(script);
+          });
+          const gElk = globalThis.ELK || (typeof window !== 'undefined' ? window.ELK : null);
+          const Ctor = typeof gElk === 'function' ? gElk : gElk?.default;
+          if (typeof Ctor === 'function') return new Ctor();
+        } catch (_loadErr) {
+          // Try next fallback URL
+        }
+      }
+    }
+
+    throw new Error('ELK.js layout engine could not be loaded.');
+  })();
+
+  try {
+    return await cachedElkInstancePromise;
+  } catch (err) {
+    cachedElkInstancePromise = null;
+    throw err;
+  }
+}
+
+/* ============================================================================
+ * Utilities: Escaping, Yosys Parameter Decoding & LUT Truth-Table Analyzer
+ * ============================================================================ */
+
+function escapeXml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function snapHalf(n) {
+  return Math.round(Number(n || 0) * 2) / 2;
+}
+
+/**
+ * Decodes a Yosys JSON parameter value (binary string, Verilog literal, hex, or integer)
+ * using BigInt so wide 64-bit LUT6 INIT masks remain 100% bit-accurate.
+ */
+export function decodeYosysParam(rawVal, widthHint = null) {
+  if (rawVal === undefined || rawVal === null) {
+    return { raw: '', bigInt: 0n, bitWidth: widthHint || 0, hex: '0', isNumeric: false };
+  }
+  if (typeof rawVal === 'number') {
+    const bi = BigInt(Math.trunc(rawVal));
+    const bw = widthHint || Math.max(1, bi.toString(2).length);
+    const hexDigits = Math.max(1, Math.ceil(bw / 4));
+    return {
+      raw: String(rawVal),
+      bigInt: bi,
+      bitWidth: bw,
+      hex: (bi < 0n ? 0n : bi).toString(16).toUpperCase().padStart(hexDigits, '0'),
+      isNumeric: true
+    };
+  }
+
+  const s = String(rawVal).trim();
+
+  // Verilog sized literal: e.g. 16'h6996, 64'h8000000000000000, 4'b1010, 8'd42
+  const verilogMatch = s.match(/^(\d+)'([sS]?[bBhHdDoO])([0-9a-fA-F_xXzZ]+)$/);
+  if (verilogMatch) {
+    const bw = widthHint || parseInt(verilogMatch[1], 10) || 1;
+    const baseChar = verilogMatch[2].slice(-1).toLowerCase();
+    const digits = verilogMatch[3].replace(/_/g, '').replace(/[xXzZ]/g, '0');
+    const radix = baseChar === 'h' ? 16 : baseChar === 'b' ? 2 : baseChar === 'o' ? 8 : 10;
+    const prefix = radix === 16 ? '0x' : radix === 2 ? '0b' : radix === 8 ? '0o' : '';
+    const bi = digits.length ? BigInt(prefix + digits) : 0n;
+    const mask = (1n << BigInt(bw)) - 1n;
+    const masked = bi & mask;
+    const hexDigits = Math.max(1, Math.ceil(bw / 4));
+    return {
+      raw: s,
+      bigInt: masked,
+      bitWidth: bw,
+      hex: masked.toString(16).toUpperCase().padStart(hexDigits, '0'),
+      isNumeric: true
+    };
+  }
+
+  // Hex prefix: 0x...
+  if (/^0[xX][0-9a-fA-F_]+$/.test(s)) {
+    const clean = s.slice(2).replace(/_/g, '');
+    const bi = BigInt('0x' + clean);
+    const bw = widthHint || Math.max(4, clean.length * 4);
+    const mask = (1n << BigInt(bw)) - 1n;
+    const masked = bi & mask;
+    return {
+      raw: s,
+      bigInt: masked,
+      bitWidth: bw,
+      hex: masked.toString(16).toUpperCase().padStart(Math.max(1, Math.ceil(bw / 4)), '0'),
+      isNumeric: true
+    };
+  }
+
+  // Standard Yosys write_json binary bitstring: e.g. "0110100110010110" or "0000000000000100"
+  if (/^[01xXzZ]+$/.test(s) && s.length > 0) {
+    const cleanBin = s.replace(/[xXzZ]/g, '0');
+    const bi = BigInt('0b' + cleanBin);
+    const bw = widthHint || s.length;
+    const mask = (1n << BigInt(bw)) - 1n;
+    const masked = bi & mask;
+    const hexDigits = Math.max(1, Math.ceil(bw / 4));
+    return {
+      raw: s,
+      bigInt: masked,
+      bitWidth: bw,
+      hex: masked.toString(16).toUpperCase().padStart(hexDigits, '0'),
+      isNumeric: true
+    };
+  }
+
+  // Plain decimal integer string
+  if (/^-?\d+$/.test(s)) {
+    const bi = BigInt(s);
+    const bw = widthHint || Math.max(1, (bi < 0n ? -bi : bi).toString(2).length);
+    const hexDigits = Math.max(1, Math.ceil(bw / 4));
+    return {
+      raw: s,
+      bigInt: bi,
+      bitWidth: bw,
+      hex: (bi < 0n ? 0n : bi).toString(16).toUpperCase().padStart(hexDigits, '0'),
+      isNumeric: true
+    };
+  }
+
+  return { raw: s, bigInt: 0n, bitWidth: widthHint || s.length, hex: s, isNumeric: false };
+}
+
+/**
+ * Decodes Xilinx `LUT1..LUT6` or Yosys `$lut` INIT table into formatted hex,
+ * truth table rows, recognized gate function, and compact Boolean SOP expression.
+ */
+export function analyzeLutCell(cellType, parameters = {}) {
+  const lutMatch = String(cellType).match(/^LUT([1-6])$/i);
+  let k = lutMatch ? parseInt(lutMatch[1], 10) : null;
+  if (!k && (cellType === '$lut' || cellType === '\\$lut')) {
+    const wDec = decodeYosysParam(parameters.WIDTH ?? 1);
+    k = Math.max(1, Math.min(6, Number(wDec.bigInt) || 1));
+  }
+  if (!k) return null;
+
+  const tableBits = 1 << k; // 2..64
+  const rawInit = parameters.INIT ?? parameters.LUT ?? '0';
+  const decoded = decodeYosysParam(rawInit, tableBits);
+  const initVal = decoded.bigInt & ((1n << BigInt(tableBits)) - 1n);
+  const hexDigits = Math.max(1, Math.ceil(tableBits / 4));
+  const hexClean = initVal.toString(16).toUpperCase().padStart(hexDigits, '0');
+  const initLiteral = `${tableBits}'h${hexClean}`;
+
+  // Compact badge string for symbol face (splits 64-bit hex nicely)
+  const shortHex = hexClean.length > 8
+    ? `${tableBits}'h${hexClean.slice(0, 4)}_${hexClean.slice(4, 8)}..`
+    : initLiteral;
+
+  const rows = [];
+  const onMinterms = [];
+  for (let idx = 0; idx < tableBits; idx++) {
+    const outBit = Number((initVal >> BigInt(idx)) & 1n);
+    const inputs = [];
+    for (let bit = k - 1; bit >= 0; bit--) {
+      inputs.push((idx >> bit) & 1);
+    }
+    rows.push({ index: idx, inputs, output: outBit });
+    if (outBit === 1) onMinterms.push(idx);
+  }
+
+  // Classify recognizable Boolean logic functions
+  const allOnesMask = (1n << BigInt(tableBits)) - 1n;
+  let classification = '';
+  if (initVal === 0n) {
+    classification = "Constant 0 (GND)";
+  } else if (initVal === allOnesMask) {
+    classification = "Constant 1 (VCC)";
+  } else if (initVal === (1n << BigInt(tableBits - 1))) {
+    classification = `AND${k} (${Array.from({ length: k }, (_, i) => `I${i}`).join(' & ')})`;
+  } else if (initVal === (allOnesMask ^ (1n << BigInt(tableBits - 1)))) {
+    classification = `NAND${k}`;
+  } else if (initVal === (allOnesMask - 1n)) {
+    classification = `OR${k} (${Array.from({ length: k }, (_, i) => `I${i}`).join(' | ')})`;
+  } else if (initVal === 1n) {
+    classification = `NOR${k}`;
+  } else if (k === 1 && initVal === 1n) {
+    classification = 'INV (~I0)';
+  } else if (k === 1 && initVal === 2n) {
+    classification = 'BUF (I0)';
+  } else {
+    // Check parity (XOR / XNOR)
+    let isXor = true;
+    let isXnor = true;
+    for (let idx = 0; idx < tableBits; idx++) {
+      let pop = 0;
+      for (let b = 0; b < k; b++) pop ^= (idx >> b) & 1;
+      const out = Number((initVal >> BigInt(idx)) & 1n);
+      if (out !== pop) isXor = false;
+      if (out !== (pop ^ 1)) isXnor = false;
+    }
+    if (isXor) classification = `XOR${k} (${Array.from({ length: k }, (_, i) => `I${i}`).join(' ^ ')})`;
+    else if (isXnor) classification = `XNOR${k}`;
+    else if (k === 3 && initVal === 0xCAn) classification = 'MUX2 (I2 ? I1 : I0)';
+    else if (k === 3 && initVal === 0xACn) classification = 'MUX2 (I2 ? I0 : I1)';
+    else if (k === 3 && initVal === 0xE8n) classification = 'MAJ3 / Carry (I0&I1 | I1&I2 | I0&I2)';
+  }
+
+  // Generate readable SOP expression (exact for <= 12 minterms, summarized otherwise)
+  let sopExpression = '';
+  if (onMinterms.length === 0) {
+    sopExpression = "O = 1'b0";
+  } else if (onMinterms.length === tableBits) {
+    sopExpression = "O = 1'b1";
+  } else if (classification && k === 1) {
+    sopExpression = initVal === 1n ? 'O = ~I0' : 'O = I0';
+  } else if (onMinterms.length <= 10) {
+    const terms = onMinterms.map((m) => {
+      const lits = [];
+      for (let b = k - 1; b >= 0; b--) {
+        lits.push(((m >> b) & 1) ? `I${b}` : `~I${b}`);
+      }
+      return lits.length > 1 ? `(${lits.join(' & ')})` : lits[0];
+    });
+    sopExpression = `O = ${terms.join(' | ')}`;
+  } else {
+    sopExpression = `O = Σm(${onMinterms.slice(0, 10).join(',')}${onMinterms.length > 10 ? ',…' : ''}) [${onMinterms.length}/${tableBits} ones]`;
+  }
+
+  return {
+    k,
+    tableBits,
+    initHex: hexClean,
+    initLiteral,
+    shortBadge: `INIT=${shortHex}`,
+    initBin: initVal.toString(2).padStart(tableBits, '0'),
+    onesCount: onMinterms.length,
+    classification: classification || `${k}-Input Lookup Table (${onMinterms.length}/${tableBits} minterms)`,
+    sopExpression,
+    truthTableRows: rows
+  };
+}
+
+/**
+ * Cleans verbose Yosys internal cell names (`$abc$182$auto$blifparse.cc:396$91`)
+ * into readable Vivado-style short instance identifiers while preserving full name in tooltip.
+ */
+function formatDisplayCellName(rawName, fallbackIndex = 0) {
+  const s = String(rawName || '').replace(/^\\/, '');
+  if (!s.startsWith('$')) {
+    return s.length > 26 ? `${s.slice(0, 24)}..` : s;
+  }
+  const parts = s.split('$').filter(Boolean);
+  const tailNum = parts[parts.length - 1]?.match(/^\d+$/) ? parts[parts.length - 1] : String(fallbackIndex);
+  const meaningful = parts.find((p) => !p.startsWith('auto') && !p.startsWith('abc') && !p.includes('.cc') && !/^\d+$/.test(p));
+  if (meaningful) {
+    const clean = meaningful.replace(/[^a-zA-Z0-9_[\]]/g, '_');
+    return `U_${clean}_${tailNum}`.slice(0, 24);
+  }
+  return `U_${tailNum}`;
+}
+
+/* ============================================================================
+ * Cell Classification & Vivado Symbol Geometry (FIXED_POS Ports)
+ * ============================================================================ */
+
+const ALU_GLYPHS = {
+  $add: '+',
+  $sub: '−',
+  $neg: '−',
+  $pos: '+',
+  $mul: '×',
+  $div: '÷',
+  $mod: '%',
+  $pow: '**',
+  $eq: '==',
+  $eqx: '===',
+  $ne: '!=',
+  $nex: '!==',
+  $lt: '<',
+  $le: '<=',
+  $gt: '>',
+  $ge: '>=',
+  $shl: '<<',
+  $sshl: '<<<',
+  $shr: '>>',
+  $sshr: '>>>',
+  $shift: '>>',
+  $shiftx: '>>'
+};
+
+const GATE_TYPES = {
+  $and: { shape: 'and', invert: false, label: 'AND' },
+  $_AND_: { shape: 'and', invert: false, label: 'AND' },
+  $logic_and: { shape: 'and', invert: false, label: '&&' },
+  $reduce_and: { shape: 'and', invert: false, label: '&' },
+  $nand: { shape: 'and', invert: true, label: 'NAND' },
+  $_NAND_: { shape: 'and', invert: true, label: 'NAND' },
+  $_ANDNOT_: { shape: 'and', invert: false, label: 'AND~' },
+
+  $or: { shape: 'or', invert: false, label: 'OR' },
+  $_OR_: { shape: 'or', invert: false, label: 'OR' },
+  $logic_or: { shape: 'or', invert: false, label: '||' },
+  $reduce_or: { shape: 'or', invert: false, label: '|' },
+  $reduce_bool: { shape: 'or', invert: false, label: '|' },
+  $nor: { shape: 'or', invert: true, label: 'NOR' },
+  $_NOR_: { shape: 'or', invert: true, label: 'NOR' },
+  $_ORNOT_: { shape: 'or', invert: false, label: 'OR~' },
+
+  $xor: { shape: 'xor', invert: false, label: 'XOR' },
+  $_XOR_: { shape: 'xor', invert: false, label: 'XOR' },
+  $reduce_xor: { shape: 'xor', invert: false, label: '^' },
+  XORCY: { shape: 'xor', invert: false, label: 'XORCY' },
+  $xnor: { shape: 'xor', invert: true, label: 'XNOR' },
+  $_XNOR_: { shape: 'xor', invert: true, label: 'XNOR' },
+  $reduce_xnor: { shape: 'xor', invert: true, label: '~^' },
+
+  $not: { shape: 'tri', invert: true, label: 'NOT' },
+  $_NOT_: { shape: 'tri', invert: true, label: 'NOT' },
+  $logic_not: { shape: 'tri', invert: true, label: '!' },
+  INV: { shape: 'tri', invert: true, label: 'INV' },
+
+  $buf: { shape: 'tri', invert: false, label: 'BUF' },
+  $_BUF_: { shape: 'tri', invert: false, label: 'BUF' },
+  $pos_buf: { shape: 'tri', invert: false, label: 'BUF' }
+};
+
+function classifyCell(cellType, parameters = {}) {
+  const t = String(cellType || '').trim();
+  const upper = t.toUpperCase();
+
+  if (/^LUT[1-6]$/i.test(t) || t === '$lut' || t === '\\$lut') {
+    return { family: 'lut', badge: upper.replace(/^\$/, '').toUpperCase(), lutInfo: analyzeLutCell(t, parameters) };
+  }
+  if (/^(FDRE|FDCE|FDSE|FDPE|FDRE_1|FDCE_1|FDSE_1|FDPE_1|LDCE|LDPE|ODDR)$/i.test(t)) {
+    return { family: 'fd_xc7', badge: upper };
+  }
+  if (upper === 'CARRY4') {
+    return { family: 'carry4', badge: 'CARRY4' };
+  }
+  if (/^(MUXF7|MUXF8|MUXF9|MUXCY)$/i.test(t) || t === '$mux' || t === '$pmux' || t === '$_MUX_' || t === '$tribuf' || t === '$_TBUF_') {
+    const badge = upper.startsWith('MUX') ? upper : (t === '$pmux' ? 'PMUX' : (t.includes('buf') || t.includes('BUF') ? 'TBUF' : 'MUX'));
+    return { family: 'mux', badge };
+  }
+  if (/^(BUFG|BUFGCE|BUFGCTRL|BUFH|BUFHCE|BUFMR|BUFIO|BUFR)$/i.test(t)) {
+    return { family: 'bufg', badge: upper };
+  }
+  if (/^(IBUF|IBUFG|IBUFDS|OBUF|OBUFT|OBUFDS|IOBUF)$/i.test(t)) {
+    return { family: 'buf_io', badge: upper };
+  }
+  if (/^(RAMB18E1|RAMB36E1|RAM32M|RAM64M|RAM128X1D|RAM32X1S|RAM64X1S)$/i.test(t) || t.startsWith('$mem')) {
+    return { family: 'bram', badge: upper.replace(/^\$/, '') };
+  }
+  if (/^DSP48E1$/i.test(t)) {
+    return { family: 'dsp', badge: 'DSP48E1' };
+  }
+  if (Object.prototype.hasOwnProperty.call(ALU_GLYPHS, t)) {
+    return { family: 'alu', badge: t.replace(/^\$/, '').toUpperCase(), glyph: ALU_GLYPHS[t] };
+  }
+  if (Object.prototype.hasOwnProperty.call(GATE_TYPES, t)) {
+    return { family: 'gate', ...GATE_TYPES[t] };
+  }
+  if (
+    /^\$(dff|dffe|adff|adffe|sdff|sdffe|sdffce|dffsr|dffsre|aldff|aldffe|dlatch|dlatchsr)$/i.test(t) ||
+    /^\$_(DFF|DFFE|SDFF|SDFFE|DFFSR|DFFSRE|ALDFF|ALDFFE|DLATCH)_/i.test(t)
+  ) {
+    const clean = t.replace(/^\$_?/, '').replace(/_+$/, '');
+    const negClk = /_N/.test(t) || (parameters.CLK_POLARITY !== undefined && decodeYosysParam(parameters.CLK_POLARITY).bigInt === 0n);
+    return { family: 'dff_rtl', badge: clean, negClk };
+  }
+
+  // User hierarchical submodule vs unknown macro
+  const isHier = !t.startsWith('$');
+  return { family: isHier ? 'hier' : 'box', badge: t.replace(/^\\/, '') };
+}
+
+/**
+ * Canonical pin ordering for Xilinx primitives and RTL cells so inputs/outputs
+ * appear in natural Vivado schematic order.
+ */
+function sortCellPins(pins, family, side) {
+  const rankMap = {
+    // Muxes
+    A: 1, I0: 1, B: 2, I1: 2, S: 10, EN: 11,
+    // Sequential FDs & RTL DFFs
+    D: 1, CE: 2, EN_PIN: 2, C: 3, CLK: 3, R: 4, CLR: 4, S_SET: 4, PRE: 4, ARST: 4, SRST: 4,
+    // CARRY4
+    DI: 1, CYINIT: 3, CI: 4,
+    // Outputs
+    Q: 1, O: 1, Y: 1, CO: 2
+  };
+  return [...pins].sort((a, b) => {
+    // LUT I0..I5 ascending
+    const la = a.name.match(/^I(\d+)$/);
+    const lb = b.name.match(/^I(\d+)$/);
+    if (la && lb) return parseInt(la[1], 10) - parseInt(lb[1], 10);
+
+    if (family === 'fd_xc7' && side === 'WEST') {
+      const fdOrder = { D: 1, CE: 2, C: 3, G: 3, R: 4, CLR: 4, S: 4, PRE: 4 };
+      return (fdOrder[a.name] ?? 9) - (fdOrder[b.name] ?? 9);
+    }
+    if (family === 'carry4' && side === 'WEST') {
+      const c4Order = { DI: 1, S: 2, CYINIT: 3, CI: 4 };
+      return (c4Order[a.name] ?? 9) - (c4Order[b.name] ?? 9);
+    }
+    if (family === 'carry4' && side === 'EAST') {
+      const c4Out = { CO: 1, O: 2 };
+      return (c4Out[a.name] ?? 9) - (c4Out[b.name] ?? 9);
+    }
+
+    const ra = rankMap[a.name] ?? 5;
+    const rb = rankMap[b.name] ?? 5;
+    if (ra !== rb) return ra - rb;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * Computes exact bounding box and FIXED_POS port coordinates for a schematic node.
+ */
+function layoutNodeGeometry(node) {
+  if (node.kind === 'port') {
+    const labelLen = node.displayLabel.length;
+    const width = Math.max(92, Math.min(220, 34 + labelLen * 7.4));
+    const height = 30;
+    if (node.direction === 'input') {
+      node.width = width;
+      node.height = height;
+      node.pins[0].x = width;
+      node.pins[0].y = height / 2;
+      node.pins[0].side = 'EAST';
+    } else if (node.direction === 'output') {
+      node.width = width;
+      node.height = height;
+      node.pins[0].x = 0;
+      node.pins[0].y = height / 2;
+      node.pins[0].side = 'WEST';
+    } else {
+      node.width = width;
+      node.height = height;
+      node.pins.forEach((p) => {
+        p.x = p.side === 'EAST' ? width : 0;
+        p.y = height / 2;
+      });
+    }
+    return;
+  }
+
+  if (node.kind === 'const') {
+    const labelLen = node.displayLabel.length;
+    const width = Math.max(46, Math.min(130, 20 + labelLen * 7.0));
+    const height = 22;
+    node.width = width;
+    node.height = height;
+    node.pins[0].x = width;
+    node.pins[0].y = height / 2;
+    node.pins[0].side = 'EAST';
+    return;
+  }
+
+  const { family } = node.meta;
+  const westPins = sortCellPins(node.pins.filter((p) => p.side === 'WEST'), family, 'WEST');
+  const eastPins = sortCellPins(node.pins.filter((p) => p.side === 'EAST'), family, 'EAST');
+  node.westPins = westPins;
+  node.eastPins = eastPins;
+
+  const maxSidePins = Math.max(1, westPins.length, eastPins.length);
+
+  if (family === 'buf_io' || family === 'bufg') {
+    const width = family === 'bufg' ? 78 : 72;
+    const height = Math.max(46, maxSidePins * 22 + 16);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 10, height - 10);
+    placeSidePins(eastPins, width, height, 10, height - 10);
+    return;
+  }
+
+  if (family === 'gate') {
+    const isTri = node.meta.shape === 'tri';
+    const width = isTri ? 68 : 82;
+    const height = isTri ? 46 : Math.max(52, maxSidePins * 20 + 16);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 10, height - 10);
+    placeSidePins(eastPins, width, height, 10, height - 10);
+    return;
+  }
+
+  if (family === 'alu') {
+    const width = 76;
+    const height = Math.max(60, maxSidePins * 22 + 16);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 12, height - 12);
+    placeSidePins(eastPins, width, height, 12, height - 12);
+    return;
+  }
+
+  if (family === 'mux') {
+    const width = 74;
+    const height = Math.max(68, westPins.length * 22 + 18);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 12, height - 12);
+    placeSidePins(eastPins, width, height, 16, height - 16);
+    return;
+  }
+
+  if (family === 'lut') {
+    const width = 122;
+    const height = Math.max(72, maxSidePins * 18 + 34);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 28, height - 10);
+    placeSidePins(eastPins, width, height, 28, height - 10);
+    return;
+  }
+
+  if (family === 'fd_xc7' || family === 'dff_rtl') {
+    const width = 104;
+    const height = Math.max(82, maxSidePins * 20 + 28);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 26, height - 10);
+    placeSidePins(eastPins, width, height, 26, height - 10);
+    return;
+  }
+
+  if (family === 'carry4') {
+    const width = 118;
+    const height = Math.max(132, maxSidePins * 24 + 34);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 30, height - 12);
+    placeSidePins(eastPins, width, height, 30, height - 12);
+    return;
+  }
+
+  if (family === 'bram' || family === 'dsp') {
+    const width = 148;
+    const height = Math.max(118, maxSidePins * 19 + 36);
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, 30, height - 12);
+    placeSidePins(eastPins, width, height, 30, height - 12);
+    return;
+  }
+
+  // Hierarchical module or generic box
+  const maxPinLabel = node.pins.reduce((acc, p) => Math.max(acc, p.displayLabel.length), 3);
+  const titleLen = Math.max(node.meta.badge.length, node.shortName.length);
+  const width = Math.max(114, Math.min(210, Math.max(titleLen * 7.2 + 24, maxPinLabel * 11 + 48)));
+  const height = Math.max(68, maxSidePins * 20 + 32);
+  node.width = width;
+  node.height = height;
+  placeSidePins(westPins, 0, height, 28, height - 10);
+  placeSidePins(eastPins, width, height, 28, height - 10);
+}
+
+function placeSidePins(pins, xPos, totalHeight, topPad, bottomPad) {
+  if (pins.length === 0) return;
+  if (pins.length === 1) {
+    pins[0].x = xPos;
+    pins[0].y = snapHalf((topPad + bottomPad) / 2);
+    return;
+  }
+  const span = Math.max(16, bottomPad - topPad);
+  const step = span / (pins.length - 1);
+  pins.forEach((pin, idx) => {
+    pin.x = xPos;
+    pin.y = snapHalf(topPad + idx * step);
+  });
+}
+
+/* ============================================================================
+ * Yosys JSON Netlist -> Bundled Bus/Slice Graph Builder
+ * ============================================================================ */
+
+function selectTargetModule(yosysJson, requestedTop = '') {
+  const modules = yosysJson?.modules;
+  if (!modules || typeof modules !== 'object') return null;
+  const names = Object.keys(modules);
+  if (names.length === 0) return null;
+
+  if (requestedTop && modules[requestedTop]) {
+    return { name: requestedTop, mod: modules[requestedTop] };
+  }
+
+  // Check Yosys `top` attribute
+  for (const name of names) {
+    const topAttr = modules[name]?.attributes?.top;
+    if (topAttr !== undefined && decodeYosysParam(topAttr).bigInt === 1n) {
+      return { name, mod: modules[name] };
+    }
+  }
+
+  // Fallback: non-blackbox module with cells or ports
+  const nonBlackbox = names.filter((n) => {
+    const bb = modules[n]?.attributes?.blackbox;
+    return bb === undefined || decodeYosysParam(bb).bigInt === 0n;
+  });
+  const chosen = nonBlackbox[0] || names[0];
+  return { name: chosen, mod: modules[chosen] };
+}
+
+function isConstantBit(bit) {
+  return bit === '0' || bit === '1' || bit === 'x' || bit === 'z' || bit === 'X' || bit === 'Z';
+}
+
+function formatBitRange(msb, lsb) {
+  return msb === lsb ? `[${msb}]` : `[${msb}:${lsb}]`;
+}
+
+/**
+ * Formats a vector of constant bits (`["1", "0", "1", "0"]`, LSB-first per Yosys convention)
+ * into a clean Verilog literal (`1'b0`, `1'b1`, `4'h5`, `4'b1x01`).
+ */
+function formatConstantVector(bits) {
+  if (bits.length === 1) {
+    return `1'b${String(bits[0]).toLowerCase()}`;
+  }
+  const msbFirst = [...bits].reverse().map((b) => String(b).toLowerCase());
+  const binStr = msbFirst.join('');
+  if (/^[01]+$/.test(binStr)) {
+    const val = BigInt('0b' + binStr);
+    if (bits.length >= 4) {
+      const hexLen = Math.ceil(bits.length / 4);
+      return `${bits.length}'h${val.toString(16).toUpperCase().padStart(hexLen, '0')}`;
+    }
+    return `${bits.length}'b${binStr}`;
+  }
+  return `${bits.length}'b${binStr.slice(0, 8)}${binStr.length > 8 ? '..' : ''}`;
+}
+
+/**
+ * Builds the logical schematic graph (nodes, pins, bundled multi-bit & bit-slice edges,
+ * and logical net metadata) from a Yosys `write_json` object.
+ */
+export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } = {}) {
+  const parsed = typeof yosysJson === 'string' ? JSON.parse(yosysJson) : yosysJson;
+  const target = selectTargetModule(parsed, topModule);
+  if (!target) {
+    return {
+      topModule: topModule || '',
+      mode,
+      nodes: [],
+      edges: [],
+      netsById: new Map(),
+      stats: { cells: 0, nets: 0, ports: 0 }
+    };
+  }
+
+  const modName = target.name;
+  const mod = target.mod;
+  const rawPorts = mod.ports || {};
+  const rawCells = mod.cells || {};
+  const rawNetnames = mod.netnames || {};
+
+  // 1. Index user-visible bit names & bus memberships from module ports + netnames
+  const bitInfo = new Map(); // bitId (number) -> { baseName, bitIndex, fullBitName, priority }
+
+  const registerNamedBits = (signalName, entry, basePriority) => {
+    const cleanName = String(signalName || '').replace(/^\\/, '');
+    if (!cleanName || cleanName.startsWith('$')) return;
+    const bits = Array.isArray(entry?.bits) ? entry.bits : [];
+    const offset = Number(entry?.offset || 0);
+    const upto = Number(entry?.upto || 0) === 1;
+    bits.forEach((b, i) => {
+      if (typeof b !== 'number') return;
+      const bitIndex = upto ? (offset + bits.length - 1 - i) : (offset + i);
+      const fullBitName = bits.length > 1 ? `${cleanName}[${bitIndex}]` : cleanName;
+      const prev = bitInfo.get(b);
+      if (!prev || basePriority > prev.priority) {
+        bitInfo.set(b, {
+          baseName: cleanName,
+          bitIndex,
+          busWidth: bits.length,
+          fullBitName,
+          priority: basePriority
+        });
+      }
+    });
+  };
+
+  for (const [netName, netObj] of Object.entries(rawNetnames)) {
+    if (!netObj.hide_name) {
+      registerNamedBits(netName, netObj, 1);
+    }
+  }
+  for (const [portName, portObj] of Object.entries(rawPorts)) {
+    registerNamedBits(portName, portObj, 2);
+  }
+
+  const nodes = [];
+  const nodeById = new Map();
+  // bitDrivers: bitId (number) -> Array<{ nodeId, pinId, pinBitOffset, pinTotalBits, baseSignal }>
+  const bitDrivers = new Map();
+  // bitConsumers: bitId (number) -> Array<{ nodeId, pinId, pinBitOffset }>
+  const bitConsumers = new Map();
+
+  const addBitDriver = (bit, ref) => {
+    if (typeof bit !== 'number') return;
+    if (!bitDrivers.has(bit)) bitDrivers.set(bit, []);
+    bitDrivers.get(bit).push(ref);
+  };
+  const addBitConsumer = (bit, ref) => {
+    if (typeof bit !== 'number') return;
+    if (!bitConsumers.has(bit)) bitConsumers.set(bit, []);
+    bitConsumers.get(bit).push(ref);
+  };
+
+  // Pre-scan cells to see which bits are driven by internal cell outputs (helps resolve `inout` top ports)
+  const cellDrivenBits = new Set();
+  for (const cell of Object.values(rawCells)) {
+    const dirs = cell.port_directions || {};
+    const conns = cell.connections || {};
+    for (const [pName, bits] of Object.entries(conns)) {
+      const dir = dirs[pName] || inferPinDirection(cell.type, pName);
+      if (dir === 'output' || dir === 'inout') {
+        for (const b of bits) {
+          if (typeof b === 'number') cellDrivenBits.add(b);
+        }
+      }
+    }
+  }
+
+  // 2. Create Top-Level Port Nodes
+  let portCount = 0;
+  for (const [portName, portObj] of Object.entries(rawPorts)) {
+    portCount++;
+    const bits = Array.isArray(portObj.bits) ? portObj.bits : [];
+    const width = bits.length || 1;
+    const offset = Number(portObj.offset || 0);
+    const upto = Number(portObj.upto || 0) === 1;
+    const lsb = offset;
+    const msb = offset + width - 1;
+    const rangeStr = width > 1 ? (upto ? `[${lsb}:${msb}]` : `[${msb}:${lsb}]`) : '';
+    const displayLabel = `${portName}${rangeStr}`;
+    const direction = portObj.direction || 'input';
+    const nodeId = `port:${portName}`;
+
+    const pins = [];
+    if (direction === 'input') {
+      const pinId = `${nodeId}:OUT`;
+      pins.push({
+        id: pinId,
+        name: portName,
+        displayLabel: portName,
+        direction: 'output',
+        side: 'EAST',
+        bits,
+        offset,
+        upto
+      });
+      bits.forEach((b, idx) => {
+        const bitIdx = upto ? (msb - idx) : (lsb + idx);
+        addBitDriver(b, {
+          nodeId,
+          pinId,
+          pinBitOffset: idx,
+          logicalBitIndex: bitIdx,
+          pinTotalBits: width,
+          baseSignal: portName
+        });
+      });
+    } else if (direction === 'output') {
+      const pinId = `${nodeId}:IN`;
+      pins.push({
+        id: pinId,
+        name: portName,
+        displayLabel: portName,
+        direction: 'input',
+        side: 'WEST',
+        bits,
+        offset,
+        upto
+      });
+      bits.forEach((b, idx) => {
+        addBitConsumer(b, { nodeId, pinId, pinBitOffset: idx });
+      });
+    } else {
+      // inout port
+      const anyCellDrives = bits.some((b) => typeof b === 'number' && cellDrivenBits.has(b));
+      if (anyCellDrives) {
+        const pinId = `${nodeId}:IN`;
+        pins.push({
+          id: pinId,
+          name: portName,
+          displayLabel: portName,
+          direction: 'input',
+          side: 'WEST',
+          bits,
+          offset,
+          upto
+        });
+        bits.forEach((b, idx) => addBitConsumer(b, { nodeId, pinId, pinBitOffset: idx }));
+      } else {
+        const pinId = `${nodeId}:OUT`;
+        pins.push({
+          id: pinId,
+          name: portName,
+          displayLabel: portName,
+          direction: 'output',
+          side: 'EAST',
+          bits,
+          offset,
+          upto
+        });
+        bits.forEach((b, idx) => {
+          const bitIdx = upto ? (msb - idx) : (lsb + idx);
+          addBitDriver(b, {
+            nodeId,
+            pinId,
+            pinBitOffset: idx,
+            logicalBitIndex: bitIdx,
+            pinTotalBits: width,
+            baseSignal: portName
+          });
+        });
+      }
+    }
+
+    const portNode = {
+      id: nodeId,
+      kind: 'port',
+      name: portName,
+      shortName: portName,
+      displayLabel,
+      direction,
+      busWidth: width,
+      rangeStr,
+      type: `${direction.toUpperCase()}_PORT`,
+      parameters: {
+        DIRECTION: direction,
+        WIDTH: width,
+        ...(rangeStr ? { RANGE: rangeStr } : {})
+      },
+      attributes: portObj.attributes || {},
+      meta: { family: `port_${direction}`, badge: direction.toUpperCase() },
+      pins
+    };
+    layoutNodeGeometry(portNode);
+    nodes.push(portNode);
+    nodeById.set(nodeId, portNode);
+  }
+
+  // 3. Create Cell Nodes
+  let cellIndex = 0;
+  for (const [cellName, cellObj] of Object.entries(rawCells)) {
+    cellIndex++;
+    const cellType = cellObj.type || 'CELL';
+    const params = cellObj.parameters || {};
+    const dirs = cellObj.port_directions || {};
+    const conns = cellObj.connections || {};
+    const meta = classifyCell(cellType, params);
+    const nodeId = `cell:${cellIndex}:${cellName}`;
+    const shortName = formatDisplayCellName(cellName, cellIndex);
+
+    const pins = [];
+    for (const [pinName, rawBits] of Object.entries(conns)) {
+      const bits = Array.isArray(rawBits) ? rawBits : [];
+      if (bits.length === 0) continue;
+      const dir = dirs[pinName] || inferPinDirection(cellType, pinName);
+      const side = dir === 'output' ? 'EAST' : 'WEST';
+      const pinId = `${nodeId}:pin:${pinName}`;
+      const isClock = /^(C|CLK|G|CLKA|CLKB|CLKARDCLK|CLKBWRCLK)$/i.test(pinName);
+      const rangeSuffix = bits.length > 1 ? `[${bits.length - 1}:0]` : '';
+
+      pins.push({
+        id: pinId,
+        name: pinName,
+        displayLabel: `${pinName}${rangeSuffix}`,
+        direction: dir,
+        side,
+        isClock,
+        bits,
+        offset: 0,
+        upto: false
+      });
+
+      if (dir === 'output' || dir === 'inout') {
+        // Infer signal base name if all output bits belong to one named bus
+        const namedBase = inferPinSignalName(bits, bitInfo);
+        bits.forEach((b, idx) => {
+          addBitDriver(b, {
+            nodeId,
+            pinId,
+            pinBitOffset: idx,
+            logicalBitIndex: idx,
+            pinTotalBits: bits.length,
+            baseSignal: namedBase || `${shortName}.${pinName}`
+          });
+        });
+      }
+      if (dir === 'input' || dir === 'inout') {
+        bits.forEach((b, idx) => {
+          addBitConsumer(b, { nodeId, pinId, pinBitOffset: idx });
+        });
+      }
+    }
+
+    // Decoded human-readable parameters for Vivado Properties inspector
+    const decodedParameters = {};
+    for (const [pk, pv] of Object.entries(params)) {
+      if (meta.lutInfo && (pk === 'INIT' || pk === 'LUT')) {
+        decodedParameters[pk] = meta.lutInfo.initLiteral;
+      } else {
+        const dec = decodeYosysParam(pv);
+        decodedParameters[pk] = dec.isNumeric
+          ? (dec.bitWidth <= 16 ? `${Number(dec.bigInt)} (${dec.bitWidth}'h${dec.hex})` : `${dec.bitWidth}'h${dec.hex}`)
+          : dec.raw;
+      }
+    }
+
+    const cellNode = {
+      id: nodeId,
+      kind: 'cell',
+      name: String(cellName).replace(/^\\/, ''),
+      rawName: cellName,
+      shortName,
+      displayLabel: meta.badge,
+      type: cellType,
+      parameters: decodedParameters,
+      rawParameters: params,
+      attributes: cellObj.attributes || {},
+      lutInfo: meta.lutInfo || null,
+      meta,
+      pins
+    };
+    layoutNodeGeometry(cellNode);
+    nodes.push(cellNode);
+    nodeById.set(nodeId, cellNode);
+  }
+
+  // 4. Build Bundled Multi-Bit / Bit-Slice Edges & Local Constant Tie-Offs
+  const edges = [];
+  const netsById = new Map();
+  let constIndex = 0;
+  let edgeIndex = 0;
+
+  // Helper to ensure logical net record exists
+  const ensureLogicalNet = (netId, defaultInfo) => {
+    if (!netsById.has(netId)) {
+      netsById.set(netId, {
+        id: netId,
+        name: defaultInfo.name,
+        bits: new Set(),
+        driverLabel: defaultInfo.driverLabel || '',
+        loads: [],
+        edgeIds: []
+      });
+    }
+    return netsById.get(netId);
+  };
+
+  // Snapshot original consumer nodes (ports & cells) before adding local const driver nodes
+  const consumerNodes = [...nodes];
+
+  for (const dstNode of consumerNodes) {
+    for (const dstPin of dstNode.pins) {
+      if (dstPin.direction !== 'input' && !(dstNode.kind === 'port' && dstPin.side === 'WEST')) {
+        if (!(dstNode.kind === 'cell' && dstPin.direction === 'inout')) continue;
+      }
+
+      const bits = dstPin.bits;
+      if (!bits || bits.length === 0) continue;
+
+      // 4a. Check constant bits on this input pin -> group contiguous constant runs into compact local tie-off tag
+      const allConst = bits.every((b) => isConstantBit(b));
+      if (allConst) {
+        const constLiteral = formatConstantVector(bits);
+        const cId = `const:${++constIndex}`;
+        const cPinId = `${cId}:OUT`;
+        const constNode = {
+          id: cId,
+          kind: 'const',
+          name: constLiteral,
+          shortName: constLiteral,
+          displayLabel: constLiteral,
+          constValue: bits.length === 1 ? String(bits[0]) : 'bus',
+          type: 'CONSTANT',
+          parameters: { VALUE: constLiteral, WIDTH: bits.length },
+          attributes: {},
+          meta: { family: 'const', badge: constLiteral },
+          pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits }]
+        };
+        layoutNodeGeometry(constNode);
+        nodes.push(constNode);
+        nodeById.set(cId, constNode);
+
+        const netId = `net:const:${cId}`;
+        const netRec = ensureLogicalNet(netId, {
+          name: `<${constLiteral}>`,
+          driverLabel: constLiteral
+        });
+        netRec.loads.push(`${dstNode.shortName}.${dstPin.name}`);
+
+        const eid = `e:${++edgeIndex}`;
+        netRec.edgeIds.push(eid);
+        edges.push({
+          id: eid,
+          netId,
+          netName: `<${constLiteral}>`,
+          sourceNodeId: cId,
+          sourcePinId: cPinId,
+          targetNodeId: dstNode.id,
+          targetPinId: dstPin.id,
+          width: bits.length,
+          isBus: bits.length > 1,
+          isConst: true,
+          sliceLabel: ''
+        });
+        continue;
+      }
+
+      // Mixed constant + dynamic bits on the same multi-bit input pin (e.g. zero-padded concatenation `{4'b0, sw[3:0]}`)
+      let runStart = -1;
+      let runBits = [];
+      const flushConstRun = (endIdx) => {
+        if (runBits.length === 0) return;
+        const constLiteral = formatConstantVector(runBits);
+        const cId = `const:${++constIndex}`;
+        const cPinId = `${cId}:OUT`;
+        const constNode = {
+          id: cId,
+          kind: 'const',
+          name: constLiteral,
+          shortName: constLiteral,
+          displayLabel: constLiteral,
+          constValue: runBits.length === 1 ? String(runBits[0]) : 'bus',
+          type: 'CONSTANT',
+          parameters: { VALUE: constLiteral, WIDTH: runBits.length },
+          attributes: {},
+          meta: { family: 'const', badge: constLiteral },
+          pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits: [...runBits] }]
+        };
+        layoutNodeGeometry(constNode);
+        nodes.push(constNode);
+        nodeById.set(cId, constNode);
+
+        const dstRange = formatBitRange(endIdx, runStart);
+        const netId = `net:const:${cId}`;
+        const netRec = ensureLogicalNet(netId, { name: `<${constLiteral}>`, driverLabel: constLiteral });
+        netRec.loads.push(`${dstNode.shortName}.${dstPin.name}${dstRange}`);
+
+        const eid = `e:${++edgeIndex}`;
+        netRec.edgeIds.push(eid);
+        edges.push({
+          id: eid,
+          netId,
+          netName: `<${constLiteral}>`,
+          sourceNodeId: cId,
+          sourcePinId: cPinId,
+          targetNodeId: dstNode.id,
+          targetPinId: dstPin.id,
+          width: runBits.length,
+          isBus: runBits.length > 1,
+          isConst: true,
+          sliceLabel: dstRange
+        });
+        runStart = -1;
+        runBits = [];
+      };
+
+      for (let i = 0; i < bits.length; i++) {
+        if (isConstantBit(bits[i])) {
+          if (runStart < 0) runStart = i;
+          runBits.push(bits[i]);
+        } else {
+          flushConstRun(i - 1);
+        }
+      }
+      flushConstRun(bits.length - 1);
+
+      // 4b. Group dynamic signal bits by driver pin `(drv.nodeId, drv.pinId)`
+      // so multi-bit buses and bit-slices become ONE clean edge per `(driverPin, consumerPin)`!
+      const groupedByDriverPin = new Map();
+      bits.forEach((b, dstIdx) => {
+        if (typeof b !== 'number') return;
+        const drivers = bitDrivers.get(b) || [];
+        for (const drv of drivers) {
+          if (drv.nodeId === dstNode.id && drv.pinId === dstPin.id) continue; // skip self-pin echo
+          const key = `${drv.nodeId}|${drv.pinId}`;
+          if (!groupedByDriverPin.has(key)) {
+            groupedByDriverPin.set(key, {
+              drv,
+              pairs: [] // { bitId, srcLogicalBit, dstBit }
+            });
+          }
+          groupedByDriverPin.get(key).pairs.push({
+            bitId: b,
+            srcLogicalBit: drv.logicalBitIndex,
+            dstBit: dstIdx
+          });
+        }
+      });
+
+      for (const group of groupedByDriverPin.values()) {
+        const { drv, pairs } = group;
+        const sharedWidth = pairs.length;
+        const srcIndices = pairs.map((p) => p.srcLogicalBit);
+        const minSrc = Math.min(...srcIndices);
+        const maxSrc = Math.max(...srcIndices);
+        const isContiguousSlice = (maxSrc - minSrc + 1 === sharedWidth);
+
+        // Determine logical net ID & human-readable net name
+        const namedSignal = resolveGroupSignalName(pairs, bitInfo, drv);
+        // Note: all slices tapping off the same multi-bit driver trunk share the driver trunk's
+        // logical net when tapping the full bus, OR share exact bit-set net ID when highlighting!
+        // Sharing driver-pin trunk ID (`net:drv:${drv.pinId}`) when driver is a bus means T-junctions
+        // where `[3:0]` and `[7:4]` branch off `sw[15:0]` get true T-junction dots AND clicking the
+        // trunk highlights the bus tree! And for 1-bit drivers, `drv.pinId` is that exact 1-bit net!
+        const netId = `net:drv:${drv.pinId}`;
+        const srcNode = nodeById.get(drv.nodeId);
+        const driverLabel = srcNode?.kind === 'port'
+          ? srcNode.displayLabel
+          : `${srcNode?.shortName || drv.nodeId}`;
+
+        const netRec = ensureLogicalNet(netId, {
+          name: namedSignal.trunkName,
+          driverLabel
+        });
+        pairs.forEach((p) => netRec.bits.add(p.bitId));
+        netRec.loads.push(
+          dstNode.kind === 'port'
+            ? dstNode.displayLabel
+            : `${dstNode.shortName}.${dstPin.name}`
+        );
+
+        // Compute crisp bit-slice / bus width annotation for this edge
+        let sliceLabel = '';
+        const isPartialOfDriver = sharedWidth < drv.pinTotalBits;
+        const isPartialOfDest = sharedWidth < bits.length;
+
+        if (isPartialOfDriver) {
+          sliceLabel = isContiguousSlice
+            ? formatBitRange(maxSrc, minSrc)
+            : `[${srcIndices.slice(0, 3).join(',')}${srcIndices.length > 3 ? '..' : ''}]`;
+        } else if (sharedWidth > 1) {
+          sliceLabel = isContiguousSlice ? formatBitRange(maxSrc, minSrc) : `[${sharedWidth}b]`;
+        } else if (isPartialOfDest) {
+          sliceLabel = `[${pairs[0].dstBit}]`;
+        }
+
+        const eid = `e:${++edgeIndex}`;
+        netRec.edgeIds.push(eid);
+        edges.push({
+          id: eid,
+          netId,
+          netName: namedSignal.edgeName,
+          trunkName: namedSignal.trunkName,
+          sourceNodeId: drv.nodeId,
+          sourcePinId: drv.pinId,
+          targetNodeId: dstNode.id,
+          targetPinId: dstPin.id,
+          width: sharedWidth,
+          isBus: sharedWidth > 1,
+          isConst: false,
+          sliceLabel,
+          bitIds: pairs.map((p) => p.bitId)
+        });
+      }
+    }
+  }
+
+  // Populate human-readable connection summaries on each node for `onSelectObject`
+  for (const node of nodes) {
+    const connMap = {};
+    for (const pin of node.pins) {
+      connMap[pin.name] = summarizePinConnection(pin.bits, bitInfo);
+    }
+    node.connections = connMap;
+  }
+
+  // Count distinct non-constant logical nets
+  let realNetCount = 0;
+  for (const n of netsById.values()) {
+    if (!n.id.startsWith('net:const:')) realNetCount++;
+  }
+  if (realNetCount === 0 && Object.keys(rawNetnames).length > 0) {
+    realNetCount = Object.values(rawNetnames).filter((n) => !n.hide_name).length;
+  }
+
+  return {
+    topModule: modName,
+    mode,
+    nodes,
+    nodeById,
+    edges,
+    netsById,
+    stats: {
+      cells: cellIndex,
+      nets: realNetCount,
+      ports: portCount
+    }
+  };
+}
+
+function inferPinDirection(cellType, pinName) {
+  const p = String(pinName).toUpperCase();
+  if (/^(Y|O|Q|CO|LO|CASC_OUT|DOPADOP|DOPBDOP|DOADO|DOBDO|P|PCOUT|ACOUT|BCOUT|CARRYOUT|CARRYCASCOUT)$/.test(p)) {
+    return 'output';
+  }
+  if (/^O\d+$/.test(p) || /^Q\d+$/.test(p)) return 'output';
+  return 'input';
+}
+
+function inferPinSignalName(bits, bitInfo) {
+  const bases = new Set();
+  for (const b of bits) {
+    if (typeof b === 'number' && bitInfo.has(b)) {
+      bases.add(bitInfo.get(b).baseName);
+    }
+  }
+  return bases.size === 1 ? [...bases][0] : '';
+}
+
+function resolveGroupSignalName(pairs, bitInfo, drv) {
+  const infos = pairs.map((p) => bitInfo.get(p.bitId)).filter(Boolean);
+  if (infos.length > 0) {
+    const firstBase = infos[0].baseName;
+    const sameBase = infos.every((inf) => inf.baseName === firstBase);
+    if (sameBase) {
+      const idxs = infos.map((inf) => inf.bitIndex);
+      const lo = Math.min(...idxs);
+      const hi = Math.max(...idxs);
+      const trunkRange = infos[0].busWidth > 1 ? `[${infos[0].busWidth - 1}:0]` : '';
+      const edgeRange = pairs.length > 1
+        ? `[${hi}:${lo}]`
+        : (infos[0].busWidth > 1 ? `[${lo}]` : '');
+      return {
+        trunkName: `${firstBase}${trunkRange}`,
+        edgeName: `${firstBase}${edgeRange}`
+      };
+    }
+  }
+  const base = drv.baseSignal || 'net';
+  const trunkRange = drv.pinTotalBits > 1 ? `[${drv.pinTotalBits - 1}:0]` : '';
+  return {
+    trunkName: `${base}${trunkRange}`,
+    edgeName: `${base}${trunkRange}`
+  };
+}
+
+function summarizePinConnection(bits, bitInfo) {
+  if (!bits || bits.length === 0) return 'unconnected';
+  if (bits.every((b) => isConstantBit(b))) {
+    return formatConstantVector(bits);
+  }
+  const infos = bits.map((b) => (typeof b === 'number' ? bitInfo.get(b) : null));
+  if (infos.every(Boolean)) {
+    const base = infos[0].baseName;
+    if (infos.every((i) => i.baseName === base)) {
+      if (bits.length === 1) return infos[0].fullBitName;
+      const idxs = infos.map((i) => i.bitIndex);
+      const lo = Math.min(...idxs);
+      const hi = Math.max(...idxs);
+      if (hi - lo + 1 === bits.length) return `${base}[${hi}:${lo}]`;
+    }
+  }
+  if (bits.length <= 4) {
+    return bits
+      .map((b) => (isConstantBit(b) ? `1'b${b}` : (bitInfo.get(b)?.fullBitName || `n${b}`)))
+      .reverse()
+      .join(', ');
+  }
+  const first = bitInfo.get(bits[bits.length - 1])?.fullBitName || (isConstantBit(bits[bits.length - 1]) ? `1'b${bits[bits.length - 1]}` : `n${bits[bits.length - 1]}`);
+  const last = bitInfo.get(bits[0])?.fullBitName || (isConstantBit(bits[0]) ? `1'b${bits[0]}` : `n${bits[0]}`);
+  return `{${first} .. ${last}} (${bits.length}b)`;
+}
+
+/* ============================================================================
+ * ELK.js Orthogonal Layout & Exact T-Junction Dot Computation
+ * ============================================================================ */
+
+/**
+ * Runs ELK `layered` orthogonal layout with `FIXED_POS` port constraints.
+ */
+export async function runElkSchematicLayout(schematicGraph) {
+  const elk = await getElkInstance();
+
+  const elkGraph = {
+    id: 'vivado_schematic_root',
+    layoutOptions: {
+      'elk.algorithm': 'layered',
+      'elk.direction': 'RIGHT',
+      'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '68',
+      'elk.spacing.nodeNode': '28',
+      'elk.spacing.edgeNode': '18',
+      'elk.spacing.edgeEdge': '12',
+      'elk.layered.spacing.edgeNodeBetweenLayers': '22',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': '12',
+      'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
+      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+      'elk.padding': '[top=36,left=36,bottom=36,right=36]'
+    },
+    children: schematicGraph.nodes.map((node) => {
+      const nodeLayoutOpts = {
+        'elk.portConstraints': 'FIXED_POS'
+      };
+      if (node.kind === 'port' && node.direction === 'input') {
+        nodeLayoutOpts['elk.layered.layering.layerConstraint'] = 'FIRST';
+      } else if (node.kind === 'port' && node.direction === 'output') {
+        nodeLayoutOpts['elk.layered.layering.layerConstraint'] = 'LAST';
+      }
+      return {
+        id: node.id,
+        width: node.width,
+        height: node.height,
+        layoutOptions: nodeLayoutOpts,
+        ports: node.pins.map((pin) => ({
+          id: pin.id,
+          x: pin.x,
+          y: pin.y,
+          width: 0,
+          height: 0,
+          layoutOptions: {
+            'elk.port.side': pin.side
+          }
+        }))
+      };
+    }),
+    edges: schematicGraph.edges.map((edge) => ({
+      id: edge.id,
+      sources: [edge.sourcePinId],
+      targets: [edge.targetPinId]
+    }))
+  };
+
+  const laidOut = await elk.layout(elkGraph);
+
+  const posById = new Map();
+  for (const child of laidOut.children || []) {
+    posById.set(child.id, { x: snapHalf(child.x), y: snapHalf(child.y) });
+  }
+  for (const node of schematicGraph.nodes) {
+    const pos = posById.get(node.id) || { x: 0, y: 0 };
+    node.x = pos.x;
+    node.y = pos.y;
+  }
+
+  const elkEdgeMap = new Map();
+  for (const e of laidOut.edges || []) {
+    elkEdgeMap.set(e.id, e);
+  }
+
+  // Extract orthogonal polylines per edge and group by logical net for merged segments + T-junctions
+  const netPolylines = new Map(); // netId -> { isBus, isConst, edges: [], rawSegments: [] }
+
+  for (const edge of schematicGraph.edges) {
+    const elkE = elkEdgeMap.get(edge.id);
+    const sections = elkE?.sections || [];
+    const polylines = [];
+
+    if (sections.length > 0) {
+      for (const sec of sections) {
+        const pts = [];
+        if (sec.startPoint) pts.push({ x: snapHalf(sec.startPoint.x), y: snapHalf(sec.startPoint.y) });
+        if (Array.isArray(sec.bendPoints)) {
+          for (const bp of sec.bendPoints) {
+            pts.push({ x: snapHalf(bp.x), y: snapHalf(bp.y) });
+          }
+        }
+        if (sec.endPoint) pts.push({ x: snapHalf(sec.endPoint.x), y: snapHalf(sec.endPoint.y) });
+        if (pts.length >= 2) polylines.push(pts);
+      }
+    } else {
+      // Fallback orthogonal L-bend if ELK omitted section
+      const sNode = schematicGraph.nodeById.get(edge.sourceNodeId);
+      const tNode = schematicGraph.nodeById.get(edge.targetNodeId);
+      const sPin = sNode?.pins.find((p) => p.id === edge.sourcePinId);
+      const tPin = tNode?.pins.find((p) => p.id === edge.targetPinId);
+      if (sNode && tNode && sPin && tPin) {
+        const sx = snapHalf(sNode.x + sPin.x);
+        const sy = snapHalf(sNode.y + sPin.y);
+        const tx = snapHalf(tNode.x + tPin.x);
+        const ty = snapHalf(tNode.y + tPin.y);
+        const mx = snapHalf((sx + tx) / 2);
+        polylines.push([{ x: sx, y: sy }, { x: mx, y: sy }, { x: mx, y: ty }, { x: tx, y: ty }]);
+      }
+    }
+
+    edge.polylines = polylines;
+    edge.labelPoint = computeEdgeSliceLabelPoint(polylines);
+
+    if (!netPolylines.has(edge.netId)) {
+      netPolylines.set(edge.netId, {
+        netId: edge.netId,
+        isBus: edge.isBus,
+        isConst: edge.isConst,
+        horizByY: new Map(),
+        vertByX: new Map(),
+        edges: []
+      });
+    }
+    const bucket = netPolylines.get(edge.netId);
+    if (edge.isBus) bucket.isBus = true;
+    bucket.edges.push(edge);
+
+    for (const pts of polylines) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (Math.abs(a.y - b.y) < 0.25 && Math.abs(a.x - b.x) >= 0.25) {
+          const y = snapHalf(a.y);
+          const x1 = Math.min(a.x, b.x);
+          const x2 = Math.max(a.x, b.x);
+          if (!bucket.horizByY.has(y)) bucket.horizByY.set(y, []);
+          bucket.horizByY.get(y).push([x1, x2]);
+        } else if (Math.abs(a.x - b.x) < 0.25 && Math.abs(a.y - b.y) >= 0.25) {
+          const x = snapHalf(a.x);
+          const y1 = Math.min(a.y, b.y);
+          const y2 = Math.max(a.y, b.y);
+          if (!bucket.vertByX.has(x)) bucket.vertByX.set(x, []);
+          bucket.vertByX.get(x).push([y1, y2]);
+        }
+      }
+    }
+  }
+
+  // Merge collinear overlapping trunk intervals per net & detect exact T-junction / 4-way dots (degree >= 3)
+  const netGeometries = [];
+  for (const bucket of netPolylines.values()) {
+    const mergedH = []; // { y, x1, x2 }
+    const mergedV = []; // { x, y1, y2 }
+
+    for (const [y, ranges] of bucket.horizByY.entries()) {
+      for (const [x1, x2] of mergeIntervals(ranges)) {
+        mergedH.push({ y, x1, x2 });
+      }
+    }
+    for (const [x, ranges] of bucket.vertByX.entries()) {
+      for (const [y1, y2] of mergeIntervals(ranges)) {
+        mergedV.push({ x, y1, y2 });
+      }
+    }
+
+    // Collect candidate vertices: endpoints + orthogonal H/V intersections within THIS net
+    const candidateMap = new Map();
+    const addCandidate = (x, y) => {
+      const k = `${x},${y}`;
+      if (!candidateMap.has(k)) candidateMap.set(k, { x, y });
+    };
+
+    for (const h of mergedH) {
+      addCandidate(h.x1, h.y);
+      addCandidate(h.x2, h.y);
+    }
+    for (const v of mergedV) {
+      addCandidate(v.x, v.y1);
+      addCandidate(v.x, v.y2);
+    }
+    for (const h of mergedH) {
+      for (const v of mergedV) {
+        if (v.x >= h.x1 - 0.25 && v.x <= h.x2 + 0.25 && h.y >= v.y1 - 0.25 && h.y <= v.y2 + 0.25) {
+          addCandidate(v.x, h.y);
+        }
+      }
+    }
+
+    const junctions = [];
+    const EPS = 0.25;
+    for (const pt of candidateMap.values()) {
+      let hasLeft = false;
+      let hasRight = false;
+      let hasUp = false;
+      let hasDown = false;
+
+      for (const h of mergedH) {
+        if (Math.abs(h.y - pt.y) <= EPS && pt.x >= h.x1 - EPS && pt.x <= h.x2 + EPS) {
+          if (h.x1 < pt.x - EPS) hasLeft = true;
+          if (h.x2 > pt.x + EPS) hasRight = true;
+        }
+      }
+      for (const v of mergedV) {
+        if (Math.abs(v.x - pt.x) <= EPS && pt.y >= v.y1 - EPS && pt.y <= v.y2 + EPS) {
+          if (v.y1 < pt.y - EPS) hasUp = true;
+          if (v.y2 > pt.y + EPS) hasDown = true;
+        }
+      }
+
+      const degree = (hasLeft ? 1 : 0) + (hasRight ? 1 : 0) + (hasUp ? 1 : 0) + (hasDown ? 1 : 0);
+      if (degree >= 3) {
+        junctions.push({ x: pt.x, y: pt.y, degree });
+      }
+    }
+
+    // Build single deduplicated SVG path `d` for all segments of this net (when uniform stroke)
+    // plus keep individual edge paths so bit-slice branches off a bus trunk keep exact 1.3px vs 2.4px stroke!
+    netGeometries.push({
+      netId: bucket.netId,
+      isBus: bucket.isBus,
+      isConst: bucket.isConst,
+      mergedH,
+      mergedV,
+      junctions,
+      edges: bucket.edges
+    });
+  }
+
+  const totalWidth = Math.max(420, Math.ceil((laidOut.width || 600) + 40));
+  const totalHeight = Math.max(280, Math.ceil((laidOut.height || 360) + 40));
+
+  return {
+    ...schematicGraph,
+    netGeometries,
+    width: totalWidth,
+    height: totalHeight
+  };
+}
+
+function mergeIntervals(intervals) {
+  if (!intervals || intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [sorted[0].slice()];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const cur = sorted[i];
+    if (cur[0] <= prev[1] + 0.25) {
+      prev[1] = Math.max(prev[1], cur[1]);
+    } else {
+      out.push(cur.slice());
+    }
+  }
+  return out;
+}
+
+/**
+ * Picks a clean horizontal segment near the destination end of an edge for `[msb:lsb]` slice labels.
+ */
+function computeEdgeSliceLabelPoint(polylines) {
+  if (!polylines || polylines.length === 0) return null;
+  const pts = polylines[polylines.length - 1];
+  if (!pts || pts.length < 2) return null;
+
+  // Prefer the last horizontal segment of length >= 20px (closest to destination pin)
+  for (let i = pts.length - 2; i >= 0; i--) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = Math.abs(b.x - a.x);
+    if (Math.abs(a.y - b.y) < 0.5 && dx >= 20) {
+      // Position slightly towards target pin so trunk splits don't collide
+      const t = i === pts.length - 2 ? 0.58 : 0.5;
+      return {
+        x: snapHalf(a.x + (b.x - a.x) * t),
+        y: snapHalf(a.y - 6)
+      };
+    }
+  }
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  return {
+    x: snapHalf((prev.x + last.x) / 2),
+    y: snapHalf((prev.y + last.y) / 2 - 6)
+  };
+}
+
+/* ============================================================================
+ * Authentic Vivado 2025.2 SVG Renderer
+ * ============================================================================ */
+
+const EMBEDDED_SVG_RULES = `
+  .vsch-svg-root {
+    font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .vsch-wire-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 11px;
+    cursor: pointer;
+    pointer-events: stroke;
+  }
+  .vsch-wire-bit {
+    fill: none;
+    stroke: var(--vsch-wire-1b, #2b4c7e);
+    stroke-width: 1.3px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke 0.12s ease;
+  }
+  .vsch-wire-bus {
+    fill: none;
+    stroke: var(--vsch-wire-bus, #163767);
+    stroke-width: 2.4px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke 0.12s ease;
+  }
+  .vsch-wire-const {
+    stroke: var(--vsch-wire-const, #64748b);
+  }
+  .vsch-junction-dot {
+    fill: var(--vsch-wire-1b, #2b4c7e);
+    transition: fill 0.12s ease, r 0.12s ease;
+  }
+  .vsch-junction-dot.is-bus {
+    fill: var(--vsch-wire-bus, #163767);
+  }
+  .vsch-slice-pill {
+    fill: var(--vsch-pill-bg, rgba(248, 250, 252, 0.9));
+    stroke: var(--vsch-pill-border, rgba(148, 163, 184, 0.45));
+    stroke-width: 0.8px;
+  }
+  .vsch-slice-text {
+    fill: var(--vsch-slice-fg, #1e40af);
+    font-size: 9.5px;
+    font-weight: 600;
+  }
+  .vsch-net-group:hover .vsch-wire-bit,
+  .vsch-net-group:hover .vsch-wire-bus {
+    stroke: #0ea5e9;
+  }
+  .vsch-net-group:hover .vsch-junction-dot {
+    fill: #0ea5e9;
+  }
+  .vsch-net-group.is-selected .vsch-wire-bit {
+    stroke: #06b6d4;
+    stroke-width: 2.3px;
+    filter: drop-shadow(0 0 3px rgba(6, 182, 212, 0.55));
+  }
+  .vsch-net-group.is-selected .vsch-wire-bus {
+    stroke: #f97316;
+    stroke-width: 3.4px;
+    filter: drop-shadow(0 0 3.5px rgba(249, 115, 22, 0.55));
+  }
+  .vsch-net-group.is-selected .vsch-junction-dot {
+    fill: #f97316;
+  }
+  .vsch-net-group.is-selected .vsch-slice-pill {
+    stroke: #f97316;
+    stroke-width: 1.2px;
+  }
+  .vsch-node {
+    cursor: pointer;
+  }
+  .vsch-node.is-dimmed,
+  .vsch-net-group.is-dimmed {
+    opacity: 0.25;
+  }
+  .vsch-node:hover .vsch-shape-main {
+    stroke: #0284c7;
+    stroke-width: 2px;
+  }
+  .vsch-node.is-selected .vsch-shape-main {
+    stroke: #f97316 !important;
+    stroke-width: 2.5px !important;
+    filter: drop-shadow(0 0 5px rgba(249, 115, 22, 0.45));
+  }
+  .vsch-pin-stub {
+    stroke: var(--vsch-pin-stub, #334155);
+    stroke-width: 1.4px;
+    stroke-linecap: round;
+  }
+  .vsch-pin-stub.is-bus {
+    stroke-width: 2.4px;
+  }
+  .vsch-pin-dot {
+    fill: transparent;
+    stroke: none;
+    pointer-events: none;
+  }
+  .vsch-pin-group.is-net-active .vsch-pin-stub {
+    stroke: #f97316;
+    stroke-width: 2.6px;
+  }
+  .vsch-pin-group.is-net-active .vsch-pin-dot {
+    fill: #06b6d4;
+    stroke: #f97316;
+    stroke-width: 1.5px;
+  }
+  .vsch-inst-label {
+    fill: var(--vsch-inst-fg, #475569);
+    font-size: 9.5px;
+    font-weight: 500;
+  }
+  .vsch-pin-label {
+    fill: var(--vsch-pin-fg, #1e293b);
+    font-size: 9.5px;
+    font-weight: 600;
+  }
+`;
+
+/**
+ * Generates the complete inner `<g class="vsch-scene">` SVG markup for a laid-out schematic.
+ */
+export function renderSchematicSceneSvg(laidOutGraph) {
+  const wireParts = [];
+  const labelParts = [];
+  const nodeParts = [];
+
+  // 1. Render Orthogonal Nets, Hit Targets, T-Junction Dots & Bit-Slice Pills
+  for (const netGeo of laidOutGraph.netGeometries) {
+    const subPaths = [];
+    for (const edge of netGeo.edges) {
+      const d = polylinesToSvgPath(edge.polylines);
+      if (!d) continue;
+      const cls = [
+        edge.isBus ? 'vsch-wire-bus' : 'vsch-wire-bit',
+        edge.isConst ? 'vsch-wire-const' : ''
+      ].filter(Boolean).join(' ');
+      subPaths.push(
+        `<path class="vsch-wire-hit" d="${d}" data-edge-id="${escapeXml(edge.id)}" data-net-id="${escapeXml(netGeo.netId)}"/>` +
+        `<path class="${cls}" d="${d}" data-edge-id="${escapeXml(edge.id)}"/>`
+      );
+
+      if (edge.sliceLabel && edge.labelPoint && !edge.isConst) {
+        const txt = edge.sliceLabel;
+        const pillW = Math.max(22, txt.length * 6.0 + 8);
+        const lx = edge.labelPoint.x;
+        const ly = edge.labelPoint.y;
+        labelParts.push(
+          `<g class="vsch-slice-badge" data-net-id="${escapeXml(netGeo.netId)}" transform="translate(${lx},${ly})">` +
+            `<rect class="vsch-slice-pill" x="${(-pillW / 2).toFixed(1)}" y="-7.5" width="${pillW.toFixed(1)}" height="13" rx="3"/>` +
+            `<text class="vsch-slice-text" x="0" y="2.2" text-anchor="middle">${escapeXml(txt)}</text>` +
+          `</g>`
+        );
+      }
+    }
+
+    const dotEls = netGeo.junctions.map((j) => {
+      const r = netGeo.isBus ? 3.5 : 2.7;
+      const busCls = netGeo.isBus ? ' is-bus' : '';
+      return `<circle class="vsch-junction-dot${busCls}" cx="${j.x}" cy="${j.y}" r="${r}"/>`;
+    });
+
+    const netMeta = laidOutGraph.netsById.get(netGeo.netId);
+    const titleStr = netMeta ? `${netMeta.name} (fanout: ${netMeta.loads.length})` : netGeo.netId;
+
+    wireParts.push(
+      `<g class="vsch-net-group" data-net-id="${escapeXml(netGeo.netId)}" data-net-name="${escapeXml(netMeta?.name || '')}">` +
+        `<title>${escapeXml(titleStr)}</title>` +
+        subPaths.join('') +
+        dotEls.join('') +
+      `</g>`
+    );
+  }
+
+  // 2. Render Vivado Schematic Symbols
+  for (const node of laidOutGraph.nodes) {
+    nodeParts.push(renderNodeSymbolSvg(node));
+  }
+
+  return (
+    `<g class="vsch-wires-layer">${wireParts.join('')}${labelParts.join('')}</g>` +
+    `<g class="vsch-nodes-layer">${nodeParts.join('')}</g>`
+  );
+}
+
+function polylinesToSvgPath(polylines) {
+  if (!polylines || polylines.length === 0) return '';
+  const cmds = [];
+  for (const pts of polylines) {
+    if (!pts || pts.length < 2) continue;
+    cmds.push(`M ${pts[0].x} ${pts[0].y}`);
+    for (let i = 1; i < pts.length; i++) {
+      cmds.push(`L ${pts[i].x} ${pts[i].y}`);
+    }
+  }
+  return cmds.join(' ');
+}
+
+/**
+ * Renders an authentic Vivado 2025.2 SVG symbol for each port, constant, RTL operator,
+ * or Artix-7 (`xc7`) hardware primitive.
+ */
+function renderNodeSymbolSvg(node) {
+  const { x, y, width: w, height: h, meta } = node;
+
+  // Top-level I/O Pentagon Tag
+  if (node.kind === 'port') {
+    const isInput = node.direction === 'input';
+    const isInout = node.direction === 'inout';
+    const fill = isInput
+      ? 'var(--vsch-port-in-bg, #fef3c7)'
+      : isInout
+        ? 'var(--vsch-port-io-bg, #ede9fe)'
+        : 'var(--vsch-port-out-bg, #ccfbf1)';
+    const stroke = isInput
+      ? 'var(--vsch-port-in-fg, #d97706)'
+      : isInout
+        ? 'var(--vsch-port-io-fg, #7c3aed)'
+        : 'var(--vsch-port-out-fg, #0d9488)';
+    const pin = node.pins[0];
+    const busCls = node.busWidth > 1 ? ' is-bus' : '';
+
+    let polyPoints;
+    let stubLine;
+    let textX;
+    if (isInput) {
+      polyPoints = `2,3 ${w - 18},3 ${w - 7},${h / 2} ${w - 18},${h - 3} 2,${h - 3}`;
+      stubLine = `<line class="vsch-pin-stub${busCls}" x1="${w - 7}" y1="${h / 2}" x2="${w}" y2="${h / 2}"/>`;
+      textX = (w - 16) / 2 + 1;
+    } else {
+      polyPoints = `7,3 ${w - 13},3 ${w - 2},${h / 2} ${w - 13},${h - 3} 7,${h - 3}`;
+      stubLine = `<line class="vsch-pin-stub${busCls}" x1="0" y1="${h / 2}" x2="7" y2="${h / 2}"/>`;
+      textX = (w - 9) / 2 + 5;
+    }
+
+    return (
+      `<g class="vsch-node vsch-node-port" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="port" data-search="${escapeXml(node.name.toLowerCase())}">` +
+        `<title>${escapeXml(`${node.direction.toUpperCase()} Port: ${node.displayLabel}`)}</title>` +
+        `<polygon class="vsch-shape-main" points="${polyPoints}" fill="${fill}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/>` +
+        `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+          stubLine +
+          `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+        `</g>` +
+        `<text x="${textX.toFixed(1)}" y="${(h / 2 + 3.6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--vsch-text-strong, #0f172a)">${escapeXml(node.displayLabel)}</text>` +
+      `</g>`
+    );
+  }
+
+  // Local Constant Tie-Off Tag (`1'b0`, `1'b1`, `4'hF`)
+  if (node.kind === 'const') {
+    const isZero = node.constValue === '0';
+    const isOne = node.constValue === '1';
+    const fill = isZero
+      ? 'var(--vsch-const0-bg, #f1f5f9)'
+      : isOne
+        ? 'var(--vsch-const1-bg, #ecfdf5)'
+        : 'var(--vsch-constb-bg, #eff6ff)';
+    const stroke = isZero
+      ? 'var(--vsch-const0-fg, #64748b)'
+      : isOne
+        ? 'var(--vsch-const1-fg, #059669)'
+        : 'var(--vsch-constb-fg, #3b82f6)';
+    const pin = node.pins[0];
+    return (
+      `<g class="vsch-node vsch-node-const" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="const" data-search="${escapeXml(node.name.toLowerCase())}">` +
+        `<title>Constant Tie-Off: ${escapeXml(node.displayLabel)}</title>` +
+        `<rect class="vsch-shape-main" x="1" y="2" width="${w - 8}" height="${h - 4}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>` +
+        `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+          `<line class="vsch-pin-stub${pin.bits.length > 1 ? ' is-bus' : ''}" x1="${w - 7}" y1="${h / 2}" x2="${w}" y2="${h / 2}"/>` +
+          `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3"/>` +
+        `</g>` +
+        `<text x="${((w - 7) / 2).toFixed(1)}" y="${(h / 2 + 3.2).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${stroke}">${escapeXml(node.displayLabel)}</text>` +
+      `</g>`
+    );
+  }
+
+  const STUB = 9;
+  const x0 = STUB;
+  const x1 = w - STUB;
+  const bw = x1 - x0;
+  const { family } = meta;
+
+  let bodySvg = '';
+  let showPinLabels = true;
+
+  // --- 1. Multiplexer Trapezoid (`$mux`, `$pmux`, `MUXF7`, `MUXF8`) ---
+  if (family === 'mux') {
+    const inset = Math.min(16, Math.round(h * 0.2));
+    const pts = `${x0},3 ${x1},${3 + inset} ${x1},${h - 3 - inset} ${x0},${h - 3}`;
+    bodySvg =
+      `<polygon class="vsch-shape-main" points="${pts}" fill="var(--vsch-mux-bg, #fffbeb)" stroke="var(--vsch-mux-fg, #b45309)" stroke-width="1.6" stroke-linejoin="round"/>` +
+      `<text x="${((x0 + x1) / 2 + 2).toFixed(1)}" y="${(h / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--vsch-mux-fg, #92400e)">${escapeXml(meta.badge)}</text>`;
+  }
+
+  // --- 2. Arithmetic / Relational ALU Circle (`+`, `-`, `×`, `==`, `<`) ---
+  else if (family === 'alu') {
+    const cx = (x0 + x1) / 2;
+    const cy = h / 2;
+    const r = Math.min(bw / 2, (h - 8) / 2);
+    const outPin = node.eastPins?.[0];
+    const widthNote = outPin && outPin.bits.length > 1 ? `${outPin.bits.length}b` : '';
+    bodySvg =
+      `<circle class="vsch-shape-main" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="var(--vsch-alu-bg, #eef2ff)" stroke="var(--vsch-alu-fg, #4338ca)" stroke-width="1.7"/>` +
+      `<text x="${cx}" y="${(cy + (widthNote ? 1 : 5)).toFixed(1)}" text-anchor="middle" font-size="${meta.glyph.length > 2 ? 12 : 15}" font-weight="800" fill="var(--vsch-alu-fg, #3730a3)">${escapeXml(meta.glyph)}</text>` +
+      (widthNote ? `<text x="${cx}" y="${(cy + 13).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="var(--vsch-inst-fg, #6366f1)">${escapeXml(widthNote)}</text>` : '');
+    showPinLabels = false;
+  }
+
+  // --- 3. IEEE Curved Logic Gates (`AND`, `NAND`, `OR`, `NOR`, `XOR`, `XNOR`, `NOT`, `INV`, `BUF`) ---
+  else if (family === 'gate') {
+    showPinLabels = false;
+    const bubbleR = meta.invert ? 3.6 : 0;
+    const gx1 = x1 - (meta.invert ? bubbleR * 2 : 0);
+    const gbw = gx1 - x0;
+    const gy0 = 5;
+    const gy1 = h - 5;
+    const gh = gy1 - gy0;
+    const gym = h / 2;
+
+    let gatePath = '';
+    let extraXorArc = '';
+    if (meta.shape === 'tri') {
+      gatePath = `M ${x0} ${gy0} L ${gx1} ${gym} L ${x0} ${gy1} Z`;
+    } else if (meta.shape === 'and') {
+      const xm = x0 + gbw * 0.5;
+      const rx = gbw * 0.5;
+      const ry = gh / 2;
+      gatePath = `M ${x0} ${gy0} L ${xm.toFixed(1)} ${gy0} A ${rx.toFixed(1)} ${ry.toFixed(1)} 0 0 1 ${xm.toFixed(1)} ${gy1} L ${x0} ${gy1} Z`;
+    } else {
+      // IEEE OR / XOR curved ogive contour
+      const off = meta.shape === 'xor' ? 5 : 0;
+      const bx = x0 + off;
+      const c1x = bx + (gx1 - bx) * 0.55;
+      const backDepth = bx + 9;
+      gatePath =
+        `M ${bx} ${gy0} ` +
+        `C ${c1x.toFixed(1)} ${gy0}, ${(gx1 - 6).toFixed(1)} ${(gym - gh * 0.24).toFixed(1)}, ${gx1} ${gym} ` +
+        `C ${(gx1 - 6).toFixed(1)} ${(gym + gh * 0.24).toFixed(1)}, ${c1x.toFixed(1)} ${gy1}, ${bx} ${gy1} ` +
+        `Q ${backDepth.toFixed(1)} ${gym}, ${bx} ${gy0} Z`;
+      if (meta.shape === 'xor') {
+        extraXorArc = `<path d="M ${x0} ${gy0} Q ${(x0 + 9).toFixed(1)} ${gym}, ${x0} ${gy1}" fill="none" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6" stroke-linecap="round"/>`;
+      }
+    }
+
+    const bubbleSvg = meta.invert
+      ? `<circle cx="${(gx1 + bubbleR).toFixed(1)}" cy="${gym}" r="${bubbleR}" fill="var(--vsch-gate-bg, #eff6ff)" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6"/>`
+      : '';
+
+    bodySvg =
+      extraXorArc +
+      `<path class="vsch-shape-main" d="${gatePath}" fill="var(--vsch-gate-bg, #eff6ff)" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6" stroke-linejoin="round"/>` +
+      bubbleSvg +
+      `<text x="${((x0 + gx1) / 2 - (meta.shape === 'tri' ? 6 : 1)).toFixed(1)}" y="${(gym + 3.2).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--vsch-gate-fg, #1e40af)">${escapeXml(meta.label)}</text>`;
+  }
+
+  // --- 4. Xilinx Buffers (`IBUF`, `OBUF`, `BUFG`) ---
+  else if (family === 'buf_io' || family === 'bufg') {
+    showPinLabels = false;
+    const isBufg = family === 'bufg';
+    const isObuf = meta.badge.startsWith('OBUF');
+    const fill = isBufg
+      ? 'var(--vsch-bufg-bg, #fef9c3)'
+      : isObuf
+        ? 'var(--vsch-port-out-bg, #ccfbf1)'
+        : 'var(--vsch-port-in-bg, #fef3c7)';
+    const stroke = isBufg
+      ? 'var(--vsch-bufg-fg, #ca8a04)'
+      : isObuf
+        ? 'var(--vsch-port-out-fg, #0d9488)'
+        : 'var(--vsch-port-in-fg, #d97706)';
+    const gy0 = 5;
+    const gy1 = h - 5;
+    const gym = h / 2;
+    const bufgBar = isBufg
+      ? `<line x1="${x0 + 5}" y1="${gy0 + 6}" x2="${x0 + 5}" y2="${gy1 - 6}" stroke="${stroke}" stroke-width="1.5"/>`
+      : '';
+    bodySvg =
+      `<polygon class="vsch-shape-main" points="${x0},${gy0} ${x1},${gym} ${x0},${gy1}" fill="${fill}" stroke="${stroke}" stroke-width="1.7" stroke-linejoin="round"/>` +
+      bufgBar +
+      `<text x="${(x0 + bw * 0.36).toFixed(1)}" y="${(gym + 3.2).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="800" fill="${stroke}">${escapeXml(meta.badge)}</text>`;
+  }
+
+  // --- 5. Xilinx Artix-7 `LUT1..LUT6` with `INIT=16'h...` Badge ---
+  else if (family === 'lut') {
+    const lut = node.lutInfo;
+    const initText = lut ? lut.shortBadge : 'LUT';
+    bodySvg =
+      `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="var(--vsch-lut-bg, #f8fafc)" stroke="var(--vsch-lut-fg, #334155)" stroke-width="1.6"/>` +
+      `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 20 L ${x0} 20 Z" fill="var(--vsch-lut-hdr, #312e81)"/>` +
+      `<text x="${(x0 + bw / 2).toFixed(1)}" y="14.5" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}</text>` +
+      `<rect x="${x0 + 18}" y="${(h / 2 - 1).toFixed(1)}" width="${Math.max(40, bw - 34)}" height="16" rx="3" fill="var(--vsch-lut-pill-bg, #eef2ff)" stroke="var(--vsch-lut-pill-fg, #6366f1)" stroke-width="0.9"/>` +
+      `<text x="${(x0 + 18 + Math.max(40, bw - 34) / 2).toFixed(1)}" y="${(h / 2 + 10.2).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="700" fill="var(--vsch-lut-pill-text, #3730a3)">${escapeXml(initText)}</text>`;
+  }
+
+  // --- 6. Xilinx `FDRE`/`FDCE`/`FDSE`/`FDPE` & RTL `$dff`/`$adff`/`$sdff` ---
+  else if (family === 'fd_xc7' || family === 'dff_rtl') {
+    const outPin = node.eastPins?.[0];
+    const widthSub = outPin && outPin.bits.length > 1 ? `[${outPin.bits.length - 1}:0]` : '';
+    bodySvg =
+      `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="var(--vsch-fd-bg, #e0f2fe)" stroke="var(--vsch-fd-fg, #0284c7)" stroke-width="1.7"/>` +
+      `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 20 L ${x0} 20 Z" fill="var(--vsch-fd-hdr, #0369a1)"/>` +
+      `<text x="${(x0 + bw / 2).toFixed(1)}" y="14.5" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}${escapeXml(widthSub)}</text>`;
+  }
+
+  // --- 7. Xilinx Artix-7 `CARRY4` Vertical Carry-Chain Block ---
+  else if (family === 'carry4') {
+    const midX = x0 + bw / 2;
+    bodySvg =
+      `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="var(--vsch-c4-bg, #faf5ff)" stroke="var(--vsch-c4-fg, #7e22ce)" stroke-width="1.7"/>` +
+      `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 21 L ${x0} 21 Z" fill="var(--vsch-c4-hdr, #6b21a8)"/>` +
+      `<text x="${midX.toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">CARRY4</text>` +
+      // Internal vertical carry chain spine emblem
+      `<line x1="${midX.toFixed(1)}" y1="${h - 14}" x2="${midX.toFixed(1)}" y2="30" stroke="var(--vsch-c4-spine, rgba(126,34,206,0.35))" stroke-width="2" stroke-dasharray="3 2"/>` +
+      `<polygon points="${(midX - 4).toFixed(1)},34 ${(midX + 4).toFixed(1)},34 ${midX.toFixed(1)},27" fill="var(--vsch-c4-spine, rgba(126,34,206,0.5))"/>` +
+      `<text x="${midX.toFixed(1)}" y="${(h / 2 + 6).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="700" fill="var(--vsch-c4-fg, #7e22ce)" opacity="0.75">MUXCY/XORCY</text>`;
+  }
+
+  // --- 8. Block RAM (`RAMB18E1` / `RAMB36E1`) & `DSP48E1` & Hierarchical Submodules ---
+  else {
+    const isBram = family === 'bram';
+    const isDsp = family === 'dsp';
+    const isHier = family === 'hier';
+    const hdrFill = isBram ? '#0f766e' : isDsp ? '#9a3412' : isHier ? '#1e40af' : '#334155';
+    const boxFill = isBram
+      ? 'var(--vsch-bram-bg, #f0fdfa)'
+      : isDsp
+        ? 'var(--vsch-dsp-bg, #fff7ed)'
+        : isHier
+          ? 'var(--vsch-hier-bg, #eff6ff)'
+          : 'var(--vsch-box-bg, #f8fafc)';
+    const boxStroke = isBram ? '#0d9488' : isDsp ? '#ea580c' : isHier ? '#2563eb' : '#475569';
+    const innerFrame = isHier
+      ? `<rect x="${x0 + 3}" y="23" width="${bw - 6}" height="${h - 28}" rx="2" fill="none" stroke="${boxStroke}" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.5"/>`
+      : '';
+    bodySvg =
+      `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.7"/>` +
+      `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 21 L ${x0} 21 Z" fill="${hdrFill}"/>` +
+      `<text x="${(x0 + bw / 2).toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}</text>` +
+      innerFrame;
+  }
+
+  // Render Pin Stubs, Clock Wedges `>`, and Pin Labels
+  const pinEls = node.pins.map((pin) => {
+    const isWest = pin.side === 'WEST';
+    const sx1 = isWest ? 0 : x1;
+    const sx2 = isWest ? x0 : w;
+    const busCls = pin.bits.length > 1 ? ' is-bus' : '';
+
+    let clockWedge = '';
+    let labelX = isWest ? x0 + 4 : x1 - 4;
+    if (pin.isClock && isWest && (family === 'fd_xc7' || family === 'dff_rtl' || family === 'bram' || family === 'dsp')) {
+      clockWedge = `<polygon points="${x0},${pin.y - 4.5} ${x0 + 6.5},${pin.y} ${x0},${pin.y + 4.5}" fill="none" stroke="var(--vsch-fd-fg, #0284c7)" stroke-width="1.3"/>`;
+      labelX = x0 + 8.5;
+    }
+
+    const pinText = showPinLabels
+      ? `<text class="vsch-pin-label" x="${labelX}" y="${(pin.y + 3.2).toFixed(1)}" text-anchor="${isWest ? 'start' : 'end'}">${escapeXml(pin.displayLabel)}</text>`
+      : '';
+
+    return (
+      `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+        `<line class="vsch-pin-stub${busCls}" x1="${sx1}" y1="${pin.y}" x2="${sx2}" y2="${pin.y}"/>` +
+        clockWedge +
+        `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+        pinText +
+      `</g>`
+    );
+  });
+
+  const searchTokens = `${node.name} ${node.shortName} ${node.type} ${meta.badge}`.toLowerCase();
+  const titleTip = node.lutInfo
+    ? `${node.name} (${node.type})\n${node.lutInfo.initLiteral} — ${node.lutInfo.classification}\n${node.lutInfo.sopExpression}`
+    : `${node.name} (${node.type})`;
+
+  return (
+    `<g class="vsch-node vsch-node-cell" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}">` +
+      `<title>${escapeXml(titleTip)}</title>` +
+      `<text class="vsch-inst-label" x="${(w / 2).toFixed(1)}" y="-3.5" text-anchor="middle">${escapeXml(node.shortName)}</text>` +
+      bodySvg +
+      pinEls.join('') +
+    `</g>`
+  );
+}
+
+/**
+ * Wraps the rendered scene into a complete standalone `<svg>` document string (used for `.SVG` & `.PNG` export
+ * and headless Node tests).
+ */
+export function buildStandaloneSvgDocument(laidOutGraph, { dark = false } = {}) {
+  const bg = dark ? '#0f172a' : '#f8fafc';
+  const gridDot = dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(100, 116, 139, 0.2)';
+  const themeVars = dark
+    ? `
+      --vsch-wire-1b: #93c5fd;
+      --vsch-wire-bus: #60a5fa;
+      --vsch-wire-const: #64748b;
+      --vsch-pill-bg: rgba(15, 23, 42, 0.92);
+      --vsch-pill-border: rgba(100, 116, 139, 0.5);
+      --vsch-slice-fg: #7dd3fc;
+      --vsch-pin-stub: #94a3b8;
+      --vsch-inst-fg: #94a3b8;
+      --vsch-pin-fg: #e2e8f0;
+      --vsch-text-strong: #f8fafc;
+      --vsch-port-in-bg: #452708;
+      --vsch-port-in-fg: #fbbf24;
+      --vsch-port-out-bg: #083344;
+      --vsch-port-out-fg: #2dd4bf;
+      --vsch-lut-bg: #1e293b;
+      --vsch-lut-fg: #818cf8;
+      --vsch-lut-pill-bg: #312e81;
+      --vsch-lut-pill-fg: #818cf8;
+      --vsch-lut-pill-text: #e0e7ff;
+      --vsch-fd-bg: #0c2d48;
+      --vsch-fd-fg: #38bdf8;
+      --vsch-mux-bg: #3b2506;
+      --vsch-mux-fg: #fbbf24;
+      --vsch-alu-bg: #1e1b4b;
+      --vsch-alu-fg: #a5b4fc;
+      --vsch-gate-bg: #172554;
+      --vsch-gate-fg: #60a5fa;
+      --vsch-c4-bg: #2e1065;
+      --vsch-c4-fg: #c084fc;
+      --vsch-const0-bg: #1e293b;
+      --vsch-const0-fg: #94a3b8;
+      --vsch-const1-bg: #064e3b;
+      --vsch-const1-fg: #34d399;
+    `
+    : '';
+
+  const w = laidOutGraph.width;
+  const h = laidOutGraph.height;
+  const sceneSvg = renderSchematicSceneSvg(laidOutGraph);
+
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>\n` +
+    `<svg xmlns="http://www.w3.org/2000/svg" class="vsch-svg-root" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="${themeVars.replace(/\s+/g, ' ').trim()}">` +
+      `<defs>` +
+        `<pattern id="vsch-export-grid" width="20" height="20" patternUnits="userSpaceOnUse">` +
+          `<circle cx="10" cy="10" r="0.9" fill="${gridDot}"/>` +
+        `</pattern>` +
+      `</defs>` +
+      `<style>${EMBEDDED_SVG_RULES}</style>` +
+      `<rect width="100%" height="100%" fill="${bg}"/>` +
+      `<rect width="100%" height="100%" fill="url(#vsch-export-grid)"/>` +
+      sceneSvg +
+    `</svg>`
+  );
+}
+
+/* ============================================================================
+ * Interactive Vivado 2025.2 Schematic Viewer UI Component
+ * ============================================================================ */
+
+function injectViewerStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(STYLE_TAG_ID)) return;
+
+  const style = document.createElement('style');
+  style.id = STYLE_TAG_ID;
+  style.textContent = `
+    .vsch-wrapper {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-height: 320px;
+      background: var(--vsch-canvas-bg, #f8fafc);
+      color: var(--vsch-ui-fg, #1e293b);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      --vsch-toolbar-bg: #f1f5f9;
+      --vsch-toolbar-border: #cbd5e1;
+      --vsch-btn-bg: #ffffff;
+      --vsch-btn-border: #cbd5e1;
+      --vsch-btn-hover: #e2e8f0;
+      --vsch-grid-dot: rgba(100, 116, 139, 0.22);
+    }
+
+    [data-theme="dark"] .vsch-wrapper,
+    .theme-dark .vsch-wrapper,
+    .dark .vsch-wrapper,
+    body.dark-mode .vsch-wrapper {
+      --vsch-canvas-bg: #0b1220;
+      --vsch-ui-fg: #e2e8f0;
+      --vsch-toolbar-bg: #111827;
+      --vsch-toolbar-border: #263248;
+      --vsch-btn-bg: #1e293b;
+      --vsch-btn-border: #334155;
+      --vsch-btn-hover: #293548;
+      --vsch-grid-dot: rgba(148, 163, 184, 0.16);
+      --vsch-wire-1b: #93c5fd;
+      --vsch-wire-bus: #60a5fa;
+      --vsch-wire-const: #64748b;
+      --vsch-pill-bg: rgba(15, 23, 42, 0.92);
+      --vsch-pill-border: rgba(100, 116, 139, 0.5);
+      --vsch-slice-fg: #7dd3fc;
+      --vsch-pin-stub: #94a3b8;
+      --vsch-inst-fg: #94a3b8;
+      --vsch-pin-fg: #e2e8f0;
+      --vsch-text-strong: #f8fafc;
+      --vsch-port-in-bg: #452708;
+      --vsch-port-in-fg: #fbbf24;
+      --vsch-port-out-bg: #083344;
+      --vsch-port-out-fg: #2dd4bf;
+      --vsch-lut-bg: #1e293b;
+      --vsch-lut-fg: #818cf8;
+      --vsch-lut-pill-bg: #312e81;
+      --vsch-lut-pill-fg: #818cf8;
+      --vsch-lut-pill-text: #e0e7ff;
+      --vsch-fd-bg: #0c2d48;
+      --vsch-fd-fg: #38bdf8;
+      --vsch-mux-bg: #3b2506;
+      --vsch-mux-fg: #fbbf24;
+      --vsch-alu-bg: #1e1b4b;
+      --vsch-alu-fg: #a5b4fc;
+      --vsch-gate-bg: #172554;
+      --vsch-gate-fg: #60a5fa;
+      --vsch-c4-bg: #2e1065;
+      --vsch-c4-fg: #c084fc;
+      --vsch-bram-bg: #042f2e;
+      --vsch-dsp-bg: #431407;
+      --vsch-hier-bg: #172554;
+      --vsch-box-bg: #1e293b;
+      --vsch-const0-bg: #1e293b;
+      --vsch-const0-fg: #94a3b8;
+      --vsch-const1-bg: #064e3b;
+      --vsch-const1-fg: #34d399;
+      --vsch-constb-bg: #172554;
+      --vsch-constb-fg: #60a5fa;
+    }
+
+    .vsch-toolbar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 6px 10px;
+      background: var(--vsch-toolbar-bg);
+      border-bottom: 1px solid var(--vsch-toolbar-border);
+      z-index: 5;
+      font-size: 12px;
+    }
+
+    .vsch-mode-group {
+      display: inline-flex;
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 5px;
+      overflow: hidden;
+      background: var(--vsch-btn-bg);
+    }
+
+    .vsch-mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--vsch-ui-fg);
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+    }
+    .vsch-mode-btn + .vsch-mode-btn {
+      border-left: 1px solid var(--vsch-btn-border);
+    }
+    .vsch-mode-btn:hover {
+      background: var(--vsch-btn-hover);
+    }
+    .vsch-mode-btn.is-active {
+      background: #0284c7;
+      color: #ffffff;
+    }
+
+    .vsch-search-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .vsch-search-input {
+      width: 185px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 4px;
+      background: var(--vsch-btn-bg);
+      color: var(--vsch-ui-fg);
+      outline: none;
+    }
+    .vsch-search-input:focus {
+      border-color: #0284c7;
+      box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.18);
+    }
+
+    .vsch-search-count {
+      font-size: 10.5px;
+      font-family: monospace;
+      opacity: 0.78;
+      min-width: 32px;
+    }
+
+    .vsch-search-dropdown {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      width: 260px;
+      max-height: 220px;
+      overflow-y: auto;
+      background: var(--vsch-btn-bg);
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 5px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+      z-index: 25;
+      display: none;
+    }
+    .vsch-search-dropdown.is-open {
+      display: block;
+    }
+    .vsch-search-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .vsch-search-item:hover {
+      background: rgba(2, 132, 199, 0.15);
+    }
+    .vsch-search-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(2, 132, 199, 0.14);
+      color: #0284c7;
+    }
+
+    .vsch-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 4px;
+      background: var(--vsch-btn-bg);
+      color: var(--vsch-ui-fg);
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .vsch-btn:hover {
+      background: var(--vsch-btn-hover);
+    }
+
+    .vsch-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--vsch-toolbar-border);
+      margin: 0 2px;
+    }
+
+    .vsch-zoom-pill {
+      font-family: monospace;
+      font-size: 11px;
+      min-width: 44px;
+      text-align: center;
+      font-weight: 600;
+    }
+
+    .vsch-stats-pill {
+      margin-left: auto;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(2, 132, 199, 0.12);
+      color: var(--vsch-ui-fg);
+      border: 1px solid rgba(2, 132, 199, 0.28);
+      white-space: nowrap;
+    }
+
+    .vsch-viewport {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      cursor: grab;
+      background-color: var(--vsch-canvas-bg);
+      background-image: radial-gradient(var(--vsch-grid-dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .vsch-viewport.is-panning {
+      cursor: grabbing;
+    }
+    .vsch-viewport.no-grid {
+      background-image: none;
+    }
+
+    .vsch-canvas-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .vsch-empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      pointer-events: none;
+      opacity: 0.78;
+    }
+    .vsch-empty-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .vsch-empty-sub {
+      font-size: 12px;
+      max-width: 440px;
+      line-height: 1.45;
+      opacity: 0.85;
+    }
+
+    .vsch-lut-drawer {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      width: 300px;
+      max-height: 250px;
+      overflow-y: auto;
+      background: var(--vsch-btn-bg);
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      padding: 9px 11px;
+      font-size: 11px;
+      z-index: 10;
+      display: none;
+    }
+    .vsch-lut-drawer.is-visible {
+      display: block;
+    }
+    .vsch-lut-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      margin-bottom: 4px;
+      color: #0284c7;
+    }
+    .vsch-lut-eq {
+      font-family: monospace;
+      font-size: 10.5px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      background: rgba(99, 102, 241, 0.1);
+      margin: 5px 0;
+      word-break: break-word;
+    }
+    .vsch-tt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: monospace;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+    .vsch-tt-table th,
+    .vsch-tt-table td {
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      padding: 1.5px 4px;
+      text-align: center;
+    }
+    .vsch-tt-one {
+      font-weight: 700;
+      color: #059669;
+      background: rgba(16, 185, 129, 0.1);
+    }
+
+    ${EMBEDDED_SVG_RULES}
+  `;
+  document.head.appendChild(style);
+}
+
+export class VivadoSchematicViewer {
+  /**
+   * @param {HTMLElement|null} containerEl
+   * @param {{ onSelectObject?: Function, onModeChange?: Function }} [options]
+   */
+  constructor(containerEl, { onSelectObject, onModeChange } = {}) {
+    this.containerEl = containerEl || null;
+    this.onSelectObject = typeof onSelectObject === 'function' ? onSelectObject : null;
+    this.onModeChange = typeof onModeChange === 'function' ? onModeChange : null;
+
+    this.mode = 'rtl';
+    this.topModule = '';
+    this.cachedNetlists = { rtl: null, xc7: null };
+    this.currentLayout = null;
+    this.selectedId = null;
+    this.selectedKind = null;
+
+    this.transform = { x: 24, y: 24, scale: 1 };
+    this.searchMatches = [];
+    this.searchCursor = -1;
+    this._destroyed = false;
+    this._boundResize = null;
+
+    if (this.containerEl && typeof document !== 'undefined') {
+      injectViewerStyles();
+      this._buildDom();
+      this._bindInteractions();
+    }
+  }
+
+  /**
+   * Optionally caches both Elaborated RTL and Artix-7 Synthesized netlists at once
+   * so the toolbar mode switcher toggles instantaneously.
+   */
+  async setNetlists({ rtlJson = null, xc7Json = null, topModule = '', defaultMode = null } = {}) {
+    if (rtlJson) this.cachedNetlists.rtl = rtlJson;
+    if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
+    if (topModule) this.topModule = topModule;
+
+    const targetMode = defaultMode || (this.cachedNetlists[this.mode] ? this.mode : (xc7Json ? 'xc7' : 'rtl'));
+    const activeJson = targetMode === 'xc7' ? this.cachedNetlists.xc7 : this.cachedNetlists.rtl;
+    if (activeJson) {
+      return this.renderNetlist(activeJson, { mode: targetMode, topModule: this.topModule });
+    }
+    this._updateModeButtons();
+    return null;
+  }
+
+  /**
+   * Renders a Yosys `write_json` netlist (`mode`: `'rtl' | 'xc7'`) with ELK orthogonal routing.
+   */
+  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null } = {}) {
+    const normalizedMode = mode === 'xc7' ? 'xc7' : 'rtl';
+    this.mode = normalizedMode;
+    if (topModule) this.topModule = topModule;
+    if (rtlJson) this.cachedNetlists.rtl = rtlJson;
+    if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
+    if (yosysJson) this.cachedNetlists[normalizedMode] = yosysJson;
+
+    this._updateModeButtons();
+
+    if (!yosysJson) {
+      this.currentLayout = null;
+      this._renderEmptyState('No Netlist Available for Selected Mode');
+      return null;
+    }
+
+    const graph = buildSchematicGraph(yosysJson, {
+      mode: normalizedMode,
+      topModule: this.topModule
+    });
+    if (graph.topModule) this.topModule = graph.topModule;
+
+    const laidOut = await runElkSchematicLayout(graph);
+    this.currentLayout = laidOut;
+    this.clearSelection();
+
+    if (this.els) {
+      this.els.statsPill.textContent =
+        `Cells: ${laidOut.stats.cells} | Nets: ${laidOut.stats.nets} | Ports: ${laidOut.stats.ports}`;
+
+      if (laidOut.nodes.length === 0) {
+        this._renderEmptyState(`Module "${laidOut.topModule || 'top'}" contains no ports or cells.`);
+      } else {
+        this.els.emptyState.style.display = 'none';
+        this.els.sceneGroup.innerHTML = renderSchematicSceneSvg(laidOut);
+        this.fitToScreen();
+      }
+
+      if (this.els.searchInput.value.trim()) {
+        this._applySearchQuery(this.els.searchInput.value.trim(), { jump: false });
+      }
+    }
+
+    return {
+      topModule: laidOut.topModule,
+      mode: normalizedMode,
+      width: laidOut.width,
+      height: laidOut.height,
+      stats: laidOut.stats,
+      svg: !this.els ? buildStandaloneSvgDocument(laidOut) : undefined
+    };
+  }
+
+  getStats() {
+    return this.currentLayout?.stats || { cells: 0, nets: 0, ports: 0 };
+  }
+
+  /* ------------------------------------------------------------------------
+   * DOM Construction & Event Wiring
+   * ------------------------------------------------------------------------ */
+
+  _buildDom() {
+    this.containerEl.innerHTML = `
+      <div class="vsch-wrapper">
+        <div class="vsch-toolbar" role="toolbar" aria-label="Vivado Schematic Controls">
+          <div class="vsch-mode-group">
+            <button type="button" class="vsch-mode-btn is-active" data-vsch-mode="rtl" title="Elaborated RTL Design (Word-Level Operators)">Elaborated RTL</button>
+            <button type="button" class="vsch-mode-btn" data-vsch-mode="xc7" title="Synthesized Artix-7 (xc7a35tcpg236-1 Primitives)">Synthesized Artix-7 (XC7)</button>
+          </div>
+
+          <div class="vsch-sep"></div>
+
+          <div class="vsch-search-wrap">
+            <input type="search" class="vsch-search-input" placeholder="Search cell, port, net..." aria-label="Search schematic objects"/>
+            <span class="vsch-search-count"></span>
+            <div class="vsch-search-dropdown"></div>
+          </div>
+
+          <div class="vsch-sep"></div>
+
+          <button type="button" class="vsch-btn" data-vsch-action="zoom-out" title="Zoom Out">−</button>
+          <span class="vsch-zoom-pill">100%</span>
+          <button type="button" class="vsch-btn" data-vsch-action="zoom-in" title="Zoom In">+</button>
+          <button type="button" class="vsch-btn" data-vsch-action="fit" title="Fit Schematic to Screen">Fit</button>
+          <button type="button" class="vsch-btn" data-vsch-action="grid" title="Toggle Sheet Grid">Grid</button>
+
+          <div class="vsch-sep"></div>
+
+          <button type="button" class="vsch-btn" data-vsch-action="export-svg" title="Download Standalone .SVG Schematic">Export .SVG</button>
+          <button type="button" class="vsch-btn" data-vsch-action="export-png" title="Download High-DPI .PNG Schematic">Export .PNG</button>
+
+          <div class="vsch-stats-pill">Cells: 0 | Nets: 0 | Ports: 0</div>
+        </div>
+
+        <div class="vsch-viewport" tabindex="0">
+          <svg class="vsch-canvas-svg" xmlns="http://www.w3.org/2000/svg">
+            <g class="vsch-panzoom-root">
+              <g class="vsch-scene"></g>
+            </g>
+          </svg>
+
+          <div class="vsch-empty-state">
+            <div class="vsch-empty-title">Vivado Schematic Viewer — Ready</div>
+            <div class="vsch-empty-sub">Run <b>Open Elaborated Design</b> or <b>Run Synthesis</b> from the Flow Navigator to inspect RTL operators and Artix-7 LUT/FDRE/CARRY4 primitives.</div>
+          </div>
+
+          <div class="vsch-lut-drawer" aria-live="polite"></div>
+        </div>
+      </div>
+    `;
+
+    const root = this.containerEl.querySelector('.vsch-wrapper');
+    this.els = {
+      root,
+      toolbar: root.querySelector('.vsch-toolbar'),
+      modeBtns: [...root.querySelectorAll('[data-vsch-mode]')],
+      searchInput: root.querySelector('.vsch-search-input'),
+      searchCount: root.querySelector('.vsch-search-count'),
+      searchDropdown: root.querySelector('.vsch-search-dropdown'),
+      zoomPill: root.querySelector('.vsch-zoom-pill'),
+      statsPill: root.querySelector('.vsch-stats-pill'),
+      viewport: root.querySelector('.vsch-viewport'),
+      svg: root.querySelector('.vsch-canvas-svg'),
+      panZoomGroup: root.querySelector('.vsch-panzoom-root'),
+      sceneGroup: root.querySelector('.vsch-scene'),
+      emptyState: root.querySelector('.vsch-empty-state'),
+      lutDrawer: root.querySelector('.vsch-lut-drawer')
+    };
+  }
+
+  _bindInteractions() {
+    const { toolbar, viewport, searchInput, searchDropdown } = this.els;
+
+    // Toolbar buttons & mode switcher
+    toolbar.addEventListener('click', (ev) => {
+      const modeBtn = ev.target.closest('[data-vsch-mode]');
+      if (modeBtn) {
+        const targetMode = modeBtn.getAttribute('data-vsch-mode');
+        this._handleModeSwitch(targetMode);
+        return;
+      }
+
+      const actionBtn = ev.target.closest('[data-vsch-action]');
+      if (!actionBtn) return;
+      const act = actionBtn.getAttribute('data-vsch-action');
+      if (act === 'zoom-in') this.zoomIn();
+      else if (act === 'zoom-out') this.zoomOut();
+      else if (act === 'fit') this.fitToScreen();
+      else if (act === 'grid') viewport.classList.toggle('no-grid');
+      else if (act === 'export-svg') this.exportSvg();
+      else if (act === 'export-png') this.exportPng();
+    });
+
+    // Live Search & Enter-to-Cycle
+    searchInput.addEventListener('input', () => {
+      this._applySearchQuery(searchInput.value.trim(), { jump: false, openDropdown: true });
+    });
+    searchInput.addEventListener('focus', () => {
+      if (this.searchMatches.length > 0) {
+        searchDropdown.classList.add('is-open');
+      }
+    });
+    searchInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && this.searchMatches.length > 0) {
+        ev.preventDefault();
+        this.searchCursor = (this.searchCursor + 1) % this.searchMatches.length;
+        this._jumpToMatch(this.searchMatches[this.searchCursor]);
+        this._updateSearchCounter();
+      } else if (ev.key === 'Escape') {
+        searchDropdown.classList.remove('is-open');
+      }
+    });
+
+    searchDropdown.addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-match-idx]');
+      if (!item) return;
+      const idx = parseInt(item.getAttribute('data-match-idx'), 10);
+      if (this.searchMatches[idx]) {
+        this.searchCursor = idx;
+        this._jumpToMatch(this.searchMatches[idx]);
+        this._updateSearchCounter();
+        searchDropdown.classList.remove('is-open');
+      }
+    });
+
+    // Mouse-wheel zoom centered on cursor
+    viewport.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.preventDefault();
+        const rect = viewport.getBoundingClientRect();
+        const cx = ev.clientX - rect.left;
+        const cy = ev.clientY - rect.top;
+        const factor = ev.deltaY < 0 ? 1.14 : 1 / 1.14;
+        this._zoomAtPoint(factor, cx, cy);
+      },
+      { passive: false }
+    );
+
+    // Drag pan + Click selection on wires, cells, and ports
+    let dragState = null;
+    viewport.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      searchDropdown.classList.remove('is-open');
+      dragState = {
+        pointerId: ev.pointerId,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        origX: this.transform.x,
+        origY: this.transform.y,
+        moved: false,
+        downTarget: ev.target
+      };
+      viewport.setPointerCapture?.(ev.pointerId);
+    });
+
+    viewport.addEventListener('pointermove', (ev) => {
+      if (!dragState || ev.pointerId !== dragState.pointerId) return;
+      const dx = ev.clientX - dragState.startX;
+      const dy = ev.clientY - dragState.startY;
+      if (!dragState.moved && Math.hypot(dx, dy) > 4) {
+        dragState.moved = true;
+        viewport.classList.add('is-panning');
+      }
+      if (dragState.moved) {
+        this.transform.x = dragState.origX + dx;
+        this.transform.y = dragState.origY + dy;
+        this._applyTransform();
+      }
+    });
+
+    const finishPointer = (ev) => {
+      if (!dragState || ev.pointerId !== dragState.pointerId) return;
+      viewport.classList.remove('is-panning');
+      viewport.releasePointerCapture?.(ev.pointerId);
+
+      if (!dragState.moved) {
+        this._handleCanvasClick(dragState.downTarget || ev.target);
+      }
+      dragState = null;
+    };
+
+    viewport.addEventListener('pointerup', finishPointer);
+    viewport.addEventListener('pointercancel', finishPointer);
+
+    // Keyboard shortcuts when schematic viewport has focus
+    viewport.addEventListener('keydown', (ev) => {
+      if (ev.key === 'f' || ev.key === 'F') this.fitToScreen();
+      else if (ev.key === '+' || ev.key === '=') this.zoomIn();
+      else if (ev.key === '-') this.zoomOut();
+      else if (ev.key === 'Escape') this.clearSelection();
+    });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this._boundResize = new ResizeObserver(() => {
+        if (this.currentLayout && this.transform.autoFitPending) {
+          this.fitToScreen();
+        }
+      });
+      this._boundResize.observe(viewport);
+    }
+  }
+
+  async _handleModeSwitch(targetMode) {
+    if (targetMode !== 'rtl' && targetMode !== 'xc7') return;
+    const prevMode = this.mode;
+    this.mode = targetMode;
+    this._updateModeButtons();
+
+    if (this.cachedNetlists[targetMode]) {
+      await this.renderNetlist(this.cachedNetlists[targetMode], {
+        mode: targetMode,
+        topModule: this.topModule
+      });
+    } else if (prevMode !== targetMode) {
+      this._renderEmptyState(
+        targetMode === 'xc7'
+          ? 'Synthesized Artix-7 (XC7) netlist not loaded yet — click "Run Synthesis" in Flow Navigator.'
+          : 'Elaborated RTL netlist not loaded yet — click "Open Elaborated Design" in Flow Navigator.'
+      );
+    }
+
+    if (this.onModeChange) {
+      this.onModeChange(targetMode);
+    }
+  }
+
+  _updateModeButtons() {
+    if (!this.els) return;
+    for (const btn of this.els.modeBtns) {
+      const m = btn.getAttribute('data-vsch-mode');
+      btn.classList.toggle('is-active', m === this.mode);
+    }
+  }
+
+  _renderEmptyState(message) {
+    if (!this.els) return;
+    this.els.sceneGroup.innerHTML = '';
+    this.els.lutDrawer.classList.remove('is-visible');
+    this.els.statsPill.textContent = 'Cells: 0 | Nets: 0 | Ports: 0';
+    this.els.emptyState.style.display = 'flex';
+    const sub = this.els.emptyState.querySelector('.vsch-empty-sub');
+    if (sub && message) sub.textContent = message;
+  }
+
+  /* ------------------------------------------------------------------------
+   * Selection, Net Highlighting, LUT Truth-Table Drawer & Properties Callback
+   * ------------------------------------------------------------------------ */
+
+  _handleCanvasClick(targetEl) {
+    if (!this.currentLayout || !targetEl) return;
+
+    const nodeEl = targetEl.closest?.('.vsch-node');
+    if (nodeEl) {
+      const nodeId = nodeEl.getAttribute('data-node-id');
+      this.selectNode(nodeId);
+      return;
+    }
+
+    const netEl = targetEl.closest?.('[data-net-id]');
+    if (netEl) {
+      const netId = netEl.getAttribute('data-net-id');
+      this.selectNet(netId);
+      return;
+    }
+
+    this.clearSelection();
+  }
+
+  clearSelection() {
+    this.selectedId = null;
+    this.selectedKind = null;
+    if (!this.els) return;
+    this.els.sceneGroup.querySelectorAll('.is-selected').forEach((el) => el.classList.remove('is-selected'));
+    this.els.sceneGroup.querySelectorAll('.is-net-active').forEach((el) => el.classList.remove('is-net-active'));
+    this.els.lutDrawer.classList.remove('is-visible');
+  }
+
+  selectNode(nodeId) {
+    if (!this.currentLayout) return;
+    const node = this.currentLayout.nodeById.get(nodeId);
+    if (!node) return;
+
+    this.clearSelection();
+    this.selectedId = nodeId;
+    this.selectedKind = node.kind;
+
+    if (this.els) {
+      const domNode = this.els.sceneGroup.querySelector(`[data-node-id="${CSS.escape(nodeId)}"]`);
+      if (domNode) domNode.classList.add('is-selected');
+
+      // Highlight directly attached pins on this node
+      for (const pin of node.pins) {
+        const pinEl = this.els.sceneGroup.querySelector(`[data-pin-id="${CSS.escape(pin.id)}"]`);
+        if (pinEl) pinEl.classList.add('is-net-active');
+      }
+
+      if (node.lutInfo) {
+        this._renderLutDrawer(node);
+      }
+    }
+
+    if (this.onSelectObject) {
+      const kind = node.kind === 'port' ? 'port' : 'cell';
+      this.onSelectObject({
+        kind,
+        name: node.name,
+        shortName: node.shortName,
+        type: node.type,
+        mode: this.mode,
+        parameters: {
+          ...node.parameters,
+          ...(node.lutInfo
+            ? {
+                FUNCTION: node.lutInfo.classification,
+                EQUATION: node.lutInfo.sopExpression
+              }
+            : {})
+        },
+        connections: node.connections || {},
+        lutInfo: node.lutInfo || null
+      });
+    }
+  }
+
+  selectNet(netId) {
+    if (!this.currentLayout) return;
+    const netMeta = this.currentLayout.netsById.get(netId);
+    const netGeo = this.currentLayout.netGeometries.find((g) => g.netId === netId);
+    if (!netMeta && !netGeo) return;
+
+    this.clearSelection();
+    this.selectedId = netId;
+    this.selectedKind = 'net';
+
+    const attachedPinIds = new Set();
+    const attachedEndpoints = {};
+    if (netGeo) {
+      for (const edge of netGeo.edges) {
+        attachedPinIds.add(edge.sourcePinId);
+        attachedPinIds.add(edge.targetPinId);
+        const sNode = this.currentLayout.nodeById.get(edge.sourceNodeId);
+        const tNode = this.currentLayout.nodeById.get(edge.targetNodeId);
+        const sPin = sNode?.pins.find((p) => p.id === edge.sourcePinId);
+        const tPin = tNode?.pins.find((p) => p.id === edge.targetPinId);
+        if (sNode && sPin) attachedEndpoints[`DRV:${sNode.shortName}.${sPin.name}`] = 'output';
+        if (tNode && tPin) attachedEndpoints[`LOAD:${tNode.shortName}.${tPin.name}`] = edge.sliceLabel || 'input';
+      }
+    }
+
+    if (this.els) {
+      const netGroupEl = this.els.sceneGroup.querySelector(`.vsch-net-group[data-net-id="${CSS.escape(netId)}"]`);
+      if (netGroupEl) netGroupEl.classList.add('is-selected');
+
+      for (const pinId of attachedPinIds) {
+        const pinEl = this.els.sceneGroup.querySelector(`[data-pin-id="${CSS.escape(pinId)}"]`);
+        if (pinEl) pinEl.classList.add('is-net-active');
+      }
+    }
+
+    if (this.onSelectObject) {
+      const width = Math.max(1, netMeta?.bits?.size || (netGeo?.isBus ? 2 : 1));
+      this.onSelectObject({
+        kind: 'net',
+        name: netMeta?.name || netId,
+        type: width > 1 ? 'BUS_NET' : 'WIRE_NET',
+        mode: this.mode,
+        parameters: {
+          WIDTH: width,
+          DRIVER: netMeta?.driverLabel || 'n/a',
+          FANOUT: netMeta?.loads?.length || 0,
+          JUNCTIONS: netGeo?.junctions?.length || 0
+        },
+        connections: attachedEndpoints
+      });
+    }
+  }
+
+  _renderLutDrawer(node) {
+    if (!this.els || !node.lutInfo) return;
+    const lut = node.lutInfo;
+    const maxRows = Math.min(16, lut.truthTableRows.length);
+    const hdrCols = Array.from({ length: lut.k }, (_, i) => `<th>I${lut.k - 1 - i}</th>`).join('');
+    const bodyRows = lut.truthTableRows
+      .slice(0, maxRows)
+      .map((r) => {
+        const cls = r.output === 1 ? ' class="vsch-tt-one"' : '';
+        const inCells = r.inputs.map((b) => `<td>${b}</td>`).join('');
+        return `<tr${cls}>${inCells}<td>${r.output}</td></tr>`;
+      })
+      .join('');
+    const moreNote = lut.truthTableRows.length > maxRows
+      ? `<div style="margin-top:4px;opacity:0.75;font-size:10px;">Showing first 16 of ${lut.truthTableRows.length} rows (${lut.onesCount} high minterms)</div>`
+      : '';
+
+    this.els.lutDrawer.innerHTML = `
+      <div class="vsch-lut-title">
+        <span>${escapeXml(node.shortName)} — ${escapeXml(node.type)}</span>
+        <span>${escapeXml(lut.initLiteral)}</span>
+      </div>
+      <div style="font-weight:600;opacity:0.9;">${escapeXml(lut.classification)}</div>
+      <div class="vsch-lut-eq">${escapeXml(lut.sopExpression)}</div>
+      <table class="vsch-tt-table">
+        <thead><tr>${hdrCols}<th>O</th></tr></thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
+      ${moreNote}
+    `;
+    this.els.lutDrawer.classList.add('is-visible');
+  }
+
+  /* ------------------------------------------------------------------------
+   * Search / Filter / Jump
+   * ------------------------------------------------------------------------ */
+
+  selectByName(query) {
+    this._applySearchQuery(String(query || '').trim(), { jump: true, openDropdown: false });
+  }
+
+  _applySearchQuery(q, { jump = false, openDropdown = false } = {}) {
+    if (!this.currentLayout || !this.els) return;
+    const needle = q.toLowerCase();
+    this.searchMatches = [];
+    this.searchCursor = -1;
+
+    const nodeEls = this.els.sceneGroup.querySelectorAll('.vsch-node');
+    const netEls = this.els.sceneGroup.querySelectorAll('.vsch-net-group');
+
+    if (!needle) {
+      nodeEls.forEach((el) => el.classList.remove('is-dimmed'));
+      netEls.forEach((el) => el.classList.remove('is-dimmed'));
+      this.els.searchCount.textContent = '';
+      this.els.searchDropdown.classList.remove('is-open');
+      this.els.searchDropdown.innerHTML = '';
+      return;
+    }
+
+    const matchedNodeIds = new Set();
+    const matchedNetIds = new Set();
+
+    for (const node of this.currentLayout.nodes) {
+      if (node.kind === 'const') continue;
+      const hay = `${node.name} ${node.shortName} ${node.type}`.toLowerCase();
+      if (hay.includes(needle)) {
+        matchedNodeIds.add(node.id);
+        this.searchMatches.push({
+          kind: node.kind,
+          id: node.id,
+          label: node.kind === 'port' ? node.displayLabel : `${node.shortName} (${node.type})`,
+          badge: node.kind === 'port' ? 'PORT' : node.type
+        });
+      }
+    }
+
+    for (const net of this.currentLayout.netsById.values()) {
+      if (net.id.startsWith('net:const:')) continue;
+      if (net.name.toLowerCase().includes(needle)) {
+        matchedNetIds.add(net.id);
+        this.searchMatches.push({
+          kind: 'net',
+          id: net.id,
+          label: net.name,
+          badge: 'NET'
+        });
+      }
+    }
+
+    nodeEls.forEach((el) => {
+      const id = el.getAttribute('data-node-id');
+      el.classList.toggle('is-dimmed', !matchedNodeIds.has(id));
+    });
+    netEls.forEach((el) => {
+      const id = el.getAttribute('data-net-id');
+      el.classList.toggle('is-dimmed', !matchedNetIds.has(id));
+    });
+
+    if (this.searchMatches.length > 0) {
+      this.searchCursor = 0;
+      if (jump) this._jumpToMatch(this.searchMatches[0]);
+    }
+    this._updateSearchCounter();
+
+    if (openDropdown && this.searchMatches.length > 0) {
+      this.els.searchDropdown.innerHTML = this.searchMatches
+        .slice(0, 30)
+        .map(
+          (m, idx) =>
+            `<div class="vsch-search-item" data-match-idx="${idx}">` +
+              `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:185px;">${escapeXml(m.label)}</span>` +
+              `<span class="vsch-search-badge">${escapeXml(m.badge)}</span>` +
+            `</div>`
+        )
+        .join('');
+      this.els.searchDropdown.classList.add('is-open');
+    } else {
+      this.els.searchDropdown.classList.remove('is-open');
+    }
+  }
+
+  _updateSearchCounter() {
+    if (!this.els) return;
+    if (this.searchMatches.length === 0) {
+      this.els.searchCount.textContent = this.els.searchInput.value.trim() ? '0/0' : '';
+    } else {
+      this.els.searchCount.textContent = `${this.searchCursor + 1}/${this.searchMatches.length}`;
+    }
+  }
+
+  _jumpToMatch(match) {
+    if (!match || !this.currentLayout || !this.els) return;
+    if (match.kind === 'net') {
+      this.selectNet(match.id);
+      const netGeo = this.currentLayout.netGeometries.find((g) => g.netId === match.id);
+      const firstPt = netGeo?.edges?.[0]?.polylines?.[0]?.[0];
+      if (firstPt) this._centerOnGraphPoint(firstPt.x, firstPt.y);
+    } else {
+      this.selectNode(match.id);
+      const node = this.currentLayout.nodeById.get(match.id);
+      if (node) {
+        this._centerOnGraphPoint(node.x + node.width / 2, node.y + node.height / 2);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * Pan, Cursor-Centered Zoom & Fit-to-Screen
+   * ------------------------------------------------------------------------ */
+
+  _applyTransform() {
+    if (!this.els) return;
+    const { x, y, scale } = this.transform;
+    this.els.panZoomGroup.setAttribute('transform', `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(${scale.toFixed(4)})`);
+    this.els.zoomPill.textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  _zoomAtPoint(factor, viewX, viewY) {
+    const prevScale = this.transform.scale;
+    const nextScale = Math.max(0.12, Math.min(5.0, prevScale * factor));
+    const ratio = nextScale / prevScale;
+    this.transform.x = viewX - (viewX - this.transform.x) * ratio;
+    this.transform.y = viewY - (viewY - this.transform.y) * ratio;
+    this.transform.scale = nextScale;
+    this.transform.autoFitPending = false;
+    this._applyTransform();
+  }
+
+  _centerOnGraphPoint(gx, gy) {
+    if (!this.els) return;
+    const rect = this.els.viewport.getBoundingClientRect();
+    const vw = rect.width || 800;
+    const vh = rect.height || 500;
+    const targetScale = Math.max(this.transform.scale, 1.05);
+    this.transform.scale = Math.min(2.2, targetScale);
+    this.transform.x = vw / 2 - gx * this.transform.scale;
+    this.transform.y = vh / 2 - gy * this.transform.scale;
+    this._applyTransform();
+  }
+
+  zoomIn() {
+    if (!this.els) return;
+    const rect = this.els.viewport.getBoundingClientRect();
+    this._zoomAtPoint(1.22, (rect.width || 600) / 2, (rect.height || 400) / 2);
+  }
+
+  zoomOut() {
+    if (!this.els) return;
+    const rect = this.els.viewport.getBoundingClientRect();
+    this._zoomAtPoint(1 / 1.22, (rect.width || 600) / 2, (rect.height || 400) / 2);
+  }
+
+  setZoom(scale) {
+    if (!this.els) return;
+    const clamped = Math.max(0.12, Math.min(5.0, Number(scale) || 1));
+    const rect = this.els.viewport.getBoundingClientRect();
+    this._zoomAtPoint(clamped / this.transform.scale, (rect.width || 600) / 2, (rect.height || 400) / 2);
+  }
+
+  fitToScreen() {
+    if (!this.els || !this.currentLayout) return;
+    const rect = this.els.viewport.getBoundingClientRect();
+    const vw = rect.width;
+    const vh = rect.height;
+    if (!vw || !vh) {
+      // Container tab is currently hidden (`display: none`); auto-fit as soon as ResizeObserver fires
+      this.transform.autoFitPending = true;
+      this.transform.scale = 1;
+      this.transform.x = 20;
+      this.transform.y = 20;
+      this._applyTransform();
+      return;
+    }
+
+    this.transform.autoFitPending = false;
+    const gw = Math.max(100, this.currentLayout.width);
+    const gh = Math.max(100, this.currentLayout.height);
+    const pad = 28;
+    const scaleX = (vw - pad * 2) / gw;
+    const scaleY = (vh - pad * 2) / gh;
+    const fitScale = Math.max(0.15, Math.min(1.5, Math.min(scaleX, scaleY)));
+
+    this.transform.scale = fitScale;
+    this.transform.x = (vw - gw * fitScale) / 2;
+    this.transform.y = (vh - gh * fitScale) / 2;
+    this._applyTransform();
+  }
+
+  /* ------------------------------------------------------------------------
+   * Export Standalone .SVG & High-DPI .PNG
+   * ------------------------------------------------------------------------ */
+
+  _isDarkActive() {
+    if (typeof document === 'undefined') return false;
+    const html = document.documentElement;
+    const body = document.body;
+    return Boolean(
+      html?.getAttribute('data-theme') === 'dark' ||
+      body?.getAttribute('data-theme') === 'dark' ||
+      html?.classList.contains('theme-dark') ||
+      html?.classList.contains('dark') ||
+      body?.classList.contains('theme-dark') ||
+      body?.classList.contains('dark-mode')
+    );
+  }
+
+  exportSvg() {
+    if (!this.currentLayout) return '';
+    const svgString = buildStandaloneSvgDocument(this.currentLayout, { dark: this._isDarkActive() });
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const filename = `${this.topModule || 'design'}_${this.mode}_schematic.svg`;
+      const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+      triggerBrowserDownload(blob, filename);
+    }
+    return svgString;
+  }
+
+  async exportPng() {
+    if (!this.currentLayout || typeof document === 'undefined') return null;
+    const svgString = buildStandaloneSvgDocument(this.currentLayout, { dark: this._isDarkActive() });
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = url;
+      });
+
+      const dpr = Math.min(2.5, Math.max(2, (typeof window !== 'undefined' ? window.devicePixelRatio : 2) || 2));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.min(8192, Math.ceil(this.currentLayout.width * dpr));
+      canvas.height = Math.min(8192, Math.ceil(this.currentLayout.height * dpr));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (pngBlob) {
+        const filename = `${this.topModule || 'design'}_${this.mode}_schematic.png`;
+        triggerBrowserDownload(pngBlob, filename);
+      }
+      return pngBlob;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  destroy() {
+    this._destroyed = true;
+    if (this._boundResize) {
+      this._boundResize.disconnect();
+      this._boundResize = null;
+    }
+    if (this.containerEl) {
+      this.containerEl.innerHTML = '';
+    }
+    this.els = null;
+    this.currentLayout = null;
+  }
+}
+
+function triggerBrowserDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}

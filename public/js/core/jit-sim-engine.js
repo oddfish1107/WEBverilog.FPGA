@@ -1,0 +1,2981 @@
+/**
+ * WEBverilog.FPGA — Cycle-Accurate Netlist JIT Simulator Engine
+ * File: public/js/core/jit-sim-engine.js
+ *
+ * Universal ES Module (Zero DOM dependency — runs identically in Browser, Web Worker, and Node.js).
+ *
+ * Compiles Yosys JSON netlists (`simJson`, `xc7Json`, or `rtlJson`) into topologically sorted
+ * JIT-compiled JavaScript (`new Function`) evaluators operating over flat `Uint8Array` bit storage.
+ *
+ * Features:
+ *  - Full Yosys `simplemap` 1-bit gate & sequential cell library (all polarity/reset/enable variants)
+ *  - Full AMD/Xilinx Artix-7 primitive library (`LUT1..6`, `CARRY4`, `MUXF7/8`, `FDRE/SE/CE/PE`, `LDCE/PE`, `IBUF/OBUF/BUFG/INV`)
+ *  - Full word-level Yosys RTL fallback (`$add/$sub/$mul/$div/$mod/$and/$or/$xor/$xnor/$not/$neg/$pos/$mux/$pmux/$eq/$ne/$lt/$le/$gt/$ge/$shl/$shr/$sshl/$sshr/$shift/$shiftx/$logic_* /$reduce_* /$dff* /$adff* /$sdff* /$dlatch* /$sr`)
+ *  - Derived / divided clock edge propagation (`always @(posedge clk_div)`) up to 6 settle iterations
+ *  - Safe combinational feedback loop relaxation (up to 4 passes, never throws)
+ *  - Explicit (`pin -> portBit` OR `portBit -> { pin }` OR `portBit -> pin`) & automatic Basys 3 pin binding
+ *  - Cycle-accurate Basys 3 hardware physics: PWM LED duty, active-low multiplexed 7-segment integration +
+ *    persistence + scan-rate & ghosting detection, 2.5ms mechanical button bounce chatter, 25 MHz VGA pixel
+ *    packing, 8N1 async UART RX/TX bit engine, PMOD I/O, Virtual ILA probes, and Smart Prescaler Turbo mode.
+ */
+
+import { BASYS3_PINS, PIN_BY_PACKAGE } from './basys3-db.js';
+
+const DEFAULT_CLOCK_HZ = 100_000_000;
+const NS_PER_CYCLE = 10; // 100 MHz = 10 ns period
+
+const IGNORED_CELL_TYPES = new Set([
+  '$scopeinfo',
+  '$print',
+  '$check',
+  '$assert',
+  '$assume',
+  '$cover',
+  '$fair',
+  '$live',
+  '$specify2',
+  '$specify3',
+  '$specrule',
+]);
+
+const BTN_ROLE_LIST = ['btnC', 'btnU', 'btnL', 'btnR', 'btnD'];
+const PMOD_HEADERS = ['JA', 'JB', 'JC', 'JXADC'];
+
+// Build fast canonical Basys 3 pin-to-slot table from basys3-db.js
+const PIN_SLOT_BY_BALL = new Map();
+for (const entry of BASYS3_PINS) {
+  PIN_SLOT_BY_BALL.set(entry.pin.toUpperCase(), entry);
+}
+
+/* ============================================================================
+ * Parameter & Yosys JSON Helpers
+ * ========================================================================== */
+
+function parseParamInt(val, defaultVal = 0) {
+  if (val === undefined || val === null) return defaultVal;
+  if (typeof val === 'number') return Number.isFinite(val) ? (val | 0) : defaultVal;
+  const s = String(val).trim();
+  if (!s) return defaultVal;
+  if (/^[01xzXZ]+$/.test(s)) {
+    const clean = s.replace(/[xzXZ]/g, '0');
+    const tail = clean.length > 32 ? clean.slice(-32) : clean;
+    return parseInt(tail, 2) >>> 0;
+  }
+  const hexMatch = s.match(/^(?:\d+'h|0x)([0-9a-fA-F_]+)$/i);
+  if (hexMatch) {
+    return parseInt(hexMatch[1].replace(/_/g, ''), 16) >>> 0;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? (n | 0) : defaultVal;
+}
+
+function parseParamBigInt(val, defaultVal = 0n) {
+  if (val === undefined || val === null) return defaultVal;
+  if (typeof val === 'bigint') return val;
+  if (typeof val === 'number') return BigInt(Math.trunc(val));
+  const s = String(val).trim();
+  if (!s) return defaultVal;
+  if (/^[01xzXZ]+$/.test(s)) {
+    return BigInt('0b' + s.replace(/[xzXZ]/g, '0'));
+  }
+  const hexMatch = s.match(/^(?:\d+'h|0x)([0-9a-fA-F_]+)$/i);
+  if (hexMatch) {
+    return BigInt('0x' + hexMatch[1].replace(/_/g, ''));
+  }
+  const binMatch = s.match(/^\d+'b([01xzXZ_]+)$/i);
+  if (binMatch) {
+    return BigInt('0b' + binMatch[1].replace(/_/g, '').replace(/[xzXZ]/g, '0'));
+  }
+  try {
+    return BigInt(s);
+  } catch {
+    return defaultVal;
+  }
+}
+
+function parseInitBitString(initStr, width) {
+  if (initStr === undefined || initStr === null) return null;
+  if (typeof initStr === 'number') {
+    const out = new Int8Array(width);
+    for (let i = 0; i < width; i++) out[i] = (initStr >>> i) & 1;
+    return out;
+  }
+  const s = String(initStr).trim();
+  if (!/^[01xzXZ]+$/.test(s)) return null;
+  const out = new Int8Array(width).fill(-1);
+  for (let i = 0; i < width && i < s.length; i++) {
+    const ch = s[s.length - 1 - i];
+    if (ch === '0') out[i] = 0;
+    else if (ch === '1') out[i] = 1;
+  }
+  return out;
+}
+
+function normalizeButtonRole(nameOrIndex) {
+  if (typeof nameOrIndex === 'number') {
+    return BTN_ROLE_LIST[nameOrIndex] || null;
+  }
+  const s = String(nameOrIndex || '').trim().toLowerCase();
+  if (s === 'btnc' || s === 'btn_c' || s === 'c' || s === 'center' || s === '0') return 'btnC';
+  if (s === 'btnu' || s === 'btn_u' || s === 'u' || s === 'up' || s === '1') return 'btnU';
+  if (s === 'btnl' || s === 'btn_l' || s === 'l' || s === 'left' || s === '2') return 'btnL';
+  if (s === 'btnr' || s === 'btn_r' || s === 'r' || s === 'right' || s === '3') return 'btnR';
+  if (s === 'btnd' || s === 'btn_d' || s === 'd' || s === 'down' || s === '4') return 'btnD';
+  return null;
+}
+
+function isInternalYosysName(rawName) {
+  if (!rawName) return true;
+  const n = rawName.startsWith('\\') ? rawName.slice(1) : rawName;
+  if (!n) return true;
+  if (n.startsWith('$') || n.includes('$auto$') || n.includes('$abc$') || n.includes('$techmap') || n.includes('$procdff')) {
+    return true;
+  }
+  if (/^_\d+_$/.test(n)) return true;
+  // Filter leaf segments that are anonymous Yosys wires like u_sub._012_
+  const lastSeg = n.split('.').pop();
+  if (!lastSeg || lastSeg.startsWith('$') || /^_\d+_$/.test(lastSeg)) return true;
+  return false;
+}
+
+/* ============================================================================
+ * Sequential Cell Classification (Simplemap + Xilinx + Word-Level Fallback)
+ * ========================================================================== */
+
+function parseSequentialCell(type, mapBits, params) {
+  const get1 = (port, def = 0) => {
+    const arr = mapBits(port);
+    return arr && arr.length > 0 ? arr[0] : def;
+  };
+  const getVec = (port) => mapBits(port) || [];
+
+  // 1. Generic 1-bit simplemap DFF / DFFE / SDFF / SDFFE / SDFFCE / DFFSR / DFFSRE / ALDFF / ALDFFE
+  let m;
+  if ((m = type.match(/^\$_DFF_([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), d: get1('D'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DFFE_([PN])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        enPol: m[2] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DFF_([PN])([PN])([01])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), r: get1('R'), d: get1('D'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        arstPol: m[2] === 'P' ? 1 : 0,
+        arstVal: m[3] === '1' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DFFE_([PN])([PN])([01])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), r: get1('R'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        arstPol: m[2] === 'P' ? 1 : 0,
+        arstVal: m[3] === '1' ? 1 : 0,
+        enPol: m[4] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_SDFF_([PN])([PN])([01])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), r: get1('R'), d: get1('D'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        srstPol: m[2] === 'P' ? 1 : 0,
+        srstVal: m[3] === '1' ? 1 : 0,
+        srstOverEn: true,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_SDFFE_([PN])([PN])([01])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), r: get1('R'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        srstPol: m[2] === 'P' ? 1 : 0,
+        srstVal: m[3] === '1' ? 1 : 0,
+        enPol: m[4] === 'P' ? 1 : 0,
+        srstOverEn: true,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_SDFFCE_([PN])([PN])([01])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), r: get1('R'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        srstPol: m[2] === 'P' ? 1 : 0,
+        srstVal: m[3] === '1' ? 1 : 0,
+        enPol: m[4] === 'P' ? 1 : 0,
+        srstOverEn: false,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DFFSR_([PN])([PN])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), s: get1('S'), r: get1('R'), d: get1('D'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        setPol: m[2] === 'P' ? 1 : 0,
+        clrPol: m[3] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DFFSRE_([PN])([PN])([PN])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), s: get1('S'), r: get1('R'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        setPol: m[2] === 'P' ? 1 : 0,
+        clrPol: m[3] === 'P' ? 1 : 0,
+        enPol: m[4] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_ALDFF_([PN])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), l: get1('L'), ad: get1('AD'), d: get1('D'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        aloadPol: m[2] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_ALDFFE_([PN])([PN])([PN])_$/))) {
+    return {
+      kind: 'dff',
+      bits: [{
+        c: get1('C'), l: get1('L'), ad: get1('AD'), d: get1('D'), e: get1('E'), q: get1('Q'),
+        clkPol: m[1] === 'P' ? 1 : 0,
+        aloadPol: m[2] === 'P' ? 1 : 0,
+        enPol: m[3] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+
+  // 2. Generic 1-bit simplemap Latches & SR Latches
+  if ((m = type.match(/^\$_DLATCH_([PN])_$/))) {
+    return {
+      kind: 'latch',
+      bits: [{ e: get1('E'), d: get1('D'), q: get1('Q'), enPol: m[1] === 'P' ? 1 : 0 }],
+    };
+  }
+  if ((m = type.match(/^\$_DLATCH_([PN])([PN])([01])_$/))) {
+    return {
+      kind: 'latch',
+      bits: [{
+        e: get1('E'), r: get1('R'), d: get1('D'), q: get1('Q'),
+        enPol: m[1] === 'P' ? 1 : 0,
+        arstPol: m[2] === 'P' ? 1 : 0,
+        arstVal: m[3] === '1' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_DLATCHSR_([PN])([PN])([PN])_$/))) {
+    return {
+      kind: 'latch',
+      bits: [{
+        e: get1('E'), s: get1('S'), r: get1('R'), d: get1('D'), q: get1('Q'),
+        enPol: m[1] === 'P' ? 1 : 0,
+        setPol: m[2] === 'P' ? 1 : 0,
+        clrPol: m[3] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+  if ((m = type.match(/^\$_SR_([PN])([PN])_$/))) {
+    return {
+      kind: 'latch',
+      bits: [{
+        s: get1('S'), r: get1('R'), q: get1('Q'),
+        setPol: m[1] === 'P' ? 1 : 0,
+        clrPol: m[2] === 'P' ? 1 : 0,
+      }],
+    };
+  }
+
+  // 3. Xilinx 7-Series Sequential Primitives
+  if (type === 'FDRE' || type === 'FDSE' || type === 'FDCE' || type === 'FDPE') {
+    const invC = parseParamInt(params.IS_C_INVERTED, 0) & 1;
+    const invD = parseParamInt(params.IS_D_INVERTED, 0) & 1;
+    const defaultInit = (type === 'FDSE' || type === 'FDPE') ? 1 : 0;
+    const initVal = params.INIT !== undefined ? (parseParamInt(params.INIT, defaultInit) & 1) : defaultInit;
+    const ff = {
+      c: get1('C'),
+      d: get1('D'),
+      dInv: invD,
+      e: get1('CE', 1),
+      enPol: 1,
+      q: get1('Q'),
+      clkPol: invC ? 0 : 1,
+      init: initVal,
+    };
+    if (type === 'FDRE') {
+      ff.r = get1('R', 0);
+      ff.srstPol = (parseParamInt(params.IS_R_INVERTED, 0) & 1) ? 0 : 1;
+      ff.srstVal = 0;
+      ff.srstOverEn = true;
+    } else if (type === 'FDSE') {
+      ff.r = get1('S', 0);
+      ff.srstPol = (parseParamInt(params.IS_S_INVERTED, 0) & 1) ? 0 : 1;
+      ff.srstVal = 1;
+      ff.srstOverEn = true;
+    } else if (type === 'FDCE') {
+      ff.r = get1('CLR', 0);
+      ff.arstPol = (parseParamInt(params.IS_CLR_INVERTED, 0) & 1) ? 0 : 1;
+      ff.arstVal = 0;
+    } else if (type === 'FDPE') {
+      ff.r = get1('PRE', 0);
+      ff.arstPol = (parseParamInt(params.IS_PRE_INVERTED, 0) & 1) ? 0 : 1;
+      ff.arstVal = 1;
+    }
+    return { kind: 'dff', bits: [ff] };
+  }
+
+  if (type === 'LDCE' || type === 'LDPE') {
+    const invG = parseParamInt(params.IS_G_INVERTED, 0) & 1;
+    const defaultInit = type === 'LDPE' ? 1 : 0;
+    const initVal = params.INIT !== undefined ? (parseParamInt(params.INIT, defaultInit) & 1) : defaultInit;
+    const latch = {
+      e: get1('G'),
+      ge: get1('GE', 1),
+      d: get1('D'),
+      q: get1('Q'),
+      enPol: invG ? 0 : 1,
+      init: initVal,
+    };
+    if (type === 'LDCE') {
+      latch.r = get1('CLR', 0);
+      latch.arstPol = (parseParamInt(params.IS_CLR_INVERTED, 0) & 1) ? 0 : 1;
+      latch.arstVal = 0;
+    } else {
+      latch.r = get1('PRE', 0);
+      latch.arstPol = (parseParamInt(params.IS_PRE_INVERTED, 0) & 1) ? 0 : 1;
+      latch.arstVal = 1;
+    }
+    return { kind: 'latch', bits: [latch] };
+  }
+
+  // 4. Word-level Yosys Sequential Fallback ($dff, $dffe, $adff, $adffe, $sdff, $sdffe, $sdffce, $dffsr, $dffsre, $aldff, $aldffe, $dlatch, $adlatch, $dlatchsr, $sr)
+  if (
+    type === '$dff' || type === '$dffe' ||
+    type === '$adff' || type === '$adffe' ||
+    type === '$sdff' || type === '$sdffe' || type === '$sdffce' ||
+    type === '$dffsr' || type === '$dffsre' ||
+    type === '$aldff' || type === '$aldffe'
+  ) {
+    const c = get1('CLK');
+    const dVec = getVec('D');
+    const qVec = getVec('Q');
+    const w = qVec.length;
+    const clkPol = parseParamInt(params.CLK_POLARITY, 1) & 1;
+    const hasEn = type.endsWith('e');
+    const e = hasEn ? get1('EN', 1) : undefined;
+    const enPol = hasEn ? (parseParamInt(params.EN_POLARITY, 1) & 1) : undefined;
+
+    const isArst = type === '$adff' || type === '$adffe';
+    const isSrst = type === '$sdff' || type === '$sdffe' || type === '$sdffce';
+    const isSr = type === '$dffsr' || type === '$dffsre';
+    const isAload = type === '$aldff' || type === '$aldffe';
+
+    const arstPol = isArst ? (parseParamInt(params.ARST_POLARITY, 1) & 1) : undefined;
+    const arstValBig = isArst ? parseParamBigInt(params.ARST_VALUE, 0n) : 0n;
+    const srstPol = isSrst ? (parseParamInt(params.SRST_POLARITY, 1) & 1) : undefined;
+    const srstValBig = isSrst ? parseParamBigInt(params.SRST_VALUE, 0n) : 0n;
+    const setPol = isSr ? (parseParamInt(params.SET_POLARITY, 1) & 1) : undefined;
+    const clrPol = isSr ? (parseParamInt(params.CLR_POLARITY, 1) & 1) : undefined;
+    const aloadPol = isAload ? (parseParamInt(params.ALOAD_POLARITY, 1) & 1) : undefined;
+
+    const arstNet = isArst ? get1('ARST', 0) : undefined;
+    const srstNet = isSrst ? get1('SRST', 0) : undefined;
+    const setVec = isSr ? getVec('SET') : [];
+    const clrVec = isSr ? getVec('CLR') : [];
+    const aloadNet = isAload ? get1('ALOAD', 0) : undefined;
+    const adVec = isAload ? getVec('AD') : [];
+
+    const bits = [];
+    for (let i = 0; i < w; i++) {
+      const ff = { c, d: dVec[i] ?? 0, q: qVec[i], clkPol };
+      if (hasEn) {
+        ff.e = e;
+        ff.enPol = enPol;
+      }
+      if (isArst) {
+        ff.r = arstNet;
+        ff.arstPol = arstPol;
+        ff.arstVal = Number((arstValBig >> BigInt(i)) & 1n);
+      }
+      if (isSrst) {
+        ff.r = srstNet;
+        ff.srstPol = srstPol;
+        ff.srstVal = Number((srstValBig >> BigInt(i)) & 1n);
+        ff.srstOverEn = type !== '$sdffce';
+      }
+      if (isSr) {
+        ff.s = setVec[i] ?? setVec[0] ?? 0;
+        ff.r = clrVec[i] ?? clrVec[0] ?? 0;
+        ff.setPol = setPol;
+        ff.clrPol = clrPol;
+      }
+      if (isAload) {
+        ff.l = aloadNet;
+        ff.aloadPol = aloadPol;
+        ff.ad = adVec[i] ?? 0;
+      }
+      bits.push(ff);
+    }
+    return { kind: 'dff', bits };
+  }
+
+  if (type === '$dlatch' || type === '$adlatch' || type === '$dlatchsr' || type === '$sr') {
+    const qVec = getVec('Q');
+    const w = qVec.length;
+    const dVec = getVec('D');
+    const hasEn = type !== '$sr';
+    const e = hasEn ? get1('EN', 1) : undefined;
+    const enPol = hasEn ? (parseParamInt(params.EN_POLARITY, 1) & 1) : undefined;
+    const isArst = type === '$adlatch';
+    const isSr = type === '$dlatchsr' || type === '$sr';
+    const arstNet = isArst ? get1('ARST', 0) : undefined;
+    const arstPol = isArst ? (parseParamInt(params.ARST_POLARITY, 1) & 1) : undefined;
+    const arstValBig = isArst ? parseParamBigInt(params.ARST_VALUE, 0n) : 0n;
+    const setVec = isSr ? getVec('SET') : [];
+    const clrVec = isSr ? getVec('CLR') : [];
+    const setPol = isSr ? (parseParamInt(params.SET_POLARITY, 1) & 1) : undefined;
+    const clrPol = isSr ? (parseParamInt(params.CLR_POLARITY, 1) & 1) : undefined;
+
+    const bits = [];
+    for (let i = 0; i < w; i++) {
+      const latch = { q: qVec[i] };
+      if (hasEn) {
+        latch.e = e;
+        latch.enPol = enPol;
+        latch.d = dVec[i] ?? 0;
+      }
+      if (isArst) {
+        latch.r = arstNet;
+        latch.arstPol = arstPol;
+        latch.arstVal = Number((arstValBig >> BigInt(i)) & 1n);
+      }
+      if (isSr) {
+        latch.s = setVec[i] ?? setVec[0] ?? 0;
+        latch.r = clrVec[i] ?? clrVec[0] ?? 0;
+        latch.setPol = setPol;
+        latch.clrPol = clrPol;
+      }
+      bits.push(latch);
+    }
+    return { kind: 'latch', bits };
+  }
+
+  return null;
+}
+
+/* ============================================================================
+ * Combinational Cell Code Generation Helpers
+ * ========================================================================== */
+
+function netExpr(idx) {
+  if (idx === 0) return '0';
+  if (idx === 1) return '1';
+  return `v[${idx}]`;
+}
+
+function emitReadWord32(bits, signed, varName) {
+  const w = bits.length;
+  if (w === 0) return `let ${varName} = 0;`;
+  const terms = [];
+  for (let i = 0; i < w; i++) {
+    const b = bits[i];
+    if (b === 0) continue;
+    if (b === 1) {
+      terms.push(i === 0 ? '1' : String((1 << i) >>> 0));
+    } else {
+      terms.push(i === 0 ? `v[${b}]` : `(v[${b}]<<${i})`);
+    }
+  }
+  const raw = terms.length > 0 ? `(${terms.join('|')})` : '0';
+  if (signed) {
+    if (w < 32) {
+      const sh = 32 - w;
+      return `let ${varName} = ((${raw}<<${sh})>>${sh});`;
+    }
+    return `let ${varName} = (${raw}|0);`;
+  }
+  return `let ${varName} = (${raw}>>>0);`;
+}
+
+function emitReadWordBigInt(bits, signed, varName) {
+  const w = bits.length;
+  if (w === 0) return `let ${varName} = 0n;`;
+  const lines = [`let ${varName} = 0n;`];
+  // Group into 30-bit chunks for compact, fast BigInt assembly
+  for (let base = 0; base < w; base += 30) {
+    const chunkLen = Math.min(30, w - base);
+    const terms = [];
+    for (let i = 0; i < chunkLen; i++) {
+      const b = bits[base + i];
+      if (b === 0) continue;
+      if (b === 1) terms.push(String(1 << i));
+      else terms.push(i === 0 ? `v[${b}]` : `(v[${b}]<<${i})`);
+    }
+    if (terms.length > 0) {
+      const chunkExpr = `BigInt(${terms.join('|')})`;
+      lines.push(base === 0 ? `${varName} = ${chunkExpr};` : `${varName} |= (${chunkExpr} << ${base}n);`);
+    }
+  }
+  if (signed && w > 0) {
+    const msb = bits[w - 1];
+    if (msb === 1) {
+      lines.push(`${varName} -= (1n << ${w}n);`);
+    } else if (msb >= 2) {
+      lines.push(`if (v[${msb}]) ${varName} -= (1n << ${w}n);`);
+    }
+  }
+  return lines.join(' ');
+}
+
+function emitWriteWord32(yBits, varName) {
+  const lines = [];
+  for (let i = 0; i < yBits.length; i++) {
+    const y = yBits[i];
+    if (y < 2) continue;
+    lines.push(i === 0 ? `v[${y}] = ${varName}&1;` : `v[${y}] = (${varName}>>>${i})&1;`);
+  }
+  return lines.join(' ');
+}
+
+function emitWriteWordBigInt(yBits, varName) {
+  const lines = [];
+  for (let i = 0; i < yBits.length; i++) {
+    const y = yBits[i];
+    if (y < 2) continue;
+    lines.push(i === 0 ? `v[${y}] = Number(${varName}&1n);` : `v[${y}] = Number((${varName}>>${i}n)&1n);`);
+  }
+  return lines.join(' ');
+}
+
+function emitWriteCondBit(yBits, condExpr) {
+  const lines = [];
+  if (yBits.length > 0 && yBits[0] >= 2) {
+    lines.push(`v[${yBits[0]}] = (${condExpr}) ? 1 : 0;`);
+  }
+  for (let i = 1; i < yBits.length; i++) {
+    if (yBits[i] >= 2) lines.push(`v[${yBits[i]}] = 0;`);
+  }
+  return lines.join(' ');
+}
+
+function emitLatchJs(latch) {
+  const q = latch.q;
+  if (q < 2) return '';
+  const parts = [];
+
+  if (latch.e !== undefined) {
+    const enCond = latch.enPol ? `${netExpr(latch.e)}` : `(!${netExpr(latch.e)})`;
+    const fullEn = latch.ge !== undefined ? `(${enCond} && ${netExpr(latch.ge)})` : enCond;
+    parts.push(`if (${fullEn}) v[${q}] = ${netExpr(latch.d)};`);
+  }
+  if (latch.arstPol !== undefined) {
+    const rCond = latch.arstPol ? `${netExpr(latch.r)}` : `(!${netExpr(latch.r)})`;
+    parts.push(`if (${rCond}) v[${q}] = ${latch.arstVal};`);
+  }
+  if (latch.setPol !== undefined && latch.clrPol !== undefined) {
+    const sCond = latch.setPol ? `${netExpr(latch.s)}` : `(!${netExpr(latch.s)})`;
+    const rCond = latch.clrPol ? `${netExpr(latch.r)}` : `(!${netExpr(latch.r)})`;
+    // Reset has priority over Set in Yosys simcells
+    parts.push(`if (${rCond}) v[${q}] = 0; else if (${sCond}) v[${q}] = 1;`);
+  }
+  return parts.join(' ');
+}
+
+function emitCombNodeJs(node, id) {
+  if (node.isLatch) {
+    return emitLatchJs(node.latch);
+  }
+  const { type, conns, params } = node;
+  const g1 = (p, def = 0) => (conns[p] && conns[p].length > 0 ? conns[p][0] : def);
+  const gv = (p) => conns[p] || [];
+
+  // 1-bit simplemap gates
+  switch (type) {
+    case '$_BUF_':
+    case 'IBUF':
+    case 'OBUF':
+    case 'BUFG':
+    case 'BUF': {
+      const y = type === '$_BUF_' ? g1('Y') : g1('O');
+      const a = type === '$_BUF_' ? g1('A') : g1('I');
+      return y >= 2 ? `v[${y}] = ${netExpr(a)};` : '';
+    }
+    case 'BUFGCE': {
+      const y = g1('O'), a = g1('I'), ce = g1('CE', 1);
+      return y >= 2 ? `v[${y}] = ${netExpr(ce)} ? ${netExpr(a)} : 0;` : '';
+    }
+    case 'VCC': {
+      const y = g1('P', g1('Y'));
+      return y >= 2 ? `v[${y}] = 1;` : '';
+    }
+    case 'GND': {
+      const y = g1('G', g1('Y'));
+      return y >= 2 ? `v[${y}] = 0;` : '';
+    }
+    case '$_NOT_':
+    case 'INV': {
+      const y = type === '$_NOT_' ? g1('Y') : g1('O');
+      const a = type === '$_NOT_' ? g1('A') : g1('I');
+      return y >= 2 ? `v[${y}] = ${netExpr(a)} ^ 1;` : '';
+    }
+    case '$_AND_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('A'))} & ${netExpr(g1('B'))};` : '';
+    }
+    case '$_NAND_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = (${netExpr(g1('A'))} & ${netExpr(g1('B'))}) ^ 1;` : '';
+    }
+    case '$_OR_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('A'))} | ${netExpr(g1('B'))};` : '';
+    }
+    case '$_NOR_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = (${netExpr(g1('A'))} | ${netExpr(g1('B'))}) ^ 1;` : '';
+    }
+    case '$_XOR_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('A'))} ^ ${netExpr(g1('B'))};` : '';
+    }
+    case '$_XNOR_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = (${netExpr(g1('A'))} ^ ${netExpr(g1('B'))}) ^ 1;` : '';
+    }
+    case '$_ANDNOT_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('A'))} & (${netExpr(g1('B'))} ^ 1);` : '';
+    }
+    case '$_ORNOT_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('A'))} | (${netExpr(g1('B'))} ^ 1);` : '';
+    }
+    case '$_MUX_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('S'))} ? ${netExpr(g1('B'))} : ${netExpr(g1('A'))};` : '';
+    }
+    case '$_NMUX_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = (${netExpr(g1('S'))} ? ${netExpr(g1('B'))} : ${netExpr(g1('A'))}) ^ 1;` : '';
+    }
+    case '$_MUX4_': {
+      const y = g1('Y');
+      if (y < 2) return '';
+      return `v[${y}] = ${netExpr(g1('T'))} ? (${netExpr(g1('S'))} ? ${netExpr(g1('D'))} : ${netExpr(g1('C'))}) : (${netExpr(g1('S'))} ? ${netExpr(g1('B'))} : ${netExpr(g1('A'))});`;
+    }
+    case '$_MUX8_': {
+      const y = g1('Y');
+      if (y < 2) return '';
+      const lo = `(${netExpr(g1('T'))} ? (${netExpr(g1('S'))} ? ${netExpr(g1('D'))} : ${netExpr(g1('C'))}) : (${netExpr(g1('S'))} ? ${netExpr(g1('B'))} : ${netExpr(g1('A'))}))`;
+      const hi = `(${netExpr(g1('T'))} ? (${netExpr(g1('S'))} ? ${netExpr(g1('H'))} : ${netExpr(g1('G'))}) : (${netExpr(g1('S'))} ? ${netExpr(g1('F'))} : ${netExpr(g1('E'))}))`;
+      return `v[${y}] = ${netExpr(g1('U'))} ? ${hi} : ${lo};`;
+    }
+    case '$_MUX16_': {
+      const y = g1('Y');
+      if (y < 2) return '';
+      const ins = ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P'].map((p) => netExpr(g1(p)));
+      const idx = `(${netExpr(g1('S'))}|(${netExpr(g1('T'))}<<1)|(${netExpr(g1('U'))}<<2)|(${netExpr(g1('V'))}<<3))`;
+      return `v[${y}] = [${ins.join(',')}][${idx}];`;
+    }
+    case '$_AOI3_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ((${netExpr(g1('A'))} & ${netExpr(g1('B'))}) | ${netExpr(g1('C'))}) ^ 1;` : '';
+    }
+    case '$_OAI3_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ((${netExpr(g1('A'))} | ${netExpr(g1('B'))}) & ${netExpr(g1('C'))}) ^ 1;` : '';
+    }
+    case '$_AOI4_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ((${netExpr(g1('A'))} & ${netExpr(g1('B'))}) | (${netExpr(g1('C'))} & ${netExpr(g1('D'))})) ^ 1;` : '';
+    }
+    case '$_OAI4_': {
+      const y = g1('Y');
+      return y >= 2 ? `v[${y}] = ((${netExpr(g1('A'))} | ${netExpr(g1('B'))}) & (${netExpr(g1('C'))} | ${netExpr(g1('D'))})) ^ 1;` : '';
+    }
+    case '$_TBUF_': {
+      const y = g1('Y');
+      return y >= 2 ? `if (${netExpr(g1('E'))}) v[${y}] = ${netExpr(g1('A'))};` : '';
+    }
+    case 'OBUFT': {
+      const y = g1('O');
+      return y >= 2 ? `if (!${netExpr(g1('T'))}) v[${y}] = ${netExpr(g1('I'))};` : '';
+    }
+    case 'IOBUF': {
+      const o = g1('O'), io = g1('IO'), i = g1('I'), t = g1('T');
+      let s = '';
+      if (io >= 2) s += `if (!${netExpr(t)}) v[${io}] = ${netExpr(i)}; `;
+      if (o >= 2) s += `v[${o}] = ${netExpr(io)};`;
+      return s;
+    }
+    case 'MUXF7':
+    case 'MUXF8': {
+      const y = g1('O');
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('S'))} ? ${netExpr(g1('I1'))} : ${netExpr(g1('I0'))};` : '';
+    }
+    case 'LUT1':
+    case 'LUT2':
+    case 'LUT3':
+    case 'LUT4':
+    case 'LUT5':
+    case 'LUT6': {
+      const k = Number(type[3]);
+      const y = g1('O');
+      if (y < 2) return '';
+      const initBig = parseParamBigInt(params.INIT, 0n);
+      const terms = [];
+      for (let i = 0; i < k; i++) {
+        const inp = g1(`I${i}`);
+        if (inp === 0) continue;
+        if (inp === 1) terms.push(String(1 << i));
+        else terms.push(i === 0 ? `v[${inp}]` : `(v[${inp}]<<${i})`);
+      }
+      const idxExpr = terms.length > 0 ? `(${terms.join('|')})` : '0';
+      if (k <= 5) {
+        const lo = Number(initBig & 0xffffffffn) >>> 0;
+        return `v[${y}] = (${lo} >>> ${idxExpr}) & 1;`;
+      }
+      const lo = Number(initBig & 0xffffffffn) >>> 0;
+      const hi = Number((initBig >> 32n) & 0xffffffffn) >>> 0;
+      const iv = `_l${id}`;
+      return `const ${iv} = ${idxExpr}; v[${y}] = (${iv} < 32 ? (${lo} >>> ${iv}) : (${hi} >>> (${iv} - 32))) & 1;`;
+    }
+    case '$lut': {
+      const y = g1('Y');
+      if (y < 2) return '';
+      const aBits = gv('A');
+      const k = aBits.length;
+      const lutBig = parseParamBigInt(params.LUT, 0n);
+      const terms = [];
+      for (let i = 0; i < k; i++) {
+        const inp = aBits[i];
+        if (inp === 0) continue;
+        if (inp === 1) terms.push(String(1 << i));
+        else terms.push(i === 0 ? `v[${inp}]` : `(v[${inp}]<<${i})`);
+      }
+      const idxExpr = terms.length > 0 ? `(${terms.join('|')})` : '0';
+      if (k <= 5) {
+        const lo = Number(lutBig & 0xffffffffn) >>> 0;
+        return `v[${y}] = (${lo} >>> ${idxExpr}) & 1;`;
+      }
+      if (k === 6) {
+        const lo = Number(lutBig & 0xffffffffn) >>> 0;
+        const hi = Number((lutBig >> 32n) & 0xffffffffn) >>> 0;
+        const iv = `_l${id}`;
+        return `const ${iv} = ${idxExpr}; v[${y}] = (${iv} < 32 ? (${lo} >>> ${iv}) : (${hi} >>> (${iv} - 32))) & 1;`;
+      }
+      return `v[${y}] = Number((${lutBig}n >> BigInt(${idxExpr})) & 1n);`;
+    }
+    case 'CARRY4': {
+      const ci = g1('CI', 0);
+      const cyinit = g1('CYINIT', 0);
+      const di = gv('DI');
+      const s = gv('S');
+      const o = gv('O');
+      const co = gv('CO');
+      const cinExpr = ci === 0 ? netExpr(cyinit) : (cyinit === 0 ? netExpr(ci) : `(${netExpr(ci)}|${netExpr(cyinit)})`);
+      const lines = [`let _c${id} = ${cinExpr};`];
+      for (let i = 0; i < 4; i++) {
+        const si = netExpr(s[i] ?? 0);
+        const dii = netExpr(di[i] ?? 0);
+        if (o[i] >= 2) lines.push(`v[${o[i]}] = ${si} ^ _c${id};`);
+        lines.push(`_c${id} = ${si} ? _c${id} : ${dii};`);
+        if (co[i] >= 2) lines.push(`v[${co[i]}] = _c${id};`);
+      }
+      return lines.join(' ');
+    }
+    default:
+      break;
+  }
+
+  // Word-level Yosys Combinational Fallback Cells
+  const aBits = gv('A');
+  const bBits = gv('B');
+  const yBits = gv('Y');
+  const sBits = gv('S');
+  const aSigned = (parseParamInt(params.A_SIGNED, 0) & 1) === 1;
+  const bSigned = (parseParamInt(params.B_SIGNED, 0) & 1) === 1;
+  const aW = aBits.length;
+  const bW = bBits.length;
+  const yW = yBits.length;
+
+  switch (type) {
+    case '$pos':
+    case '$not': {
+      const inv = type === '$not';
+      const lines = [];
+      for (let i = 0; i < yW; i++) {
+        const y = yBits[i];
+        if (y < 2) continue;
+        const src = i < aW ? aBits[i] : (aSigned && aW > 0 ? aBits[aW - 1] : 0);
+        lines.push(inv ? `v[${y}] = ${netExpr(src)} ^ 1;` : `v[${y}] = ${netExpr(src)};`);
+      }
+      return lines.join(' ');
+    }
+    case '$and':
+    case '$or':
+    case '$xor':
+    case '$xnor': {
+      const op = type === '$and' ? '&' : type === '$or' ? '|' : '^';
+      const inv = type === '$xnor';
+      const lines = [];
+      for (let i = 0; i < yW; i++) {
+        const y = yBits[i];
+        if (y < 2) continue;
+        const sa = i < aW ? aBits[i] : (aSigned && aW > 0 ? aBits[aW - 1] : 0);
+        const sb = i < bW ? bBits[i] : (bSigned && bW > 0 ? bBits[bW - 1] : 0);
+        const expr = `(${netExpr(sa)} ${op} ${netExpr(sb)})`;
+        lines.push(inv ? `v[${y}] = ${expr} ^ 1;` : `v[${y}] = ${expr};`);
+      }
+      return lines.join(' ');
+    }
+    case '$tribuf': {
+      const en = netExpr(g1('EN', 1));
+      const lines = [];
+      for (let i = 0; i < yW; i++) {
+        if (yBits[i] >= 2) lines.push(`v[${yBits[i]}] = ${netExpr(aBits[i] ?? 0)};`);
+      }
+      return lines.length > 0 ? `if (${en}) { ${lines.join(' ')} }` : '';
+    }
+    case '$mux': {
+      const s = netExpr(g1('S', 0));
+      const lines = [];
+      for (let i = 0; i < yW; i++) {
+        const y = yBits[i];
+        if (y < 2) continue;
+        lines.push(`v[${y}] = ${s} ? ${netExpr(bBits[i] ?? 0)} : ${netExpr(aBits[i] ?? 0)};`);
+      }
+      return lines.join(' ');
+    }
+    case '$pmux': {
+      const numSel = sBits.length;
+      const lines = [];
+      for (let i = 0; i < yW; i++) {
+        if (yBits[i] >= 2) lines.push(`v[${yBits[i]}] = ${netExpr(aBits[i] ?? 0)};`);
+      }
+      for (let k = 0; k < numSel; k++) {
+        const sk = netExpr(sBits[k]);
+        const assigns = [];
+        for (let i = 0; i < yW; i++) {
+          if (yBits[i] >= 2) assigns.push(`v[${yBits[i]}] = ${netExpr(bBits[k * yW + i] ?? 0)};`);
+        }
+        if (assigns.length > 0) {
+          lines.push(`if (${sk}) { ${assigns.join(' ')} }`);
+        }
+      }
+      return lines.join(' ');
+    }
+    case '$reduce_and':
+    case '$reduce_or':
+    case '$reduce_bool':
+    case '$reduce_xor':
+    case '$reduce_xnor':
+    case '$logic_not': {
+      if (aW === 0) {
+        const defVal = (type === '$reduce_and' || type === '$reduce_xnor' || type === '$logic_not') ? '1' : '0';
+        return emitWriteCondBit(yBits, defVal);
+      }
+      if (type === '$reduce_and') {
+        return emitWriteCondBit(yBits, aBits.map(netExpr).join(' & '));
+      }
+      if (type === '$reduce_or' || type === '$reduce_bool') {
+        return emitWriteCondBit(yBits, aBits.map(netExpr).join(' | '));
+      }
+      if (type === '$logic_not') {
+        return emitWriteCondBit(yBits, `!(${aBits.map(netExpr).join(' | ')})`);
+      }
+      if (type === '$reduce_xor') {
+        return emitWriteCondBit(yBits, aBits.map(netExpr).join(' ^ '));
+      }
+      return emitWriteCondBit(yBits, `(${aBits.map(netExpr).join(' ^ ')}) ^ 1`);
+    }
+    case '$logic_and':
+    case '$logic_or': {
+      const aOr = aW > 0 ? `(${aBits.map(netExpr).join(' | ')})` : '0';
+      const bOr = bW > 0 ? `(${bBits.map(netExpr).join(' | ')})` : '0';
+      const op = type === '$logic_and' ? '&&' : '||';
+      return emitWriteCondBit(yBits, `${aOr} ${op} ${bOr}`);
+    }
+    case '$neg': {
+      const useBig = Math.max(aW, yW) > 31;
+      const aVar = `_a${id}`, rVar = `_r${id}`;
+      if (!useBig) {
+        return `${emitReadWord32(aBits, aSigned, aVar)} const ${rVar} = (-${aVar}) >>> 0; ${emitWriteWord32(yBits, rVar)}`;
+      }
+      return `${emitReadWordBigInt(aBits, aSigned, aVar)} const ${rVar} = -${aVar}; ${emitWriteWordBigInt(yBits, rVar)}`;
+    }
+    case '$add':
+    case '$sub':
+    case '$mul':
+    case '$div':
+    case '$mod': {
+      const maxW = Math.max(aW, bW, yW);
+      const useBig = type === '$mul' ? (aW + bW > 31 || yW > 31) : (maxW > 31);
+      const aVar = `_a${id}`, bVar = `_b${id}`, rVar = `_r${id}`;
+      const op = type === '$add' ? '+' : type === '$sub' ? '-' : type === '$mul' ? '*' : type === '$div' ? '/' : '%';
+      if (!useBig) {
+        let calc;
+        if (type === '$div' || type === '$mod') {
+          calc = `const ${rVar} = ${bVar} === 0 ? 0 : ((${aVar} ${op} ${bVar}) | 0);`;
+        } else {
+          calc = `const ${rVar} = (${aVar} ${op} ${bVar}) >>> 0;`;
+        }
+        return `${emitReadWord32(aBits, aSigned, aVar)} ${emitReadWord32(bBits, bSigned, bVar)} ${calc} ${emitWriteWord32(yBits, rVar)}`;
+      }
+      const calc = (type === '$div' || type === '$mod')
+        ? `const ${rVar} = ${bVar} === 0n ? 0n : (${aVar} ${op} ${bVar});`
+        : `const ${rVar} = ${aVar} ${op} ${bVar};`;
+      return `${emitReadWordBigInt(aBits, aSigned, aVar)} ${emitReadWordBigInt(bBits, bSigned, bVar)} ${calc} ${emitWriteWordBigInt(yBits, rVar)}`;
+    }
+    case '$eq':
+    case '$ne':
+    case '$eqx':
+    case '$nex':
+    case '$lt':
+    case '$le':
+    case '$gt':
+    case '$ge': {
+      const maxW = Math.max(aW, bW);
+      const opMap = { $eq: '===', $eqx: '===', $ne: '!==', $nex: '!==', $lt: '<', $le: '<=', $gt: '>', $ge: '>=' };
+      const op = opMap[type];
+      const aVar = `_a${id}`, bVar = `_b${id}`;
+      if (maxW <= 31 || (maxW === 32 && aSigned === bSigned)) {
+        return `${emitReadWord32(aBits, aSigned, aVar)} ${emitReadWord32(bBits, bSigned, bVar)} ${emitWriteCondBit(yBits, `${aVar} ${op} ${bVar}`)}`;
+      }
+      return `${emitReadWordBigInt(aBits, aSigned, aVar)} ${emitReadWordBigInt(bBits, bSigned, bVar)} ${emitWriteCondBit(yBits, `${aVar} ${op} ${bVar}`)}`;
+    }
+    case '$shl':
+    case '$sshl':
+    case '$shr':
+    case '$sshr': {
+      const maxW = Math.max(aW, yW);
+      const aVar = `_a${id}`, bVar = `_b${id}`, rVar = `_r${id}`;
+      if (maxW <= 31 && bW <= 30) {
+        const readA = emitReadWord32(aBits, aSigned, aVar);
+        const readB = emitReadWord32(bBits, false, bVar);
+        let calc;
+        if (type === '$shl' || type === '$sshl') {
+          calc = `const ${rVar} = (${bVar} >= ${yW} ? 0 : ((${aVar} << ${bVar}) >>> 0));`;
+        } else if (type === '$shr') {
+          const maskedA = aSigned ? `(${aVar} & ${(1 << aW) - 1})` : aVar;
+          calc = `const ${rVar} = (${bVar} >= 32 ? 0 : (${maskedA} >>> ${bVar}));`;
+        } else {
+          // $sshr: arithmetic right shift when aSigned, else logical right shift
+          if (aSigned) {
+            calc = `const ${rVar} = (${bVar} >= 31 ? (${aVar} < 0 ? 0xffffffff : 0) : ((${aVar} >> ${bVar}) >>> 0));`;
+          } else {
+            calc = `const ${rVar} = (${bVar} >= 32 ? 0 : (${aVar} >>> ${bVar}));`;
+          }
+        }
+        return `${readA} ${readB} ${calc} ${emitWriteWord32(yBits, rVar)}`;
+      }
+      const readA = emitReadWordBigInt(aBits, aSigned, aVar);
+      const readB = emitReadWordBigInt(bBits, false, bVar);
+      let calc;
+      if (type === '$shl' || type === '$sshl') {
+        calc = `const ${rVar} = (${bVar} >= ${yW}n ? 0n : (${aVar} << ${bVar}));`;
+      } else if (type === '$shr') {
+        const mask = aSigned ? `(${aVar} & ((1n << ${aW}n) - 1n))` : aVar;
+        calc = `const ${rVar} = (${bVar} >= ${aW}n ? 0n : (${mask} >> ${bVar}));`;
+      } else {
+        if (aSigned) {
+          calc = `const ${rVar} = (${bVar} >= ${aW}n ? (${aVar} < 0n ? -1n : 0n) : (${aVar} >> ${bVar}));`;
+        } else {
+          calc = `const ${rVar} = (${bVar} >= ${aW}n ? 0n : (${aVar} >> ${bVar}));`;
+        }
+      }
+      return `${readA} ${readB} ${calc} ${emitWriteWordBigInt(yBits, rVar)}`;
+    }
+    case '$shift':
+    case '$shiftx': {
+      const aVar = `_a${id}`, bVar = `_b${id}`, rVar = `_r${id}`;
+      const useBig = Math.max(aW, yW) > 31 || bW > 30;
+      if (!useBig) {
+        const readA = emitReadWord32(aBits, aSigned, aVar);
+        const readB = emitReadWord32(bBits, bSigned, bVar);
+        const calc = bSigned
+          ? `const ${rVar} = (${bVar} < 0 ? (-${bVar} >= ${yW} ? 0 : ((${aVar} << (-${bVar})) >>> 0)) : (${bVar} >= 32 ? 0 : (${aVar} >>> ${bVar})));`
+          : `const ${rVar} = (${bVar} >= 32 ? 0 : (${aVar} >>> ${bVar}));`;
+        return `${readA} ${readB} ${calc} ${emitWriteWord32(yBits, rVar)}`;
+      }
+      const readA = emitReadWordBigInt(aBits, aSigned, aVar);
+      const readB = emitReadWordBigInt(bBits, bSigned, bVar);
+      const calc = bSigned
+        ? `const ${rVar} = (${bVar} < 0n ? (-${bVar} >= ${yW}n ? 0n : (${aVar} << (-${bVar}))) : (${bVar} >= ${aW}n ? 0n : (${aVar} >> ${bVar})));`
+        : `const ${rVar} = (${bVar} >= ${aW}n ? 0n : (${aVar} >> ${bVar}));`;
+      return `${readA} ${readB} ${calc} ${emitWriteWordBigInt(yBits, rVar)}`;
+    }
+    default:
+      return '';
+  }
+}
+
+/* ============================================================================
+ * FF Next-State Code Generation
+ * ========================================================================== */
+
+function emitFfCaptureJs(ff, tmpIdx) {
+  const dExpr = ff.dInv ? `(${netExpr(ff.d)} ^ 1)` : netExpr(ff.d);
+  let rhs = dExpr;
+
+  // Enable gating
+  if (ff.e !== undefined) {
+    const enCond = ff.enPol ? netExpr(ff.e) : `(!${netExpr(ff.e)})`;
+    if (ff.srstPol !== undefined && !ff.srstOverEn) {
+      // SDFFCE: enable gates sync reset too
+      const srCond = ff.srstPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+      rhs = `${enCond} ? (${srCond} ? ${ff.srstVal} : ${dExpr}) : v[${ff.q}]`;
+    } else {
+      rhs = `${enCond} ? ${dExpr} : v[${ff.q}]`;
+    }
+  }
+
+  // Sync reset with priority over enable (SDFF / SDFFE / FDRE / FDSE)
+  if (ff.srstPol !== undefined && ff.srstOverEn) {
+    const srCond = ff.srstPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+    rhs = `${srCond} ? ${ff.srstVal} : (${rhs})`;
+  }
+
+  // Async load (ALDFF / ALDFFE)
+  if (ff.aloadPol !== undefined) {
+    const lCond = ff.aloadPol ? netExpr(ff.l) : `(!${netExpr(ff.l)})`;
+    rhs = `${lCond} ? ${netExpr(ff.ad)} : (${rhs})`;
+  }
+
+  // Async reset (ADFF / FDCE / FDPE)
+  if (ff.arstPol !== undefined) {
+    const arCond = ff.arstPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+    rhs = `${arCond} ? ${ff.arstVal} : (${rhs})`;
+  }
+
+  // Async set/reset (DFFSR / DFFSRE) — R overrides S
+  if (ff.setPol !== undefined && ff.clrPol !== undefined) {
+    const sCond = ff.setPol ? netExpr(ff.s) : `(!${netExpr(ff.s)})`;
+    const rCond = ff.clrPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+    rhs = `${rCond} ? 0 : (${sCond} ? 1 : (${rhs}))`;
+  }
+
+  return `tmp[${tmpIdx}] = ${rhs};`;
+}
+
+function emitFfAsyncOverrideJs(ff) {
+  const q = ff.q;
+  if (q < 2) return '';
+  if (ff.arstPol !== undefined) {
+    const cond = ff.arstPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+    return `if (${cond} && v[${q}] !== ${ff.arstVal}) { v[${q}] = ${ff.arstVal}; _achg = 1; }`;
+  }
+  if (ff.setPol !== undefined && ff.clrPol !== undefined) {
+    const rCond = ff.clrPol ? netExpr(ff.r) : `(!${netExpr(ff.r)})`;
+    const sCond = ff.setPol ? netExpr(ff.s) : `(!${netExpr(ff.s)})`;
+    return `if (${rCond}) { if (v[${q}] !== 0) { v[${q}] = 0; _achg = 1; } } else if (${sCond}) { if (v[${q}] !== 1) { v[${q}] = 1; _achg = 1; } }`;
+  }
+  if (ff.aloadPol !== undefined) {
+    const lCond = ff.aloadPol ? netExpr(ff.l) : `(!${netExpr(ff.l)})`;
+    const ad = netExpr(ff.ad);
+    return `if (${lCond} && v[${q}] !== ${ad}) { v[${q}] = ${ad}; _achg = 1; }`;
+  }
+  return '';
+}
+
+function compileChunkedFunction(argNames, statements, chunkSize = 2500) {
+  if (statements.length === 0) {
+    return new Function(...argNames, '');
+  }
+  if (statements.length <= chunkSize) {
+    return new Function(...argNames, statements.join('\n'));
+  }
+  const chunks = [];
+  for (let i = 0; i < statements.length; i += chunkSize) {
+    chunks.push(new Function(...argNames, statements.slice(i, i + chunkSize).join('\n')));
+  }
+  return (...args) => {
+    for (let i = 0; i < chunks.length; i++) {
+      chunks[i](...args);
+    }
+  };
+}
+
+/* ============================================================================
+ * Basys3JitSimulator — Main Exported Class
+ * ========================================================================== */
+
+export class Basys3JitSimulator {
+  constructor() {
+    this.compiled = false;
+    this.topModule = '';
+    this.clockHz = DEFAULT_CLOCK_HZ;
+
+    // Flat net storage (0 = const 0, 1 = const 1, 2..N-1 = circuit nets)
+    this.numNets = 2;
+    this.nets = new Uint8Array(2);
+    this.initNets = new Uint8Array(2);
+    this.tmpFf = new Uint8Array(1);
+
+    // JIT evaluator functions
+    this._evalStaticComb = () => {};
+    this._evalDynamicComb = () => {};
+    this._evalComb = () => {};
+    this._evalAsyncControls = null;
+    this._clockMainPos = () => {};
+    this._clockMainNeg = null;
+    this._stepFast = () => {};
+    this._stepDerivedEdge = null;
+    this._derivedClkNets = new Int32Array(0);
+    this._prevDerivedClk = new Uint8Array(0);
+    this._fastPath = true;
+
+    // Signal / port tables
+    this.ports = new Map();       // portName -> { name, direction, bits: Int32Array, offset, upto }
+    this.signals = new Map();     // signalName -> { name, bits: Int32Array, width, offset, upto, isPort, direction }
+    this.portBitToNet = new Map();// 'sw[0]' / 'clk' -> { net, direction, portName, bitIndex }
+    this.watchedProbes = [];      // Array<{ name, bits: Int32Array, width }>
+
+    // Basys 3 physical peripheral net bindings (-1 = unconnected)
+    this._resetBindings();
+
+    // Board physical input state
+    this.switchesWord = 0;
+    this.buttons = { btnC: 0, btnU: 0, btnL: 0, btnR: 0, btnD: 0 };
+    this.pmodInputs = { JA: 0, JB: 0, JC: 0, JXADC: 0 };
+
+    // Simulation counters & physics state
+    this.totalCycles = 0;
+    this._combDirty = true;
+    this._lastBatchCycles = 0;
+
+    // 7-segment persistence & scan telemetry
+    this._segPersist = new Float32Array(32); // 4 digits * 8 segments (CA..CG, DP)
+    this._sevenSegInitialized = false;
+    this._prevAnVal = 0x0f;
+    this._lastAnFallCycle = new Float64Array(4).fill(-1);
+    this._lastScanActivityCycle = -1;
+    this._measuredMultiplexHz = 0;
+    this._activeDigitsRecent = 0;
+
+    // UART TX/RX state
+    this._lastRsTx = 1;
+    this._uartRxEvents = [];
+    this._uartRxHead = 0;
+    this._uartRxTailCycle = 0;
+
+    // Mechanical button bounce state
+    this._bounceEvents = [];
+    this._bounceSeed = 0x5a17c3d1;
+
+    // Smart Prescaler Turbo mode
+    this.turboMode = false;
+    this.turboFactor = 1000;
+    this._turboCounters = [];
+
+    // Public compilation summary
+    this.info = null;
+  }
+
+  _resetBindings() {
+    this.clkNet = -1;
+    this.swNets = new Int32Array(16).fill(-1);
+    this.ledNets = new Int32Array(16).fill(-1);
+    this.segNets = new Int32Array(8).fill(-1); // 0..6 = CA..CG, 7 = DP
+    this.anNets = new Int32Array(4).fill(-1);
+    this.btnNets = { btnC: -1, btnU: -1, btnL: -1, btnR: -1, btnD: -1 };
+    this.vgaRedNets = new Int32Array(4).fill(-1);
+    this.vgaGreenNets = new Int32Array(4).fill(-1);
+    this.vgaBlueNets = new Int32Array(4).fill(-1);
+    this.vgaHsyncNet = -1;
+    this.vgaVsyncNet = -1;
+    this.vgaConnected = false;
+    this.rsRxNet = -1;
+    this.rsTxNet = -1;
+    this.pmodNets = {
+      JA: new Int32Array(8).fill(-1),
+      JB: new Int32Array(8).fill(-1),
+      JC: new Int32Array(8).fill(-1),
+      JXADC: new Int32Array(8).fill(-1),
+    };
+    this.pmodDirs = {
+      JA: new Array(8).fill('output'),
+      JB: new Array(8).fill('output'),
+      JC: new Array(8).fill('output'),
+      JXADC: new Array(8).fill('output'),
+    };
+    this.hasLed = false;
+    this.hasSevenSeg = false;
+    this.hasPmod = false;
+  }
+
+  /* ==========================================================================
+   * Compilation: Yosys JSON -> Topological JIT Evaluator
+   * ======================================================================== */
+
+  compile(simJson, topModule = null, pinAssignments = {}) {
+    const json = typeof simJson === 'string' ? JSON.parse(simJson) : simJson;
+    if (!json || !json.modules || typeof json.modules !== 'object') {
+      throw new Error('Basys3JitSimulator.compile: invalid Yosys JSON (missing modules object).');
+    }
+
+    // 1. Resolve top module
+    const modNames = Object.keys(json.modules);
+    if (modNames.length === 0) {
+      throw new Error('Basys3JitSimulator.compile: Yosys JSON contains no modules.');
+    }
+    let resolvedTop = topModule && json.modules[topModule] ? topModule : null;
+    if (!resolvedTop) {
+      for (const name of modNames) {
+        const topAttr = json.modules[name]?.attributes?.top;
+        if (topAttr && (topAttr === 1 || String(topAttr).endsWith('1'))) {
+          resolvedTop = name;
+          break;
+        }
+      }
+    }
+    if (!resolvedTop) resolvedTop = modNames[0];
+
+    const mod = json.modules[resolvedTop];
+    this.topModule = resolvedTop;
+
+    // 2. Compact net ID remapping (0 -> const 0, 1 -> const 1, 2..N-1 -> dense net indices)
+    const rawIdToCompact = new Map();
+    let nextNetIdx = 2;
+
+    const mapBit = (b) => {
+      if (b === '0' || b === 0 || b === 'x' || b === 'z' || b === 'X' || b === 'Z') return 0;
+      if (b === '1' || b === 1) return 1;
+      if (typeof b === 'number' && b >= 2) {
+        let idx = rawIdToCompact.get(b);
+        if (idx === undefined) {
+          idx = nextNetIdx++;
+          rawIdToCompact.set(b, idx);
+        }
+        return idx;
+      }
+      return 0;
+    };
+
+    const mapBitArray = (arr) => {
+      if (!Array.isArray(arr)) return new Int32Array(0);
+      const out = new Int32Array(arr.length);
+      for (let i = 0; i < arr.length; i++) out[i] = mapBit(arr[i]);
+      return out;
+    };
+
+    // Pre-scan ports, netnames, and cells to assign dense indices
+    const portsObj = mod.ports || {};
+    const netnamesObj = mod.netnames || {};
+    const cellsObj = mod.cells || {};
+
+    this.ports = new Map();
+    this.signals = new Map();
+    this.portBitToNet = new Map();
+
+    for (const [pName, pInfo] of Object.entries(portsObj)) {
+      const cleanName = pName.startsWith('\\') ? pName.slice(1) : pName;
+      const bits = mapBitArray(pInfo.bits || []);
+      const netMeta = netnamesObj[pName] || netnamesObj[cleanName] || {};
+      const offset = Number(netMeta.offset || 0);
+      const upto = Boolean(netMeta.upto);
+      const direction = String(pInfo.direction || 'input').toLowerCase();
+
+      const entry = { name: cleanName, direction, bits, width: bits.length, offset, upto, isPort: true };
+      this.ports.set(cleanName, entry);
+      this.signals.set(cleanName, entry);
+
+      for (let k = 0; k < bits.length; k++) {
+        const logicalIdx = upto ? (offset + bits.length - 1 - k) : (offset + k);
+        const bitKey = `${cleanName}[${logicalIdx}]`;
+        const info = { net: bits[k], direction, portName: cleanName, bitIndex: logicalIdx };
+        this.portBitToNet.set(bitKey, info);
+        this.portBitToNet.set(bitKey.toLowerCase(), info);
+        if (bits.length === 1) {
+          this.portBitToNet.set(cleanName, info);
+          this.portBitToNet.set(cleanName.toLowerCase(), info);
+        }
+      }
+    }
+
+    // Collect netnames & extract power-on `init` attributes
+    const initAssignments = new Map(); // compactNetIdx -> 0|1
+    for (const [rawName, nInfo] of Object.entries(netnamesObj)) {
+      const cleanName = rawName.startsWith('\\') ? rawName.slice(1) : rawName;
+      const bits = mapBitArray(nInfo.bits || []);
+      const offset = Number(nInfo.offset || 0);
+      const upto = Boolean(nInfo.upto);
+
+      // Extract power-on init values from net attributes (e.g., reg tx_pin = 1'b1;)
+      const initAttr = nInfo.attributes?.init;
+      if (initAttr !== undefined) {
+        const initArr = parseInitBitString(initAttr, bits.length);
+        if (initArr) {
+          for (let i = 0; i < bits.length; i++) {
+            if (bits[i] >= 2 && (initArr[i] === 0 || initArr[i] === 1)) {
+              initAssignments.set(bits[i], initArr[i]);
+            }
+          }
+        }
+      }
+
+      if (!this.signals.has(cleanName) && !isInternalYosysName(cleanName) && bits.length > 0) {
+        this.signals.set(cleanName, {
+          name: cleanName,
+          bits,
+          width: bits.length,
+          offset,
+          upto,
+          isPort: false,
+          direction: 'internal',
+        });
+      }
+    }
+
+    // 3. Parse all cells into combinational nodes vs sequential FFs
+    const combNodes = [];
+    const allFfs = [];
+    let numLatches = 0;
+    const unsupportedTypes = new Set();
+
+    for (const [cellName, cell] of Object.entries(cellsObj)) {
+      const type = cell.type;
+      if (!type || IGNORED_CELL_TYPES.has(type)) continue;
+
+      const params = cell.parameters || {};
+      const rawConns = cell.connections || {};
+      const mappedConns = {};
+      for (const [portKey, bitList] of Object.entries(rawConns)) {
+        mappedConns[portKey] = Array.from(mapBitArray(bitList));
+      }
+      const getMapped = (p) => mappedConns[p];
+
+      // Check sequential cells first
+      const seq = parseSequentialCell(type, getMapped, params);
+      if (seq) {
+        if (seq.kind === 'dff') {
+          for (const ff of seq.bits) {
+            if (ff.q >= 2) {
+              allFfs.push(ff);
+              if (ff.init !== undefined && !initAssignments.has(ff.q)) {
+                initAssignments.set(ff.q, ff.init & 1);
+              }
+            }
+          }
+        } else if (seq.kind === 'latch') {
+          for (const latch of seq.bits) {
+            if (latch.q >= 2) {
+              numLatches++;
+              if (latch.init !== undefined && !initAssignments.has(latch.q)) {
+                initAssignments.set(latch.q, latch.init & 1);
+              }
+              const inputs = [];
+              if (latch.e !== undefined && latch.e >= 2) inputs.push(latch.e);
+              if (latch.ge !== undefined && latch.ge >= 2) inputs.push(latch.ge);
+              if (latch.d !== undefined && latch.d >= 2) inputs.push(latch.d);
+              if (latch.r !== undefined && latch.r >= 2) inputs.push(latch.r);
+              if (latch.s !== undefined && latch.s >= 2) inputs.push(latch.s);
+              combNodes.push({
+                name: cellName,
+                type,
+                isLatch: true,
+                latch,
+                inputs,
+                outputs: [latch.q],
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      // Combinational cell: determine inputs & outputs from port_directions or standard names
+      const portDirs = cell.port_directions || {};
+      const inputs = [];
+      const outputs = [];
+      for (const [pKey, bitIdxArr] of Object.entries(mappedConns)) {
+        let dir = portDirs[pKey];
+        if (!dir) {
+          if (pKey === 'Y' || pKey === 'O' || pKey === 'CO' || pKey === 'P' || pKey === 'G') dir = 'output';
+          else if (pKey === 'IO') dir = 'inout';
+          else dir = 'input';
+        }
+        if (dir === 'output') {
+          for (const b of bitIdxArr) if (b >= 2) outputs.push(b);
+        } else if (dir === 'inout') {
+          for (const b of bitIdxArr) if (b >= 2) { inputs.push(b); outputs.push(b); }
+        } else {
+          for (const b of bitIdxArr) if (b >= 2) inputs.push(b);
+        }
+      }
+
+      const testJs = emitCombNodeJs({ isLatch: false, type, conns: mappedConns, params }, 0);
+      if (testJs === '' && outputs.length > 0) {
+        unsupportedTypes.add(type);
+      }
+
+      combNodes.push({
+        name: cellName,
+        type,
+        isLatch: false,
+        conns: mappedConns,
+        params,
+        inputs,
+        outputs,
+      });
+    }
+
+    // 4. Allocate flat net arrays and populate power-on init values
+    this.numNets = nextNetIdx;
+    this.nets = new Uint8Array(this.numNets);
+    this.initNets = new Uint8Array(this.numNets);
+    this.initNets[0] = 0;
+    this.initNets[1] = 1;
+    for (const [netIdx, val] of initAssignments.entries()) {
+      if (netIdx >= 2 && netIdx < this.numNets) {
+        this.initNets[netIdx] = val & 1;
+      }
+    }
+
+    // 5. Bind Basys 3 physical pins (explicit pinAssignments + automatic port name matching)
+    this._bindBasys3Pins(pinAssignments);
+
+    // 6. Topological sort of combinational nodes (Kahn's algorithm + safe cycle relaxation)
+    const numComb = combNodes.length;
+    const netProducers = new Map(); // netIdx -> Array<nodeIdx>
+    for (let i = 0; i < numComb; i++) {
+      for (const outNet of combNodes[i].outputs) {
+        let list = netProducers.get(outNet);
+        if (!list) {
+          list = [];
+          netProducers.set(outNet, list);
+        }
+        list.push(i);
+      }
+    }
+
+    const adj = Array.from({ length: numComb }, () => []);
+    const inDegree = new Int32Array(numComb);
+    const combReadsMainClk = this.clkNet >= 2 && combNodes.some((n) => n.inputs.includes(this.clkNet));
+
+    for (let i = 0; i < numComb; i++) {
+      const seenProd = new Set();
+      for (const inNet of combNodes[i].inputs) {
+        const prods = netProducers.get(inNet);
+        if (!prods) continue;
+        for (const p of prods) {
+          if (p !== i && !seenProd.has(p)) {
+            seenProd.add(p);
+            adj[p].push(i);
+            inDegree[i]++;
+          }
+        }
+      }
+    }
+
+    const queue = [];
+    for (let i = 0; i < numComb; i++) {
+      if (inDegree[i] === 0) queue.push(i);
+    }
+
+    const acyclicOrder = [];
+    let qHead = 0;
+    while (qHead < queue.length) {
+      const u = queue[qHead++];
+      acyclicOrder.push(u);
+      const neighbors = adj[u];
+      for (let j = 0; j < neighbors.length; j++) {
+        const w = neighbors[j];
+        if (--inDegree[w] === 0) queue.push(w);
+      }
+    }
+
+    const cyclicNodes = [];
+    const hasCycles = acyclicOrder.length < numComb;
+    if (hasCycles) {
+      const visited = new Uint8Array(numComb);
+      for (const idx of acyclicOrder) visited[idx] = 1;
+      for (let i = 0; i < numComb; i++) {
+        if (!visited[i]) cyclicNodes.push(i);
+      }
+    }
+
+    // 7. Partition acyclic combinational nodes into input-only static cone vs FF/clock-dependent dynamic cone
+    //    (100% bit-exact: static cone only depends on primary inputs & constants and is re-evaluated on any input change)
+    const dynamicNets = new Uint8Array(this.numNets);
+    for (const ff of allFfs) {
+      if (ff.q >= 2) dynamicNets[ff.q] = 1;
+    }
+    if (this.clkNet >= 2) dynamicNets[this.clkNet] = 1;
+    // Mark multi-driver nets as dynamic
+    for (const [outNet, prods] of netProducers.entries()) {
+      if (prods.length > 1 && outNet >= 2) dynamicNets[outNet] = 1;
+    }
+
+    const staticCombStmts = [];
+    const dynamicCombStmts = [];
+
+    for (let k = 0; k < acyclicOrder.length; k++) {
+      const idx = acyclicOrder[k];
+      const node = combNodes[idx];
+      let isDyn = node.isLatch || node.type === '$_TBUF_' || node.type === 'OBUFT' || node.type === 'IOBUF' || node.type === '$tribuf';
+      if (!isDyn) {
+        for (let j = 0; j < node.inputs.length; j++) {
+          if (dynamicNets[node.inputs[j]]) {
+            isDyn = true;
+            break;
+          }
+        }
+      }
+      if (!isDyn) {
+        for (let j = 0; j < node.outputs.length; j++) {
+          if (dynamicNets[node.outputs[j]]) {
+            isDyn = true;
+            break;
+          }
+        }
+      }
+
+      const js = emitCombNodeJs(node, idx);
+      if (isDyn) {
+        for (let j = 0; j < node.outputs.length; j++) {
+          if (node.outputs[j] >= 2) dynamicNets[node.outputs[j]] = 1;
+        }
+        if (js) dynamicCombStmts.push(js);
+      } else {
+        if (js) staticCombStmts.push(js);
+      }
+    }
+
+    if (cyclicNodes.length > 0) {
+      const cycBody = [];
+      const cycOutNets = new Set();
+      for (const idx of cyclicNodes) {
+        for (const o of combNodes[idx].outputs) if (o >= 2) cycOutNets.add(o);
+      }
+      const cycOutArr = Array.from(cycOutNets);
+      cycBody.push('for (let _pass = 0; _pass < 4; _pass++) {');
+      cycBody.push('let _chg = 0;');
+      for (let i = 0; i < cycOutArr.length; i++) {
+        cycBody.push(`const _po${i} = v[${cycOutArr[i]}];`);
+      }
+      for (const idx of cyclicNodes) {
+        const js = emitCombNodeJs(combNodes[idx], idx);
+        if (js) cycBody.push(js);
+      }
+      for (let i = 0; i < cycOutArr.length; i++) {
+        cycBody.push(`_chg |= (v[${cycOutArr[i]}] ^ _po${i});`);
+      }
+      cycBody.push('if (!_chg) break;');
+      cycBody.push('}');
+      dynamicCombStmts.push(cycBody.join('\n'));
+    }
+
+    const staticCombFn = compileChunkedFunction(['v'], staticCombStmts);
+    const dynamicCombFn = compileChunkedFunction(['v'], dynamicCombStmts);
+    this._evalStaticComb = staticCombFn;
+
+    // Async FF control overrides (FDCE, FDPE, $_DFF_PP0_, $_DFFSR_*, $_ALDFF_*)
+    const asyncStmts = [];
+    for (const ff of allFfs) {
+      const ajs = emitFfAsyncOverrideJs(ff);
+      if (ajs) asyncStmts.push(ajs);
+    }
+
+    if (asyncStmts.length > 0) {
+      const asyncFn = new Function('v', `let _achg = 0;\n${asyncStmts.join('\n')}\nreturn _achg;`);
+      this._evalAsyncControls = asyncFn;
+      this._evalDynamicComb = (v) => {
+        dynamicCombFn(v);
+        if (asyncFn(v)) {
+          dynamicCombFn(v);
+          asyncFn(v);
+        }
+      };
+      this._evalComb = (v) => {
+        staticCombFn(v);
+        dynamicCombFn(v);
+        if (asyncFn(v)) {
+          dynamicCombFn(v);
+          asyncFn(v);
+        }
+      };
+    } else {
+      this._evalAsyncControls = null;
+      this._evalDynamicComb = dynamicCombFn;
+      this._evalComb = staticCombStmts.length > 0
+        ? (v) => { staticCombFn(v); dynamicCombFn(v); }
+        : dynamicCombFn;
+    }
+
+    // 8. Partition FFs by clock domain (Main Clock vs Derived / Divided Clocks)
+    const mainPosedgeFfs = [];
+    const mainNegedgeFfs = [];
+    const derivedMap = new Map(); // clkNet -> { pos: [], neg: [] }
+
+    // If no explicit clkNet was bound by Basys 3 pin/name, infer the most common FF clock net
+    if (this.clkNet < 2 && allFfs.length > 0) {
+      const freq = new Map();
+      for (const ff of allFfs) {
+        if (ff.c >= 2) freq.set(ff.c, (freq.get(ff.c) || 0) + 1);
+      }
+      let bestNet = -1, bestCount = 0;
+      for (const [net, cnt] of freq.entries()) {
+        if (cnt > bestCount) { bestNet = net; bestCount = cnt; }
+      }
+      if (bestNet >= 2) this.clkNet = bestNet;
+    }
+
+    for (const ff of allFfs) {
+      if (ff.c === this.clkNet && this.clkNet >= 2) {
+        if (ff.clkPol === 1) mainPosedgeFfs.push(ff);
+        else mainNegedgeFfs.push(ff);
+      } else if (ff.c >= 2) {
+        let grp = derivedMap.get(ff.c);
+        if (!grp) {
+          grp = { pos: [], neg: [] };
+          derivedMap.set(ff.c, grp);
+        }
+        if (ff.clkPol === 1) grp.pos.push(ff);
+        else grp.neg.push(ff);
+      }
+    }
+
+    const maxFfGroup = Math.max(1, allFfs.length);
+    this.tmpFf = new Uint8Array(maxFfGroup);
+
+    const compileFfGroup = (ffList) => {
+      if (ffList.length === 0) return () => {};
+      const stmts = [];
+      for (let i = 0; i < ffList.length; i++) {
+        stmts.push(emitFfCaptureJs(ffList[i], i));
+      }
+      for (let i = 0; i < ffList.length; i++) {
+        stmts.push(`v[${ffList[i].q}] = tmp[${i}];`);
+      }
+      return compileChunkedFunction(['v', 'tmp'], stmts);
+    };
+
+    this._clockMainPos = compileFfGroup(mainPosedgeFfs);
+    this._clockMainNeg = mainNegedgeFfs.length > 0 ? compileFfGroup(mainNegedgeFfs) : null;
+
+    const derivedNetsArr = Array.from(derivedMap.keys());
+    this._derivedClkNets = Int32Array.from(derivedNetsArr);
+    this._prevDerivedClk = new Uint8Array(derivedNetsArr.length);
+
+    if (derivedNetsArr.length > 0) {
+      const capStmts = ['let _trig = 0;'];
+      const commitStmts = [];
+      let tmpCursor = 0;
+      for (let idx = 0; idx < derivedNetsArr.length; idx++) {
+        const cNet = derivedNetsArr[idx];
+        const grp = derivedMap.get(cNet);
+        capStmts.push(`const _pc${idx} = prevClk[${idx}]; const _cc${idx} = v[${cNet}]; prevClk[${idx}] = _cc${idx};`);
+        if (grp.pos.length > 0) {
+          capStmts.push(`const _rp${idx} = (_pc${idx} === 0 && _cc${idx} === 1);`);
+          capStmts.push(`if (_rp${idx}) { _trig = 1;`);
+          commitStmts.push(`if (_rp${idx}) {`);
+          for (const ff of grp.pos) {
+            capStmts.push(emitFfCaptureJs(ff, tmpCursor));
+            commitStmts.push(`v[${ff.q}] = tmp[${tmpCursor}];`);
+            tmpCursor++;
+          }
+          capStmts.push('}');
+          commitStmts.push('}');
+        }
+        if (grp.neg.length > 0) {
+          capStmts.push(`const _rn${idx} = (_pc${idx} === 1 && _cc${idx} === 0);`);
+          capStmts.push(`if (_rn${idx}) { _trig = 1;`);
+          commitStmts.push(`if (_rn${idx}) {`);
+          for (const ff of grp.neg) {
+            capStmts.push(emitFfCaptureJs(ff, tmpCursor));
+            commitStmts.push(`v[${ff.q}] = tmp[${tmpCursor}];`);
+            tmpCursor++;
+          }
+          capStmts.push('}');
+          commitStmts.push('}');
+        }
+      }
+      capStmts.push('if (!_trig) return 0;');
+      capStmts.push(...commitStmts);
+      capStmts.push('return 1;');
+      this._stepDerivedEdge = new Function('v', 'tmp', 'prevClk', capStmts.join('\n'));
+    } else {
+      this._stepDerivedEdge = null;
+    }
+
+    this._fastPath = (
+      derivedNetsArr.length === 0 &&
+      mainNegedgeFfs.length === 0 &&
+      !combReadsMainClk
+    );
+
+    // Fuse main clock posedge FF update + dynamic combinational settle into a single zero-overhead JIT function
+    if (this._fastPath && asyncStmts.length === 0 && (mainPosedgeFfs.length * 2 + dynamicCombStmts.length) <= 2500) {
+      const fused = [];
+      for (let i = 0; i < mainPosedgeFfs.length; i++) {
+        fused.push(emitFfCaptureJs(mainPosedgeFfs[i], i));
+      }
+      for (let i = 0; i < mainPosedgeFfs.length; i++) {
+        fused.push(`v[${mainPosedgeFfs[i].q}] = tmp[${i}];`);
+      }
+      for (let i = 0; i < dynamicCombStmts.length; i++) {
+        fused.push(dynamicCombStmts[i]);
+      }
+      this._stepFast = new Function('v', 'tmp', fused.join('\n'));
+    } else {
+      const clkPos = this._clockMainPos;
+      const dynEval = this._evalDynamicComb;
+      this._stepFast = (v, tmp) => {
+        clkPos(v, tmp);
+        dynEval(v);
+      };
+    }
+
+    // 9. Detect wide prescaler counters for Smart Prescaler Turbo Mode
+    this._detectTurboCounters(mainPosedgeFfs);
+
+    // 10. Reset state & evaluate initial combinational settle
+    this.compiled = true;
+    this.watchedProbes = [];
+    this.reset();
+
+    this.info = {
+      topModule: this.topModule,
+      numNets: this.numNets,
+      numCombCells: combNodes.length,
+      numFfCells: allFfs.length,
+      numLatches,
+      hasCycles,
+      hasDerivedClocks: derivedNetsArr.length > 0,
+      derivedClockCount: derivedNetsArr.length,
+      fastPath: this._fastPath,
+      unsupportedCellTypes: Array.from(unsupportedTypes),
+      ports: Array.from(this.ports.values()).map((p) => ({
+        name: p.name,
+        direction: p.direction,
+        width: p.width,
+      })),
+      bindings: {
+        clk: this.clkNet >= 2,
+        swCount: this.swNets.filter((n) => n >= 2).length,
+        ledCount: this.ledNets.filter((n) => n >= 2).length,
+        sevenSeg: this.hasSevenSeg,
+        vga: this.vgaConnected,
+        uartRx: this.rsRxNet >= 2,
+        uartTx: this.rsTxNet >= 2,
+        pmod: this.hasPmod,
+      },
+      turboCounters: this._turboCounters.map((c) => ({ name: c.name, width: c.width })),
+    };
+
+    return this.info;
+  }
+
+  /* ==========================================================================
+   * Basys 3 Pin & Port Binding (Explicit XDC / Map + Auto Name Matching)
+   * ======================================================================== */
+
+  _bindBasys3Pins(pinAssignments = {}) {
+    this._resetBindings();
+    const assignedNets = new Set();
+
+    const bindBallToPortBit = (rawBall, rawPortBit) => {
+      const ball = String(rawBall || '').trim().toUpperCase();
+      const pinInfo = PIN_SLOT_BY_BALL.get(ball);
+      if (!pinInfo) return false;
+
+      const portKey = String(rawPortBit || '').trim();
+      const hit = this.portBitToNet.get(portKey) || this.portBitToNet.get(portKey.toLowerCase());
+      if (!hit || hit.net < 2) return false;
+
+      this._assignSlot(pinInfo, hit.net, hit.direction);
+      assignedNets.add(hit.net);
+      return true;
+    };
+
+    // Unwrap parseXdc() result if passed directly
+    const rawMap = (pinAssignments && typeof pinAssignments === 'object' && pinAssignments.ports && typeof pinAssignments.ports === 'object' && !(pinAssignments instanceof Map))
+      ? pinAssignments.ports
+      : pinAssignments;
+
+    // 1. Apply explicit pinAssignments in ANY of the supported formats:
+    //    - pin -> portBit          (e.g. { W5: 'clk', V17: 'sw[0]' })
+    //    - portBit -> { pin }      (e.g. { clk: { pin: 'W5' }, 'sw[0]': { pin: 'V17' } })
+    //    - portBit -> pin          (e.g. { clk: 'W5', 'sw[0]': 'V17' })
+    const entries = rawMap instanceof Map
+      ? Array.from(rawMap.entries())
+      : (rawMap && typeof rawMap === 'object' ? Object.entries(rawMap) : []);
+
+    for (const [k, val] of entries) {
+      if (!k || val === undefined || val === null) continue;
+      const kUpper = String(k).trim().toUpperCase();
+
+      if (PIN_BY_PACKAGE.has(kUpper)) {
+        // Format A: pin -> portBit (or pin -> { port })
+        const portBit = typeof val === 'string' ? val : (val.port || val.signal || val.name);
+        if (portBit) bindBallToPortBit(kUpper, portBit);
+      } else if (typeof val === 'string') {
+        const vUpper = val.trim().toUpperCase();
+        if (PIN_BY_PACKAGE.has(vUpper)) {
+          // Format B: portBit -> pin
+          bindBallToPortBit(vUpper, k);
+        }
+      } else if (typeof val === 'object' && (val.pin || val.packagePin)) {
+        // Format C: portBit -> { pin, ... }
+        bindBallToPortBit(val.pin || val.packagePin, k);
+      }
+    }
+
+    // 2. Automatic port name matching for any top port bits not yet bound
+    const hasExplicitBtnC = this.btnNets.btnC >= 2 || Array.from(this.ports.keys()).some((n) => /^btn_?c$/i.test(n));
+
+    for (const port of this.ports.values()) {
+      const rawBase = port.name;
+      const clean = rawBase.replace(/^(i_|o_|io_|in_|out_)/i, '');
+      const lower = clean.toLowerCase();
+      const isVec = port.width > 1;
+
+      for (let k = 0; k < port.bits.length; k++) {
+        const net = port.bits[k];
+        if (net < 2 || assignedNets.has(net)) continue;
+
+        const logicalIdx = isVec
+          ? (port.upto ? (port.offset + port.bits.length - 1 - k) : (port.offset + k))
+          : null;
+
+        let stem = lower;
+        let idx = logicalIdx;
+        if (idx === null) {
+          const m = lower.match(/^([a-z]+?)_?(\d+)$/);
+          if (m && !['clk100', 'clk100mhz', 'ps2'].includes(lower)) {
+            stem = m[1];
+            idx = Number(m[2]);
+          }
+        }
+
+        const matchedPin = this._autoMatchPortBit(clean, stem, idx, port.width, port.offset, hasExplicitBtnC);
+        if (matchedPin) {
+          this._assignSlot(matchedPin, net, port.direction, false);
+          assignedNets.add(net);
+        }
+      }
+    }
+
+    this.hasLed = this.ledNets.some((n) => n >= 2);
+    this.hasSevenSeg = this.anNets.some((n) => n >= 2) || this.segNets.some((n) => n >= 2);
+    this.vgaConnected = (this.vgaHsyncNet >= 2 || this.vgaVsyncNet >= 2);
+    this.hasPmod = PMOD_HEADERS.some((h) => this.pmodNets[h].some((n) => n >= 2));
+  }
+
+  _autoMatchPortBit(clean, stem, idx, width, minIndex, hasExplicitBtnC) {
+    const byCanonical = (cp) => BASYS3_PINS.find((p) => p.canonicalPort === cp) || null;
+    const pickIndexed = (prefix, maxCount) => {
+      const i = idx === null ? 0 : (idx < maxCount ? idx : idx - (minIndex || 0));
+      if (i < 0 || i >= maxCount) return null;
+      return byCanonical(`${prefix}[${i}]`);
+    };
+
+    // Clock
+    if (idx === null && /^(clk|clock|sys_?clk|clk_?100m(hz)?|gclk|mclk|clk_?in)$/i.test(clean)) {
+      return byCanonical('clk');
+    }
+
+    // Buttons & Reset
+    if (idx === null) {
+      if (/^btn_?c$/i.test(clean)) return byCanonical('btnC');
+      if (/^btn_?u$/i.test(clean)) return byCanonical('btnU');
+      if (/^btn_?l$/i.test(clean)) return byCanonical('btnL');
+      if (/^btn_?r$/i.test(clean)) return byCanonical('btnR');
+      if (/^btn_?d$/i.test(clean)) return byCanonical('btnD');
+      if (!hasExplicitBtnC && /^(rst|reset|sys_?rst|rst_?p|rst_?n|reset_?n)$/i.test(clean)) {
+        return byCanonical('btnC');
+      }
+    }
+    if (/^(btn|btns|button|buttons)$/.test(stem)) {
+      const i = idx === null ? 0 : idx;
+      if (i >= 0 && i < BTN_ROLE_LIST.length) return byCanonical(BTN_ROLE_LIST[i]);
+    }
+
+    // Switches & LEDs
+    if (/^(sw|switch|switches|dip_?sw)$/.test(stem)) return pickIndexed('sw', 16);
+    if (/^(led|leds|ld)$/.test(stem)) return pickIndexed('led', 16);
+
+    // 7-Segment Cathodes & DP & Anodes
+    if (idx === null && /^(dp|seg_?dp|decimal_?point|dot)$/i.test(clean)) return byCanonical('dp');
+    if (idx === null && /^(ca|cb|cc|cd|ce|cf|cg|seg_?[a-g])$/i.test(clean)) {
+      const chIdx = clean.slice(-1).toLowerCase().charCodeAt(0) - 97;
+      return byCanonical(`seg[${chIdx}]`);
+    }
+    if (/^(seg|segs|segment|segments|cathode|cathodes|sseg|seven_?seg)$/.test(stem)) {
+      if (idx === 7) return byCanonical('dp');
+      return pickIndexed('seg', 7);
+    }
+    if (/^(an|anode|anodes|seg_?an|digit|digits)$/.test(stem)) return pickIndexed('an', 4);
+
+    // VGA
+    if (/^(vgared|vga_?red|vga_?r)$/.test(stem) || (stem === 'red' && width === 4)) return pickIndexed('vgaRed', 4);
+    if (/^(vgagreen|vga_?green|vga_?g)$/.test(stem) || (stem === 'green' && width === 4)) return pickIndexed('vgaGreen', 4);
+    if (/^(vgablue|vga_?blue|vga_?b)$/.test(stem) || (stem === 'blue' && width === 4)) return pickIndexed('vgaBlue', 4);
+    if (idx === null && /^(hsync|vga_?hsync|vga_?hs|hs)$/i.test(clean)) return byCanonical('Hsync');
+    if (idx === null && /^(vsync|vga_?vsync|vga_?vs|vs)$/i.test(clean)) return byCanonical('Vsync');
+
+    // UART
+    if (idx === null && /^(rsrx|rs_?rx|uart_?rxd?|rxd|rx|serial_?rx)$/i.test(clean)) return byCanonical('RsRx');
+    if (idx === null && /^(rstx|rs_?tx|uart_?txd?|txd|tx|serial_?tx)$/i.test(clean)) return byCanonical('RsTx');
+
+    // PMODs
+    if (/^(ja|pmod_?ja)$/.test(stem)) return pickIndexed('JA', 8);
+    if (/^(jb|pmod_?jb)$/.test(stem)) return pickIndexed('JB', 8);
+    if (/^(jc|pmod_?jc)$/.test(stem)) return pickIndexed('JC', 8);
+    if (/^(jxadc|pmod_?jxadc|xadc)$/.test(stem)) return pickIndexed('JXADC', 8);
+
+    return null;
+  }
+
+  _assignSlot(pinInfo, net, direction = 'inout', overwrite = true) {
+    const g = pinInfo.group;
+    const idx = pinInfo.index;
+    const cp = pinInfo.canonicalPort;
+
+    if (g === 'CLK') {
+      if (overwrite || this.clkNet < 2) this.clkNet = net;
+    } else if (g === 'SW' && idx !== null && idx >= 0 && idx < 16) {
+      if (overwrite || this.swNets[idx] < 2) this.swNets[idx] = net;
+    } else if (g === 'LED' && idx !== null && idx >= 0 && idx < 16) {
+      if (overwrite || this.ledNets[idx] < 2) this.ledNets[idx] = net;
+    } else if (g === 'SEG') {
+      const sIdx = cp === 'dp' ? 7 : idx;
+      if (sIdx !== null && sIdx >= 0 && sIdx < 8) {
+        if (overwrite || this.segNets[sIdx] < 2) this.segNets[sIdx] = net;
+      }
+    } else if (g === 'AN' && idx !== null && idx >= 0 && idx < 4) {
+      if (overwrite || this.anNets[idx] < 2) this.anNets[idx] = net;
+    } else if (g === 'BTN' && cp in this.btnNets) {
+      if (overwrite || this.btnNets[cp] < 2) this.btnNets[cp] = net;
+    } else if (g === 'VGA') {
+      if (cp === 'Hsync') { if (overwrite || this.vgaHsyncNet < 2) this.vgaHsyncNet = net; }
+      else if (cp === 'Vsync') { if (overwrite || this.vgaVsyncNet < 2) this.vgaVsyncNet = net; }
+      else if (cp.startsWith('vgaRed[') && idx >= 0 && idx < 4) { if (overwrite || this.vgaRedNets[idx] < 2) this.vgaRedNets[idx] = net; }
+      else if (cp.startsWith('vgaGreen[') && idx >= 0 && idx < 4) { if (overwrite || this.vgaGreenNets[idx] < 2) this.vgaGreenNets[idx] = net; }
+      else if (cp.startsWith('vgaBlue[') && idx >= 0 && idx < 4) { if (overwrite || this.vgaBlueNets[idx] < 2) this.vgaBlueNets[idx] = net; }
+    } else if (g === 'UART') {
+      if (cp === 'RsRx') { if (overwrite || this.rsRxNet < 2) this.rsRxNet = net; }
+      else if (cp === 'RsTx') { if (overwrite || this.rsTxNet < 2) this.rsTxNet = net; }
+    } else if ((g === 'JA' || g === 'JB' || g === 'JC' || g === 'JXADC') && idx !== null && idx >= 0 && idx < 8) {
+      if (overwrite || this.pmodNets[g][idx] < 2) {
+        this.pmodNets[g][idx] = net;
+        this.pmodDirs[g][idx] = direction;
+      }
+    }
+  }
+
+  _detectTurboCounters(mainPosedgeFfs) {
+    this._turboCounters = [];
+    const mainFfQSet = new Set(mainPosedgeFfs.map((ff) => ff.q));
+    const seenSig = new Set();
+    const excludeRe = /scan|mux|seg|vga|uart|baud|shreg|shift|rx|tx|pixel|hsync|vsync|led|sw|seg|an/i;
+
+    for (const sig of this.signals.values()) {
+      if (sig.isPort) continue;
+      if (sig.width < 18 || sig.width > 32) continue;
+      if (excludeRe.test(sig.name)) continue;
+
+      let allFf = true;
+      for (let i = 0; i < sig.width; i++) {
+        if (!mainFfQSet.has(sig.bits[i])) {
+          allFf = false;
+          break;
+        }
+      }
+      if (!allFf) continue;
+
+      const key = sig.bits.join(',');
+      if (seenSig.has(key)) continue;
+      seenSig.add(key);
+
+      const maxVal = sig.width === 32 ? 0xffffffff : ((1 << sig.width) - 1) >>> 0;
+      this._turboCounters.push({
+        name: sig.name,
+        width: sig.width,
+        qNets: sig.bits,
+        maxVal,
+        prevVal: 0,
+        streak: 0,
+      });
+    }
+  }
+
+  /* ==========================================================================
+   * Hardware Control & Stimulus Methods
+   * ======================================================================== */
+
+  reset() {
+    this.totalCycles = 0;
+    this._lastBatchCycles = 0;
+    this.nets.set(this.initNets);
+    this.nets[0] = 0;
+    this.nets[1] = 1;
+
+    // Clear queued events
+    this._bounceEvents.length = 0;
+    this._uartRxEvents.length = 0;
+    this._uartRxHead = 0;
+    this._uartRxTailCycle = 0;
+
+    // Reset 7-segment physics
+    this._segPersist.fill(0);
+    this._sevenSegInitialized = false;
+    this._prevAnVal = 0x0f;
+    this._lastAnFallCycle.fill(-1);
+    this._lastScanActivityCycle = -1;
+    this._measuredMultiplexHz = 0;
+    this._activeDigitsRecent = 0;
+
+    // Reset turbo counter trackers
+    for (const tc of this._turboCounters) {
+      tc.prevVal = 0;
+      tc.streak = 0;
+    }
+
+    // Re-apply physical board inputs (switches, buttons, PMOD inputs, UART RsRx idle high)
+    if (this.clkNet >= 2) this.nets[this.clkNet] = 0;
+    if (this.rsRxNet >= 2) this.nets[this.rsRxNet] = 1; // UART idle HIGH
+    this._applyBoardInputsToNets();
+
+    // Initial combinational settle
+    if (this.compiled) {
+      this._evalComb(this.nets);
+      for (let i = 0; i < this._derivedClkNets.length; i++) {
+        this._prevDerivedClk[i] = this.nets[this._derivedClkNets[i]];
+      }
+      this._lastRsTx = this.rsTxNet >= 2 ? this.nets[this.rsTxNet] : 1;
+      for (const tc of this._turboCounters) {
+        tc.prevVal = this._readBitsUnsigned(tc.qNets);
+      }
+    } else {
+      this._lastRsTx = 1;
+    }
+    this._combDirty = false;
+  }
+
+  _applyBoardInputsToNets() {
+    const v = this.nets;
+    for (let i = 0; i < 16; i++) {
+      const n = this.swNets[i];
+      if (n >= 2) v[n] = (this.switchesWord >>> i) & 1;
+    }
+    for (const role of BTN_ROLE_LIST) {
+      const n = this.btnNets[role];
+      if (n >= 2) v[n] = this.buttons[role] ? 1 : 0;
+    }
+    for (const hdr of PMOD_HEADERS) {
+      const nets = this.pmodNets[hdr];
+      const dirs = this.pmodDirs[hdr];
+      const mask = this.pmodInputs[hdr];
+      for (let b = 0; b < 8; b++) {
+        if (nets[b] >= 2 && (dirs[b] === 'input' || dirs[b] === 'inout')) {
+          v[nets[b]] = (mask >>> b) & 1;
+        }
+      }
+    }
+  }
+
+  setSwitch(index, on) {
+    const idx = Number(index);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 15) return;
+    const bitVal = on ? 1 : 0;
+    if (bitVal) this.switchesWord |= (1 << idx);
+    else this.switchesWord &= ~(1 << idx);
+    this.switchesWord &= 0xffff;
+
+    const net = this.swNets[idx];
+    if (net >= 2) {
+      this.nets[net] = bitVal;
+      this._combDirty = true;
+    }
+  }
+
+  setSwitchesWord(uint16) {
+    this.switchesWord = (Number(uint16) || 0) & 0xffff;
+    for (let i = 0; i < 16; i++) {
+      const net = this.swNets[i];
+      if (net >= 2) this.nets[net] = (this.switchesWord >>> i) & 1;
+    }
+    this._combDirty = true;
+  }
+
+  getSwitchesWord() {
+    return this.switchesWord & 0xffff;
+  }
+
+  setButton(nameOrIndex, pressed, { bounce = false, durationCycles = null } = {}) {
+    const role = normalizeButtonRole(nameOrIndex);
+    if (!role) return;
+    const target = pressed ? 1 : 0;
+    this.buttons[role] = target;
+
+    const net = this.btnNets[role];
+    // Cancel any existing bounce events for this button
+    if (this._bounceEvents.length > 0) {
+      this._bounceEvents = this._bounceEvents.filter((ev) => ev.role !== role);
+    }
+
+    if (!bounce) {
+      if (net >= 2) {
+        this.nets[net] = target;
+        this._combDirty = true;
+      }
+      return;
+    }
+
+    // Generate realistic ~2.5ms mechanical switch chatter burst (~9 toggles)
+    // Default 250,000 cycles @ 100 MHz; scales cleanly if running in slow 1 kHz mode
+    let totalDur = Number(durationCycles);
+    if (!Number.isFinite(totalDur) || totalDur <= 0) {
+      if (this._lastBatchCycles > 0 && this._lastBatchCycles < 500) {
+        totalDur = Math.max(24, Math.round(this._lastBatchCycles * 8));
+      } else {
+        totalDur = Math.round(this.clockHz * 0.0025); // 250,000 cycles @ 100 MHz
+      }
+    }
+
+    const baseFractions = [0.0, 0.07, 0.16, 0.27, 0.41, 0.55, 0.69, 0.84, 1.0];
+    const startCycle = this.totalCycles;
+    let curVal = target;
+    let prevCycle = startCycle - 1;
+
+    for (let i = 0; i < baseFractions.length; i++) {
+      let jitter = 0;
+      if (i > 0 && i < baseFractions.length - 1) {
+        // Deterministic xorshift32 micro-jitter (±2.5%)
+        this._bounceSeed ^= (this._bounceSeed << 13);
+        this._bounceSeed ^= (this._bounceSeed >>> 17);
+        this._bounceSeed ^= (this._bounceSeed << 5);
+        jitter = (((this._bounceSeed >>> 0) / 0xffffffff) - 0.5) * 0.05;
+      }
+      const frac = Math.min(1.0, Math.max(0.0, baseFractions[i] + jitter));
+      let evCycle = startCycle + Math.round(frac * totalDur);
+      if (evCycle <= prevCycle) evCycle = prevCycle + 1;
+      prevCycle = evCycle;
+
+      if (i === 0) {
+        if (net >= 2) {
+          this.nets[net] = curVal;
+          this._combDirty = true;
+        }
+      } else {
+        this._bounceEvents.push({ cycle: evCycle, net, val: curVal, role });
+      }
+      curVal ^= 1;
+    }
+
+    // Keep bounce queue sorted by cycle
+    this._bounceEvents.sort((a, b) => a.cycle - b.cycle);
+  }
+
+  setPmodInput(header, bitIndex, val) {
+    const hdr = String(header || '').toUpperCase();
+    if (!(hdr in this.pmodInputs)) return;
+    const bit = Number(bitIndex);
+    if (!Number.isInteger(bit) || bit < 0 || bit > 7) return;
+    const bVal = val ? 1 : 0;
+
+    if (bVal) this.pmodInputs[hdr] |= (1 << bit);
+    else this.pmodInputs[hdr] &= ~(1 << bit);
+
+    const net = this.pmodNets[hdr][bit];
+    const dir = this.pmodDirs[hdr][bit];
+    if (net >= 2 && (dir === 'input' || dir === 'inout')) {
+      this.nets[net] = bVal;
+      this._combDirty = true;
+    }
+  }
+
+  enqueueUartRxBytes(bytesOrStr, baudRate = 115200, clockHz = DEFAULT_CLOCK_HZ) {
+    let bytes;
+    if (typeof bytesOrStr === 'string') {
+      bytes = new Uint8Array(bytesOrStr.length);
+      for (let i = 0; i < bytesOrStr.length; i++) bytes[i] = bytesOrStr.charCodeAt(i) & 0xff;
+    } else if (typeof bytesOrStr === 'number') {
+      bytes = new Uint8Array([bytesOrStr & 0xff]);
+    } else if (bytesOrStr instanceof Uint8Array) {
+      bytes = bytesOrStr;
+    } else if (Array.isArray(bytesOrStr)) {
+      bytes = Uint8Array.from(bytesOrStr, (x) => Number(x) & 0xff);
+    } else {
+      return;
+    }
+    if (bytes.length === 0) return;
+
+    const effBaud = Number(baudRate) > 0 ? Number(baudRate) : 115200;
+    const effClk = Number(clockHz) > 0 ? Number(clockHz) : this.clockHz;
+    const bitCycles = effClk / effBaud;
+
+    // Compact consumed prefix periodically
+    if (this._uartRxHead > 256 && this._uartRxHead >= this._uartRxEvents.length) {
+      this._uartRxEvents.length = 0;
+      this._uartRxHead = 0;
+    }
+
+    let frameStart = Math.max(this.totalCycles + 1, this._uartRxTailCycle);
+
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      // Start bit = 0
+      this._uartRxEvents.push({ cycle: Math.round(frameStart), val: 0 });
+      // 8 Data bits, LSB first
+      let prevBit = 0;
+      for (let bitIdx = 0; bitIdx < 8; bitIdx++) {
+        const bitVal = (b >>> bitIdx) & 1;
+        if (bitVal !== prevBit) {
+          this._uartRxEvents.push({ cycle: Math.round(frameStart + (bitIdx + 1) * bitCycles), val: bitVal });
+          prevBit = bitVal;
+        }
+      }
+      // Stop bit = 1
+      if (prevBit !== 1) {
+        this._uartRxEvents.push({ cycle: Math.round(frameStart + 9 * bitCycles), val: 1 });
+      }
+      frameStart += 10 * bitCycles;
+    }
+
+    this._uartRxTailCycle = Math.ceil(frameStart);
+  }
+
+  setTurboMode(enabled, prescaleFactor = 1000) {
+    this.turboMode = Boolean(enabled);
+    const f = Number(prescaleFactor);
+    if (Number.isFinite(f) && f >= 2) {
+      this.turboFactor = Math.min(100_000, Math.max(2, Math.floor(f)));
+    }
+    // Resync counter streaks
+    for (const tc of this._turboCounters) {
+      tc.prevVal = this._readBitsUnsigned(tc.qNets);
+      tc.streak = 0;
+    }
+  }
+
+  /**
+   * Directly drive any top-level input port by name (useful for non-Basys-3 test modules).
+   */
+  setPort(name, value) {
+    const port = this.ports.get(name);
+    if (!port) return false;
+    const bits = port.bits;
+    const isBig = typeof value === 'bigint';
+    for (let i = 0; i < bits.length; i++) {
+      if (bits[i] >= 2) {
+        this.nets[bits[i]] = isBig
+          ? Number((value >> BigInt(i)) & 1n)
+          : ((Number(value) >>> i) & 1);
+      }
+    }
+    this._combDirty = true;
+    return true;
+  }
+
+  /* ==========================================================================
+   * Signal Probing & Virtual ILA API
+   * ======================================================================== */
+
+  getPortNames() {
+    return Array.from(this.ports.keys());
+  }
+
+  listProbes() {
+    const out = [];
+    for (const sig of this.signals.values()) {
+      out.push({
+        name: sig.name,
+        width: sig.width,
+        isPort: sig.isPort,
+        direction: sig.direction,
+      });
+    }
+    return out;
+  }
+
+  setWatchedProbes(signalNames = []) {
+    const list = [];
+    if (Array.isArray(signalNames)) {
+      for (const raw of signalNames) {
+        const name = String(raw || '').trim();
+        const sig = this._resolveSignalSpec(name);
+        if (sig) list.push(sig);
+      }
+    }
+    this.watchedProbes = list;
+  }
+
+  _resolveSignalSpec(rawName) {
+    if (!rawName) return null;
+    const name = rawName.startsWith('\\') ? rawName.slice(1) : rawName;
+
+    // Exact signal name
+    const exact = this.signals.get(name);
+    if (exact) return { name, bits: exact.bits, width: exact.width };
+
+    // Slice: sig[msb:lsb]
+    const sliceMatch = name.match(/^(.+)\[\s*(\d+)\s*:\s*(\d+)\s*\]$/);
+    if (sliceMatch) {
+      const base = this.signals.get(sliceMatch[1]);
+      if (base) {
+        const hi = Number(sliceMatch[2]);
+        const lo = Number(sliceMatch[3]);
+        const minI = Math.min(hi, lo);
+        const maxI = Math.max(hi, lo);
+        const sub = [];
+        for (let idx = minI; idx <= maxI; idx++) {
+          const k = base.upto ? (base.offset + base.width - 1 - idx) : (idx - base.offset);
+          if (k >= 0 && k < base.width) sub.push(base.bits[k]);
+        }
+        if (sub.length > 0) return { name, bits: Int32Array.from(sub), width: sub.length };
+      }
+    }
+
+    // Single bit: sig[idx]
+    const bitMatch = name.match(/^(.+)\[\s*(\d+)\s*\]$/);
+    if (bitMatch) {
+      const base = this.signals.get(bitMatch[1]);
+      if (base) {
+        const idx = Number(bitMatch[2]);
+        const k = base.upto ? (base.offset + base.width - 1 - idx) : (idx - base.offset);
+        if (k >= 0 && k < base.width) {
+          return { name, bits: Int32Array.from([base.bits[k]]), width: 1 };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  _readBitsUnsigned(bits) {
+    const v = this.nets;
+    const w = bits.length;
+    if (w === 0) return 0;
+    if (w <= 32) {
+      let acc = 0;
+      for (let i = 0; i < w; i++) {
+        if (v[bits[i]]) acc |= (1 << i);
+      }
+      return acc >>> 0;
+    }
+    if (w <= 53) {
+      let acc = 0;
+      let pow = 1;
+      for (let i = 0; i < w; i++) {
+        if (v[bits[i]]) acc += pow;
+        pow *= 2;
+      }
+      return acc;
+    }
+    let acc = 0n;
+    for (let i = 0; i < w; i++) {
+      if (v[bits[i]]) acc |= (1n << BigInt(i));
+    }
+    return acc;
+  }
+
+  getSignal(name) {
+    if (!this.compiled) return 0;
+    if (this._combDirty) {
+      this._evalComb(this.nets);
+      this._combDirty = false;
+    }
+    const spec = this._resolveSignalSpec(name);
+    if (!spec) return undefined;
+    return this._readBitsUnsigned(spec.bits);
+  }
+
+  /* ==========================================================================
+   * Event Queue Stepping (Button Bounce + UART RX)
+   * ======================================================================== */
+
+  _peekNextEventCycle() {
+    let next = Infinity;
+    if (this._bounceEvents.length > 0 && this._bounceEvents[0].cycle < next) {
+      next = this._bounceEvents[0].cycle;
+    }
+    if (this._uartRxHead < this._uartRxEvents.length && this._uartRxEvents[this._uartRxHead].cycle < next) {
+      next = this._uartRxEvents[this._uartRxHead].cycle;
+    }
+    return next;
+  }
+
+  _applyPendingEvents(curCycle) {
+    const v = this.nets;
+    let changed = false;
+
+    while (this._bounceEvents.length > 0 && this._bounceEvents[0].cycle <= curCycle) {
+      const ev = this._bounceEvents.shift();
+      if (ev.net >= 2 && v[ev.net] !== ev.val) {
+        v[ev.net] = ev.val;
+        changed = true;
+      }
+    }
+
+    while (this._uartRxHead < this._uartRxEvents.length && this._uartRxEvents[this._uartRxHead].cycle <= curCycle) {
+      const ev = this._uartRxEvents[this._uartRxHead++];
+      if (this.rsRxNet >= 2 && v[this.rsRxNet] !== ev.val) {
+        v[this.rsRxNet] = ev.val;
+        changed = true;
+      }
+    }
+
+    if (this._uartRxHead > 256 && this._uartRxHead >= this._uartRxEvents.length) {
+      this._uartRxEvents.length = 0;
+      this._uartRxHead = 0;
+    }
+
+    return changed;
+  }
+
+  /* ==========================================================================
+   * Core Clock Stepping & Hardware Physics Integration
+   * ======================================================================== */
+
+  _stepOneCycleGeneral() {
+    const v = this.nets;
+    const tmp = this.tmpFf;
+    const prevClk = this._prevDerivedClk;
+    const evalDyn = this._evalDynamicComb;
+
+    // 1. Falling half (clk = 0)
+    if (this.clkNet >= 2) v[this.clkNet] = 0;
+    if (this._clockMainNeg) this._clockMainNeg(v, tmp);
+    evalDyn(v);
+
+    if (this._stepDerivedEdge) {
+      for (let iter = 0; iter < 6; iter++) {
+        if (!this._stepDerivedEdge(v, tmp, prevClk)) break;
+        evalDyn(v);
+      }
+    }
+
+    // 2. Rising half (clk = 1)
+    if (this.clkNet >= 2) v[this.clkNet] = 1;
+    this._clockMainPos(v, tmp);
+    evalDyn(v);
+
+    if (this._stepDerivedEdge) {
+      for (let iter = 0; iter < 6; iter++) {
+        if (!this._stepDerivedEdge(v, tmp, prevClk)) break;
+        evalDyn(v);
+      }
+    }
+  }
+
+  _applyTurboAcceleration() {
+    const v = this.nets;
+    const counters = this._turboCounters;
+    const step = Math.max(10, Math.min(this.turboFactor, 10000));
+    let anyJumped = false;
+
+    for (let i = 0; i < counters.length; i++) {
+      const tc = counters[i];
+      const qNets = tc.qNets;
+      const w = tc.width;
+      let cur = 0;
+      for (let b = 0; b < w; b++) {
+        if (v[qNets[b]]) cur |= (1 << b);
+      }
+      cur = cur >>> 0;
+
+      if (cur === ((tc.prevVal + 1) >>> 0)) {
+        tc.streak++;
+        if (tc.streak >= 2 && (cur % step) === 1) {
+          const jumped = Math.min(cur + step - 2, tc.maxVal) >>> 0;
+          if (jumped > cur) {
+            for (let b = 0; b < w; b++) {
+              v[qNets[b]] = (jumped >>> b) & 1;
+            }
+            tc.prevVal = jumped;
+            anyJumped = true;
+            continue;
+          }
+        }
+        tc.prevVal = cur;
+      } else {
+        tc.streak = 0;
+        tc.prevVal = cur;
+      }
+    }
+
+    if (anyJumped) {
+      this._evalDynamicComb(v);
+    }
+  }
+
+  /**
+   * Non-clocking combinational evaluation returning an instantaneous hardware snapshot
+   * (called by VirtualBasys3Board when flipping switches while paused).
+   */
+  evalCombinational() {
+    return this.peekSnapshot();
+  }
+
+  peekSnapshot() {
+    if (!this.compiled) {
+      return this._emptySnapshot();
+    }
+    this._evalComb(this.nets);
+    this._combDirty = false;
+
+    const v = this.nets;
+    const ledDuty = new Float32Array(16);
+    let ledMask = 0;
+    for (let i = 0; i < 16; i++) {
+      const n = this.ledNets[i];
+      const bit = n >= 2 ? v[n] : 0;
+      ledDuty[i] = bit;
+      if (bit) ledMask |= (1 << i);
+    }
+
+    const rawAn = this._readAnMask();
+    const rawSeg = this._readSegMask();
+    const digits = [
+      new Float32Array(8),
+      new Float32Array(8),
+      new Float32Array(8),
+      new Float32Array(8),
+    ];
+
+    let activeAnCount = 0;
+    for (let d = 0; d < 4; d++) {
+      if (((rawAn >>> d) & 1) === 0) {
+        activeAnCount++;
+        for (let s = 0; s < 8; s++) {
+          digits[d][s] = ((rawSeg >>> s) & 1) === 0 ? 1 : 0;
+        }
+      }
+    }
+
+    const segOnMask = (~rawSeg) & 0xff;
+    const ghostingWarning = activeAnCount > 1 && segOnMask !== 0;
+
+    let ilaSamples = null;
+    if (this.watchedProbes.length > 0) {
+      const values = {};
+      for (const p of this.watchedProbes) {
+        const val = this._readBitsUnsigned(p.bits);
+        values[p.name] = typeof val === 'bigint' ? Number(val & 0xffffffffn) : val;
+      }
+      ilaSamples = [{ cycle: this.totalCycles, values }];
+    }
+
+    return {
+      cycles: this.totalCycles,
+      simTimeNs: this.totalCycles * NS_PER_CYCLE,
+      ledDuty,
+      ledMask,
+      sevenSeg: {
+        digits,
+        rawAn,
+        rawSeg,
+        multiplexHz: this._measuredMultiplexHz,
+        ghostingWarning,
+      },
+      vgaSamples: null,
+      uartTxTransitions: [],
+      pmod: this._readPmodSnapshot(),
+      ilaSamples,
+    };
+  }
+
+  _readAnMask() {
+    const v = this.nets;
+    const a = this.anNets;
+    const b0 = a[0] >= 2 ? v[a[0]] : 1;
+    const b1 = a[1] >= 2 ? v[a[1]] : 1;
+    const b2 = a[2] >= 2 ? v[a[2]] : 1;
+    const b3 = a[3] >= 2 ? v[a[3]] : 1;
+    return b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
+  }
+
+  _readSegMask() {
+    const v = this.nets;
+    const s = this.segNets;
+    let m = 0;
+    for (let i = 0; i < 8; i++) {
+      const bit = s[i] >= 2 ? v[s[i]] : 1;
+      if (bit) m |= (1 << i);
+    }
+    return m;
+  }
+
+  _readPmodSnapshot() {
+    const v = this.nets;
+    const out = { JA: 0, JB: 0, JC: 0, JXADC: 0 };
+    for (const hdr of PMOD_HEADERS) {
+      const nets = this.pmodNets[hdr];
+      let mask = 0;
+      for (let b = 0; b < 8; b++) {
+        if (nets[b] >= 2 && v[nets[b]]) mask |= (1 << b);
+      }
+      out[hdr] = mask;
+    }
+    return out;
+  }
+
+  _emptySnapshot() {
+    return {
+      cycles: this.totalCycles,
+      simTimeNs: this.totalCycles * NS_PER_CYCLE,
+      ledDuty: new Float32Array(16),
+      ledMask: 0,
+      sevenSeg: {
+        digits: [new Float32Array(8), new Float32Array(8), new Float32Array(8), new Float32Array(8)],
+        rawAn: 0x0f,
+        rawSeg: 0xff,
+        multiplexHz: 0,
+        ghostingWarning: false,
+      },
+      vgaSamples: null,
+      uartTxTransitions: [],
+      pmod: { JA: 0, JB: 0, JC: 0, JXADC: 0 },
+      ilaSamples: null,
+    };
+  }
+
+  /**
+   * Advances the FPGA clock by `count` full cycles and integrates hardware physics.
+   *
+   * @param {number} [count=1]
+   * @param {object} [options]
+   * @returns {object} Hardware physics snapshot
+   */
+  stepCycles(count = 1, options = {}) {
+    const n = Math.max(0, Math.floor(Number(count) || 0));
+    if (!this.compiled) return this._emptySnapshot();
+    if (n === 0) return this.peekSnapshot();
+
+    this._lastBatchCycles = n;
+
+    const v = this.nets;
+    const tmp = this.tmpFf;
+    const evalComb = this._evalComb;
+    const stepFast = this._stepFast;
+    const fastPath = this._fastPath;
+    const turboActive = this.turboMode && this._turboCounters.length > 0 && !options.disableTurbo;
+
+    // Ensure combinational logic (including static cone) reflects any external input changes before first clock edge
+    if (this._combDirty) {
+      evalComb(v);
+      this._combDirty = false;
+    }
+
+    // Branchless pre-bound net indices (0 = const 0, 1 = const 1) for maximum V8 hot-loop throughput
+    const hasLed = this.hasLed;
+    const l0 = this.ledNets[0] >= 2 ? this.ledNets[0] : 0;
+    const l1 = this.ledNets[1] >= 2 ? this.ledNets[1] : 0;
+    const l2 = this.ledNets[2] >= 2 ? this.ledNets[2] : 0;
+    const l3 = this.ledNets[3] >= 2 ? this.ledNets[3] : 0;
+    const l4 = this.ledNets[4] >= 2 ? this.ledNets[4] : 0;
+    const l5 = this.ledNets[5] >= 2 ? this.ledNets[5] : 0;
+    const l6 = this.ledNets[6] >= 2 ? this.ledNets[6] : 0;
+    const l7 = this.ledNets[7] >= 2 ? this.ledNets[7] : 0;
+    const l8 = this.ledNets[8] >= 2 ? this.ledNets[8] : 0;
+    const l9 = this.ledNets[9] >= 2 ? this.ledNets[9] : 0;
+    const l10 = this.ledNets[10] >= 2 ? this.ledNets[10] : 0;
+    const l11 = this.ledNets[11] >= 2 ? this.ledNets[11] : 0;
+    const l12 = this.ledNets[12] >= 2 ? this.ledNets[12] : 0;
+    const l13 = this.ledNets[13] >= 2 ? this.ledNets[13] : 0;
+    const l14 = this.ledNets[14] >= 2 ? this.ledNets[14] : 0;
+    const l15 = this.ledNets[15] >= 2 ? this.ledNets[15] : 0;
+    const ledAccum = new Float64Array(16);
+
+    const hasSevenSeg = this.hasSevenSeg;
+    const an0Net = this.anNets[0] >= 2 ? this.anNets[0] : 1;
+    const an1Net = this.anNets[1] >= 2 ? this.anNets[1] : 1;
+    const an2Net = this.anNets[2] >= 2 ? this.anNets[2] : 1;
+    const an3Net = this.anNets[3] >= 2 ? this.anNets[3] : 1;
+    const s0Net = this.segNets[0] >= 2 ? this.segNets[0] : 1;
+    const s1Net = this.segNets[1] >= 2 ? this.segNets[1] : 1;
+    const s2Net = this.segNets[2] >= 2 ? this.segNets[2] : 1;
+    const s3Net = this.segNets[3] >= 2 ? this.segNets[3] : 1;
+    const s4Net = this.segNets[4] >= 2 ? this.segNets[4] : 1;
+    const s5Net = this.segNets[5] >= 2 ? this.segNets[5] : 1;
+    const s6Net = this.segNets[6] >= 2 ? this.segNets[6] : 1;
+    const dpNet = this.segNets[7] >= 2 ? this.segNets[7] : 1;
+    const segAccum = new Float64Array(32);
+    const digitActiveCount = new Float64Array(4);
+    let prevAnVal = this._prevAnVal;
+    const lastAnFall = this._lastAnFallCycle;
+    let multiAnOverlapCycles = 0;
+
+    const vgaConnected = this.vgaConnected;
+    const vgaBuf = vgaConnected ? new Uint32Array(((n + 3) >>> 2) + 1) : null;
+    let vgaIdx = 0;
+    const vhNet = this.vgaHsyncNet >= 2 ? this.vgaHsyncNet : 1;
+    const vvNet = this.vgaVsyncNet >= 2 ? this.vgaVsyncNet : 1;
+    const vr0 = this.vgaRedNets[0] >= 2 ? this.vgaRedNets[0] : 0;
+    const vr1 = this.vgaRedNets[1] >= 2 ? this.vgaRedNets[1] : 0;
+    const vr2 = this.vgaRedNets[2] >= 2 ? this.vgaRedNets[2] : 0;
+    const vr3 = this.vgaRedNets[3] >= 2 ? this.vgaRedNets[3] : 0;
+    const vg0 = this.vgaGreenNets[0] >= 2 ? this.vgaGreenNets[0] : 0;
+    const vg1 = this.vgaGreenNets[1] >= 2 ? this.vgaGreenNets[1] : 0;
+    const vg2 = this.vgaGreenNets[2] >= 2 ? this.vgaGreenNets[2] : 0;
+    const vg3 = this.vgaGreenNets[3] >= 2 ? this.vgaGreenNets[3] : 0;
+    const vb0 = this.vgaBlueNets[0] >= 2 ? this.vgaBlueNets[0] : 0;
+    const vb1 = this.vgaBlueNets[1] >= 2 ? this.vgaBlueNets[1] : 0;
+    const vb2 = this.vgaBlueNets[2] >= 2 ? this.vgaBlueNets[2] : 0;
+    const vb3 = this.vgaBlueNets[3] >= 2 ? this.vgaBlueNets[3] : 0;
+
+    const rsTxNet = this.rsTxNet;
+    const hasRsTx = rsTxNet >= 2;
+    let lastRsTx = this._lastRsTx;
+    const uartTxTransitions = [];
+
+    // ILA decimated sampling (up to 16 evenly spaced samples per batch)
+    const probes = this.watchedProbes;
+    const hasProbes = probes.length > 0;
+    const ilaSamples = hasProbes ? [] : null;
+    const ilaStride = hasProbes ? Math.max(1, Math.floor(n / 16)) : 0;
+
+    let nextEventCycle = this._peekNextEventCycle();
+    let curCycle = this.totalCycles;
+    const ledNets = this.ledNets;
+
+    for (let c = 0; c < n; c++) {
+      // 1. Apply any scheduled bounce or UART RX bit transitions before clock edge
+      if (curCycle >= nextEventCycle) {
+        if (this._applyPendingEvents(curCycle)) {
+          evalComb(v);
+        }
+        nextEventCycle = this._peekNextEventCycle();
+      }
+
+      // 2. Execute 1 full clock cycle
+      if (fastPath) {
+        stepFast(v, tmp);
+      } else {
+        this._stepOneCycleGeneral();
+      }
+
+      if (turboActive) {
+        this._applyTurboAcceleration();
+      }
+
+      curCycle++;
+
+      // 3. Integrate LED PWM duty (branchless unrolled)
+      if (hasLed) {
+        ledAccum[0] += v[l0];   ledAccum[1] += v[l1];   ledAccum[2] += v[l2];   ledAccum[3] += v[l3];
+        ledAccum[4] += v[l4];   ledAccum[5] += v[l5];   ledAccum[6] += v[l6];   ledAccum[7] += v[l7];
+        ledAccum[8] += v[l8];   ledAccum[9] += v[l9];   ledAccum[10] += v[l10]; ledAccum[11] += v[l11];
+        ledAccum[12] += v[l12]; ledAccum[13] += v[l13]; ledAccum[14] += v[l14]; ledAccum[15] += v[l15];
+      }
+
+      // 4. Integrate Active-Low 7-Segment Display + Scan Frequency + Ghosting Detection
+      if (hasSevenSeg) {
+        const a0 = v[an0Net];
+        const a1 = v[an1Net];
+        const a2 = v[an2Net];
+        const a3 = v[an3Net];
+        const anVal = a0 | (a1 << 1) | (a2 << 2) | (a3 << 3);
+
+        if (anVal !== 0x0f) {
+          const activeCnt = (a0 ^ 1) + (a1 ^ 1) + (a2 ^ 1) + (a3 ^ 1);
+          const on0 = v[s0Net] ^ 1;
+          const on1 = v[s1Net] ^ 1;
+          const on2 = v[s2Net] ^ 1;
+          const on3 = v[s3Net] ^ 1;
+          const on4 = v[s4Net] ^ 1;
+          const on5 = v[s5Net] ^ 1;
+          const on6 = v[s6Net] ^ 1;
+          const on7 = v[dpNet] ^ 1;
+
+          if (activeCnt > 1 && (on0 | on1 | on2 | on3 | on4 | on5 | on6 | on7)) {
+            multiAnOverlapCycles++;
+          }
+
+          if (a0 === 0) {
+            digitActiveCount[0]++;
+            segAccum[0] += on0; segAccum[1] += on1; segAccum[2] += on2; segAccum[3] += on3;
+            segAccum[4] += on4; segAccum[5] += on5; segAccum[6] += on6; segAccum[7] += on7;
+          }
+          if (a1 === 0) {
+            digitActiveCount[1]++;
+            segAccum[8]  += on0; segAccum[9]  += on1; segAccum[10] += on2; segAccum[11] += on3;
+            segAccum[12] += on4; segAccum[13] += on5; segAccum[14] += on6; segAccum[15] += on7;
+          }
+          if (a2 === 0) {
+            digitActiveCount[2]++;
+            segAccum[16] += on0; segAccum[17] += on1; segAccum[18] += on2; segAccum[19] += on3;
+            segAccum[20] += on4; segAccum[21] += on5; segAccum[22] += on6; segAccum[23] += on7;
+          }
+          if (a3 === 0) {
+            digitActiveCount[3]++;
+            segAccum[24] += on0; segAccum[25] += on1; segAccum[26] += on2; segAccum[27] += on3;
+            segAccum[28] += on4; segAccum[29] += on5; segAccum[30] += on6; segAccum[31] += on7;
+          }
+        }
+
+        if (anVal !== prevAnVal) {
+          // Detect 1 -> 0 falling edges on each AN line to measure true multiplex refresh Hz
+          const fell = prevAnVal & (~anVal) & 0x0f;
+          if (fell) {
+            this._lastScanActivityCycle = curCycle;
+            for (let d = 0; d < 4; d++) {
+              if ((fell >>> d) & 1) {
+                const prevFall = lastAnFall[d];
+                if (prevFall >= 0) {
+                  const period = curCycle - prevFall;
+                  if (period > 0) {
+                    const instHz = this.clockHz / period;
+                    this._measuredMultiplexHz = this._measuredMultiplexHz > 0
+                      ? (this._measuredMultiplexHz * 0.65 + instHz * 0.35)
+                      : instHz;
+                  }
+                }
+                lastAnFall[d] = curCycle;
+              }
+            }
+          }
+          prevAnVal = anVal;
+        }
+      }
+
+      // 5. VGA 25 MHz pixel sampling (every 4th 100 MHz system clock, branchless)
+      if (vgaConnected && ((curCycle & 3) === 0)) {
+        const r4 = v[vr0] | (v[vr1] << 1) | (v[vr2] << 2) | (v[vr3] << 3);
+        const g4 = v[vg0] | (v[vg1] << 1) | (v[vg2] << 2) | (v[vg3] << 3);
+        const b4 = v[vb0] | (v[vb1] << 1) | (v[vb2] << 2) | (v[vb3] << 3);
+        vgaBuf[vgaIdx++] = ((v[vhNet] << 13) | (v[vvNet] << 12) | (r4 << 8) | (g4 << 4) | b4) >>> 0;
+      }
+
+      // 6. UART RsTx edge capture
+      if (hasRsTx) {
+        const txNow = v[rsTxNet];
+        if (txNow !== lastRsTx) {
+          uartTxTransitions.push([curCycle, txNow]);
+          lastRsTx = txNow;
+        }
+      }
+
+      // 7. Virtual ILA decimated probe capture
+      if (hasProbes && (c % ilaStride === 0 || c === n - 1)) {
+        const values = {};
+        for (let p = 0; p < probes.length; p++) {
+          const pr = probes[p];
+          const val = this._readBitsUnsigned(pr.bits);
+          values[pr.name] = typeof val === 'bigint' ? Number(val & 0xffffffffn) : val;
+        }
+        ilaSamples.push({ cycle: curCycle, values });
+      }
+    }
+
+    this.totalCycles = curCycle;
+    this._prevAnVal = prevAnVal;
+    this._lastRsTx = lastRsTx;
+
+    // Finalize LED duty & instantaneous mask
+    const ledDuty = new Float32Array(16);
+    let ledMask = 0;
+    if (hasLed) {
+      const invN = 1 / n;
+      for (let i = 0; i < 16; i++) {
+        const ln = ledNets[i];
+        if (ln >= 2) {
+          ledDuty[i] = ledAccum[i] * invN;
+          if (v[ln]) ledMask |= (1 << i);
+        }
+      }
+    }
+
+    // Finalize 7-segment display brightness + smooth persistence EMA
+    const rawAn = hasSevenSeg ? this._readAnMask() : 0x0f;
+    const rawSeg = hasSevenSeg ? this._readSegMask() : 0xff;
+
+    // Decay multiplexHz to 0 if no AN switching occurred for > 20 ms (2,000,000 cycles)
+    if (this._lastScanActivityCycle >= 0 && (curCycle - this._lastScanActivityCycle) > 2_000_000) {
+      this._measuredMultiplexHz = 0;
+    }
+
+    let digitsActiveInBatch = 0;
+    for (let d = 0; d < 4; d++) {
+      if (digitActiveCount[d] > 0) digitsActiveInBatch++;
+    }
+    if (digitsActiveInBatch >= 2) {
+      this._activeDigitsRecent = Math.max(digitsActiveInBatch, this._activeDigitsRecent);
+    } else if (this._measuredMultiplexHz === 0) {
+      this._activeDigitsRecent = digitsActiveInBatch;
+    }
+
+    // Multiplexed LED perception boost (4-digit 25% duty appears full brightness to human eye)
+    let muxBoost = 1;
+    if (digitsActiveInBatch >= 2) {
+      muxBoost = Math.min(4, digitsActiveInBatch);
+    } else if (this._measuredMultiplexHz > 0 && this._activeDigitsRecent >= 2) {
+      muxBoost = Math.min(4, this._activeDigitsRecent);
+    }
+
+    const persist = this._segPersist;
+    const invN = 1 / n;
+
+    // Instant update for first batch after reset or single-stepping (n <= 16); smooth EMA for running batches
+    const alpha = (!this._sevenSegInitialized || n <= 16)
+      ? 1.0
+      : Math.min(0.85, Math.max(0.28, 1 - Math.exp(-n / 65536)));
+
+    if (hasSevenSeg) {
+      for (let i = 0; i < 32; i++) {
+        const target = Math.min(1, segAccum[i] * invN * muxBoost);
+        const nextVal = alpha >= 1.0 ? target : (persist[i] * (1 - alpha) + target * alpha);
+        persist[i] = nextVal < 0.004 ? 0 : nextVal;
+      }
+      this._sevenSegInitialized = true;
+    }
+
+    const digits = [
+      persist.slice(0, 8),
+      persist.slice(8, 16),
+      persist.slice(16, 24),
+      persist.slice(24, 32),
+    ];
+
+    return {
+      cycles: this.totalCycles,
+      simTimeNs: this.totalCycles * NS_PER_CYCLE,
+      ledDuty,
+      ledMask,
+      sevenSeg: {
+        digits,
+        rawAn,
+        rawSeg,
+        multiplexHz: this._measuredMultiplexHz,
+        ghostingWarning: multiAnOverlapCycles > 0,
+      },
+      vgaSamples: vgaConnected ? vgaBuf.subarray(0, vgaIdx) : null,
+      uartTxTransitions,
+      pmod: this._readPmodSnapshot(),
+      ilaSamples,
+    };
+  }
+}
