@@ -5,7 +5,7 @@
  *  - Static serving of `public/` + local zero-CDN mapping `/vendor/yowasp-yosys/*` -> `node_modules/@yowasp/yosys/gen/*`
  *  - Strict path-traversal protection (raw + URL-decoded segment inspection, path.relative containment & realpath verification)
  *  - Automatic UTF-8 BOM (\uFEFF) stripping on JSON bodies & incoming HDL/XDC sources
- *  - REST API: GET /api/health, POST /api/lint, POST /api/synthesize, POST /api/simulate, POST /api/export-vivado
+ *  - REST API: GET /api/health, POST /api/lint, POST /api/synthesize, POST /api/simulate, POST /api/export-vivado, /api/projects CRUD + bundle import/export
  *  - WebSocket `/ws`: broadcasts live synthesis/simulation/lint build progress logs
  *  - Library-safe ES Module (`startVivadoWebServer`, `createVivadoWebServer`) + direct CLI runner (`--open`, `--port`, `--host`)
  */
@@ -28,10 +28,24 @@ import {
   buildVivadoExportBundle
 } from './toolchains.js';
 
+import {
+  DEFAULT_WORKSPACE_SCHEMA_VERSION,
+  isValidProjectId,
+  sanitizeProjectId,
+  sanitizeRelativeProjectPath,
+  inferProjectFileType,
+  normalizeProjectRecord,
+  buildProjectMetadataSummary,
+  generateVivadoXprXml,
+  parseVivadoProjectTree
+} from '../public/js/core/project-store.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PUBLIC_ROOT = path.resolve(PROJECT_ROOT, 'public');
+const PROJECTS_ROOT = path.resolve(PROJECT_ROOT, 'projects');
+const WORKSPACE_MANIFEST_PATH = path.join(PROJECTS_ROOT, 'workspace-manifest.json');
 const YOWASP_GEN_ROOT = path.resolve(PROJECT_ROOT, 'node_modules', '@yowasp', 'yosys', 'gen');
 const ELK_FALLBACK_FILE = path.resolve(PROJECT_ROOT, 'node_modules', 'elkjs', 'lib', 'elk.bundled.js');
 
@@ -70,7 +84,7 @@ const MIME_TYPES = Object.freeze({
 const COMMON_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Accept, X-Requested-With'
 });
 
@@ -264,6 +278,451 @@ async function serveSafeStaticFile(req, res, allowedRoot, relativeSubPath) {
     }
   });
   stream.pipe(res);
+}
+
+// ============================================================================
+// DEDICATED `projects/` DISK STORAGE ENGINE (STRICT PATH-TRAVERSAL SAFE)
+// ============================================================================
+
+const IGNORED_PROJECT_DIRS = new Set([
+  '.git', '.svn', 'node_modules', '__macosx', '.xil', '.cache', '.runs', '.sim', '.hw', '.ip_user_files', '.gen'
+]);
+
+const PROJECT_TEXT_EXTS = new Set([
+  '.v', '.sv', '.vh', '.svh', '.vhd', '.vhdl',
+  '.xdc', '.sdc',
+  '.xci', '.xcix', '.coe', '.mem', '.hex', '.mif',
+  '.tcl', '.txt', '.md'
+]);
+
+function makeHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function assertValidProjectId(rawId) {
+  if (typeof rawId !== 'string' || !isValidProjectId(rawId)) {
+    throw makeHttpError(
+      400,
+      'Invalid project ID. Must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ and not be a reserved name.'
+    );
+  }
+  return rawId;
+}
+
+function resolveSafeProjectDir(projectId) {
+  const validId = assertValidProjectId(projectId);
+  const candidate = path.resolve(PROJECTS_ROOT, validId);
+  const normRoot = process.platform === 'win32' ? PROJECTS_ROOT.toLowerCase() : PROJECTS_ROOT;
+  const normCand = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  if (!isSubPathInside(PROJECTS_ROOT, candidate) || normCand === normRoot) {
+    throw makeHttpError(403, 'Forbidden: Project directory escapes projects/ root.');
+  }
+  return candidate;
+}
+
+/**
+ * Strictly validate a relative file path inside a project directory.
+ * Rejects `..`, leading `/`, `\`, Windows drive letters, null bytes, and verifies `path.relative` containment.
+ */
+function resolveSafeProjectFilePath(projectDir, rawRelPath) {
+  if (typeof rawRelPath !== 'string') {
+    throw makeHttpError(400, 'Invalid project file path: expected string.');
+  }
+  const stripped = stripBom(rawRelPath).trim();
+  if (!stripped || stripped.includes('\0') || stripped.includes('\\')) {
+    throw makeHttpError(400, `Invalid project file path "${rawRelPath}": contains forbidden characters.`);
+  }
+  if (stripped.startsWith('/') || /^[A-Za-z]:/.test(stripped)) {
+    throw makeHttpError(400, `Invalid project file path "${rawRelPath}": absolute paths are not allowed.`);
+  }
+  const rawSegments = stripped.split('/');
+  for (const seg of rawSegments) {
+    if (!seg || seg === '.' || seg === '..' || /[<>:"|?*\x00-\x1f]/.test(seg)) {
+      throw makeHttpError(400, `Invalid project file path "${rawRelPath}": illegal path segment.`);
+    }
+  }
+  const cleanRel = sanitizeRelativeProjectPath(stripped);
+  if (!cleanRel) {
+    throw makeHttpError(400, `Invalid project file path "${rawRelPath}".`);
+  }
+
+  const resolved = path.resolve(projectDir, cleanRel);
+  const normDir = process.platform === 'win32' ? path.resolve(projectDir).toLowerCase() : path.resolve(projectDir);
+  const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const rel = path.relative(normDir, normResolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !isSubPathInside(projectDir, resolved)) {
+    throw makeHttpError(403, `Forbidden: File path "${rawRelPath}" escapes project directory.`);
+  }
+
+  return { relPath: cleanRel, absPath: resolved };
+}
+
+async function ensureProjectsRoot() {
+  await fsp.mkdir(PROJECTS_ROOT, { recursive: true });
+  try {
+    await fsp.access(WORKSPACE_MANIFEST_PATH);
+  } catch {
+    const initialManifest = {
+      schemaVersion: DEFAULT_WORKSPACE_SCHEMA_VERSION,
+      storageDir: 'projects',
+      updatedAt: new Date().toISOString(),
+      projects: []
+    };
+    await fsp.writeFile(WORKSPACE_MANIFEST_PATH, `${JSON.stringify(initialManifest, null, 2)}\n`, 'utf8');
+  }
+}
+
+async function collectFilesRecursively(rootDir, currentDir = rootDir, prefix = '') {
+  const results = [];
+  let entries;
+  try {
+    entries = await fsp.readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return results;
+  }
+
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const absPath = path.join(currentDir, entry.name);
+    if (!isSubPathInside(rootDir, absPath)) continue;
+
+    if (entry.isDirectory()) {
+      const lower = entry.name.toLowerCase();
+      if (IGNORED_PROJECT_DIRS.has(lower) || /\.(cache|runs|sim|hw|ip_user_files|gen)$/i.test(lower)) {
+        continue;
+      }
+      const nested = await collectFilesRecursively(rootDir, absPath, relPath);
+      results.push(...nested);
+    } else if (entry.isFile()) {
+      results.push({ relPath, absPath });
+    }
+  }
+  return results;
+}
+
+async function pruneEmptySubdirs(rootDir, currentDir = rootDir) {
+  let entries;
+  try {
+    entries = await fsp.readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      const sub = path.join(currentDir, entry.name);
+      if (!isSubPathInside(rootDir, sub)) continue;
+      await pruneEmptySubdirs(rootDir, sub);
+      try {
+        const remaining = await fsp.readdir(sub);
+        if (remaining.length === 0) {
+          await fsp.rmdir(sub);
+        }
+      } catch {
+        // Ignore race or non-empty dir
+      }
+    }
+  }
+}
+
+async function loadProjectFromDisk(projectId) {
+  const validId = assertValidProjectId(projectId);
+  const projectDir = resolveSafeProjectDir(validId);
+
+  let dirStat;
+  try {
+    dirStat = await fsp.stat(projectDir);
+  } catch {
+    throw makeHttpError(404, `Project "${validId}" not found.`);
+  }
+  if (!dirStat.isDirectory()) {
+    throw makeHttpError(404, `Project "${validId}" not found.`);
+  }
+
+  // Symlink escape verification
+  const [realRoot, realProj] = await Promise.all([
+    fsp.realpath(PROJECTS_ROOT),
+    fsp.realpath(projectDir)
+  ]);
+  if (!isSubPathInside(realRoot, realProj)) {
+    throw makeHttpError(403, 'Forbidden: Symlink escape blocked.');
+  }
+
+  const diskFiles = await collectFilesRecursively(projectDir);
+  const projectJsonEntry = diskFiles.find((f) => f.relPath.toLowerCase() === 'project.json');
+  const hasHdlOrXpr = diskFiles.some((f) => /\.(xpr|v|sv|xdc)$/i.test(f.relPath));
+
+  if (!projectJsonEntry && !hasHdlOrXpr) {
+    throw makeHttpError(404, `Directory "${validId}" is not a valid Vivado project.`);
+  }
+
+  if (projectJsonEntry) {
+    let meta = {};
+    try {
+      const rawJson = stripBom(await fsp.readFile(projectJsonEntry.absPath, 'utf8'));
+      meta = JSON.parse(rawJson) || {};
+    } catch {
+      meta = {};
+    }
+
+    const typeHintMap = new Map();
+    if (Array.isArray(meta.files)) {
+      for (const mf of meta.files) {
+        if (mf && typeof mf.path === 'string' && mf.type) {
+          typeHintMap.set(mf.path.replace(/\\/g, '/').toLowerCase(), mf.type);
+        }
+      }
+    }
+
+    const loadedFiles = [];
+    for (const item of diskFiles) {
+      const lower = item.relPath.toLowerCase();
+      if (lower === 'project.json' || (!lower.includes('/') && lower.endsWith('.xpr'))) {
+        continue;
+      }
+      const ext = path.posix.extname(lower);
+      if (!PROJECT_TEXT_EXTS.has(ext) && !typeHintMap.has(lower)) {
+        continue;
+      }
+      const content = stripBom(await fsp.readFile(item.absPath, 'utf8'));
+      loadedFiles.push({
+        path: item.relPath,
+        type: inferProjectFileType(item.relPath, typeHintMap.get(lower) || ''),
+        content
+      });
+    }
+
+    return normalizeProjectRecord(
+      {
+        ...meta,
+        id: validId,
+        name: meta.name || validId,
+        createdAt: meta.createdAt || dirStat.birthtime.toISOString(),
+        updatedAt: meta.updatedAt || dirStat.mtime.toISOString(),
+        files: loadedFiles
+      },
+      validId
+    );
+  }
+
+  // Fallback for manually dropped native Vivado `.xpr` or loose `.v`/`.xdc` directory
+  const treeInputs = [];
+  for (const item of diskFiles) {
+    const ext = path.posix.extname(item.relPath).toLowerCase();
+    if (ext === '.xpr' || PROJECT_TEXT_EXTS.has(ext)) {
+      const text = stripBom(await fsp.readFile(item.absPath, 'utf8'));
+      treeInputs.push({ path: item.relPath, text });
+    }
+  }
+  const parsed = parseVivadoProjectTree(treeInputs);
+  if (parsed.projects.length === 0) {
+    throw makeHttpError(404, `No readable Vivado project files in "${validId}".`);
+  }
+  const first = parsed.projects[0];
+  return normalizeProjectRecord(
+    {
+      ...first,
+      id: validId,
+      createdAt: dirStat.birthtime.toISOString(),
+      updatedAt: dirStat.mtime.toISOString()
+    },
+    validId
+  );
+}
+
+async function readWorkspaceManifestSafe() {
+  try {
+    const raw = stripBom(await fsp.readFile(WORKSPACE_MANIFEST_PATH, 'utf8'));
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // Ignore missing or corrupt manifest
+  }
+  return null;
+}
+
+async function writeWorkspaceManifest(summaries) {
+  await ensureProjectsRoot();
+  const manifest = {
+    schemaVersion: DEFAULT_WORKSPACE_SCHEMA_VERSION,
+    storageDir: 'projects',
+    updatedAt: new Date().toISOString(),
+    projects: summaries
+  };
+  await fsp.writeFile(WORKSPACE_MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  return manifest;
+}
+
+async function scanProjectsFromDisk({ forceSyncManifest = false } = {}) {
+  await ensureProjectsRoot();
+  const dirEntries = await fsp.readdir(PROJECTS_ROOT, { withFileTypes: true });
+  const fullProjects = [];
+
+  for (const entry of dirEntries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (!isValidProjectId(entry.name)) continue;
+    try {
+      const proj = await loadProjectFromDisk(entry.name);
+      fullProjects.push(proj);
+    } catch {
+      // Skip non-project or unreadable subdirectories
+    }
+  }
+
+  fullProjects.sort((a, b) => {
+    const ta = Date.parse(a.updatedAt || 0) || 0;
+    const tb = Date.parse(b.updatedAt || 0) || 0;
+    if (tb !== ta) return tb - ta;
+    return a.id.localeCompare(b.id);
+  });
+
+  const summaries = fullProjects.map(buildProjectMetadataSummary);
+
+  const existingManifest = await readWorkspaceManifestSafe();
+  const existingJson = JSON.stringify(existingManifest?.projects || []);
+  const nextJson = JSON.stringify(summaries);
+  if (forceSyncManifest || !existingManifest || existingJson !== nextJson) {
+    await writeWorkspaceManifest(summaries);
+  }
+
+  return { summaries, fullProjects };
+}
+
+async function writeProjectToDisk(projectId, payload = {}, { syncManifest = true } = {}) {
+  await ensureProjectsRoot();
+  const validId = assertValidProjectId(projectId);
+  const projectDir = resolveSafeProjectDir(validId);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw makeHttpError(400, 'Project payload must be a JSON object.');
+  }
+
+  // Validate every incoming file path strictly BEFORE mutating disk
+  const rawFiles = Array.isArray(payload.files) ? payload.files : [];
+  const validatedFiles = [];
+  const seenLower = new Set();
+  for (const item of rawFiles) {
+    if (!item || typeof item !== 'object') {
+      throw makeHttpError(400, 'Each entry in project.files must be an object.');
+    }
+    const { relPath } = resolveSafeProjectFilePath(projectDir, item.path);
+    const lower = relPath.toLowerCase();
+    if (lower === 'project.json' || (!lower.includes('/') && lower.endsWith('.xpr'))) {
+      continue;
+    }
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    validatedFiles.push({
+      path: relPath,
+      type: inferProjectFileType(relPath, item.type),
+      content: stripBom(String(item.content ?? item.text ?? item.code ?? ''))
+    });
+  }
+
+  // Preserve existing createdAt if updating an existing project
+  let existingCreatedAt = null;
+  try {
+    const existingMetaRaw = stripBom(await fsp.readFile(path.join(projectDir, 'project.json'), 'utf8'));
+    const existingMeta = JSON.parse(existingMetaRaw);
+    if (typeof existingMeta?.createdAt === 'string') {
+      existingCreatedAt = existingMeta.createdAt;
+    }
+  } catch {
+    // New project
+  }
+
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeProjectRecord(
+    {
+      ...payload,
+      id: validId,
+      createdAt: payload.createdAt || existingCreatedAt || nowIso,
+      updatedAt: (typeof payload.updatedAt === 'string' && !Number.isNaN(Date.parse(payload.updatedAt)))
+        ? payload.updatedAt
+        : nowIso,
+      files: validatedFiles
+    },
+    validId
+  );
+
+  // Ensure xprFile path is also strictly contained
+  const { relPath: xprRelPath, absPath: xprAbsPath } = resolveSafeProjectFilePath(projectDir, normalized.xprFile);
+
+  await fsp.mkdir(projectDir, { recursive: true });
+
+  // Write every source/constraint/sim/ip file to disk
+  const keepSet = new Set(['project.json', xprRelPath.toLowerCase()]);
+  for (const file of normalized.files) {
+    const { relPath, absPath } = resolveSafeProjectFilePath(projectDir, file.path);
+    keepSet.add(relPath.toLowerCase());
+    await fsp.mkdir(path.dirname(absPath), { recursive: true });
+    await fsp.writeFile(absPath, file.content, 'utf8');
+  }
+
+  // Write real AMD Vivado 2025.2 compatible `.xpr` file
+  const xprXml = generateVivadoXprXml(normalized);
+  await fsp.writeFile(xprAbsPath, xprXml, 'utf8');
+
+  // Write `project.json` metadata manifest
+  const projectJsonDoc = {
+    ...buildProjectMetadataSummary(normalized),
+    schemaVersion: DEFAULT_WORKSPACE_SCHEMA_VERSION,
+    xprFile: xprRelPath,
+    ...(typeof normalized.recommendedTurbo === 'boolean' ? { recommendedTurbo: normalized.recommendedTurbo } : {}),
+    files: normalized.files.map((f) => ({ path: f.path, type: f.type }))
+  };
+  await fsp.writeFile(
+    path.join(projectDir, 'project.json'),
+    `${JSON.stringify(projectJsonDoc, null, 2)}\n`,
+    'utf8'
+  );
+
+  // Remove stale files that were deleted from the project & prune empty dirs
+  const currentFiles = await collectFilesRecursively(projectDir);
+  for (const existingFile of currentFiles) {
+    if (!keepSet.has(existingFile.relPath.toLowerCase())) {
+      await fsp.unlink(existingFile.absPath).catch(() => {});
+    }
+  }
+  await pruneEmptySubdirs(projectDir);
+
+  if (syncManifest) {
+    await scanProjectsFromDisk({ forceSyncManifest: true });
+  }
+
+  return normalized;
+}
+
+async function deleteProjectFromDisk(projectId) {
+  await ensureProjectsRoot();
+  const validId = assertValidProjectId(projectId);
+  const projectDir = resolveSafeProjectDir(validId);
+
+  let dirStat;
+  try {
+    dirStat = await fsp.stat(projectDir);
+  } catch {
+    throw makeHttpError(404, `Project "${validId}" not found.`);
+  }
+  if (!dirStat.isDirectory()) {
+    throw makeHttpError(404, `Project "${validId}" not found.`);
+  }
+
+  const [realRoot, realProj] = await Promise.all([
+    fsp.realpath(PROJECTS_ROOT),
+    fsp.realpath(projectDir)
+  ]);
+  const normRealRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  const normRealProj = process.platform === 'win32' ? realProj.toLowerCase() : realProj;
+  if (!isSubPathInside(realRoot, realProj) || normRealProj === normRealRoot) {
+    throw makeHttpError(403, 'Forbidden: Refusing to delete path outside projects/.');
+  }
+
+  await fsp.rm(projectDir, { recursive: true, force: true });
+  await scanProjectsFromDisk({ forceSyncManifest: true });
+  return { ok: true, id: validId };
 }
 
 /**
@@ -533,6 +992,112 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           fileCount: bundle.files.length
         });
         sendJson(res, 200, bundle);
+        return;
+      }
+
+      // ======================================================================
+      // DEDICATED `projects/` DISK STORAGE REST API
+      // ======================================================================
+      if (decodedPathname === '/api/projects' && (method === 'GET' || method === 'HEAD')) {
+        const { summaries } = await scanProjectsFromDisk();
+        sendJson(res, 200, {
+          ok: true,
+          storageDir: 'projects',
+          absPath: PROJECTS_ROOT,
+          projects: summaries
+        });
+        return;
+      }
+
+      if (decodedPathname === '/api/projects/export-bundle' && (method === 'GET' || method === 'HEAD')) {
+        const { fullProjects } = await scanProjectsFromDisk();
+        sendJson(res, 200, {
+          ok: true,
+          schemaVersion: DEFAULT_WORKSPACE_SCHEMA_VERSION,
+          exportedAt: new Date().toISOString(),
+          projects: fullProjects
+        });
+        return;
+      }
+
+      if (decodedPathname === '/api/projects/import-bundle' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const incoming = Array.isArray(body?.projects)
+          ? body.projects
+          : (body?.project && typeof body.project === 'object' ? [body.project] : null);
+        if (!incoming) {
+          sendJson(res, 400, { ok: false, error: 'Request body must include a `projects` array.' });
+          return;
+        }
+
+        // Validate all project IDs and file paths upfront before mutating disk
+        const prepared = [];
+        for (let i = 0; i < incoming.length; i += 1) {
+          const item = incoming[i];
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            sendJson(res, 400, { ok: false, error: `Invalid project entry at index ${i}.` });
+            return;
+          }
+          const projId = item.id
+            ? assertValidProjectId(String(item.id))
+            : sanitizeProjectId(item.name || item.title || `imported_project_${i + 1}`);
+          const projDir = resolveSafeProjectDir(projId);
+          if (Array.isArray(item.files)) {
+            for (const f of item.files) {
+              if (!f || typeof f !== 'object') {
+                throw makeHttpError(400, `Invalid file entry in project "${projId}".`);
+              }
+              resolveSafeProjectFilePath(projDir, f.path);
+            }
+          }
+          prepared.push({ id: projId, payload: item });
+        }
+
+        const imported = [];
+        for (const entry of prepared) {
+          const saved = await writeProjectToDisk(entry.id, entry.payload, { syncManifest: false });
+          imported.push(saved);
+        }
+        await scanProjectsFromDisk({ forceSyncManifest: true });
+
+        sendJson(res, 200, {
+          ok: true,
+          importedCount: imported.length,
+          projects: imported
+        });
+        return;
+      }
+
+      if (decodedPathname.startsWith('/api/projects/')) {
+        const rawProjectId = decodedPathname.slice('/api/projects/'.length);
+        if (!rawProjectId || rawProjectId.includes('/') || !isValidProjectId(rawProjectId)) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Invalid project ID. Must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$.'
+          });
+          return;
+        }
+
+        if (method === 'GET' || method === 'HEAD') {
+          const project = await loadProjectFromDisk(rawProjectId);
+          sendJson(res, 200, { ok: true, project });
+          return;
+        }
+
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          const project = await writeProjectToDisk(rawProjectId, body, { syncManifest: true });
+          sendJson(res, 200, { ok: true, project });
+          return;
+        }
+
+        if (method === 'DELETE') {
+          const result = await deleteProjectFromDisk(rawProjectId);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        sendJson(res, 405, { ok: false, error: `Method ${method} not allowed for /api/projects/:id` });
         return;
       }
 

@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>project_1 - [/codespace/WEBverilog.FPGA/project_1.xpr] - Vivado 2025.2 Web Studio</title>
+  <title>Vivado 2025.2 Web Studio</title>
   <link rel="stylesheet" href="./styles/vivado-theme.css">
   <link rel="stylesheet" href="./styles/basys3-board.css">
+  <link rel="stylesheet" href="./styles/start-page-ip.css">
 </head>
 <body data-layout="default">
   <div id="vivado-app" class="vivado-shell">
@@ -45,6 +46,19 @@
           <li class="menu-root" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>F</u>ile</button>
             <div class="menu-dropdown" role="menu">
+              <button type="button" class="menu-cmd" data-menu-cmd="create-project">
+                <span>Project &rarr; New Project...</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="open-project">
+                <span>Project &rarr; Open Project...</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="open-example-project">
+                <span>Project &rarr; Open Example Project...</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="close-project">
+                <span>Close Project (Start Page)</span>
+              </button>
+              <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="new-file">
                 <span>Add / New Source File...</span><span class="menu-cmd-shortcut">Ctrl+N</span>
               </button>
@@ -55,8 +69,18 @@
                 <span>Save Project State</span><span class="menu-cmd-shortcut">Ctrl+S</span>
               </button>
               <div class="menu-sep"></div>
+              <button type="button" class="menu-cmd" data-menu-cmd="backup-workspace">
+                <span>Backup All Projects (projects/ .zip)...</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="restore-workspace">
+                <span>Restore Projects from Folder / .zip...</span>
+              </button>
+              <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="export-vivado">
                 <span>Export Vivado 2025.2 Tcl Bundle...</span><span class="menu-cmd-shortcut">Ctrl+E</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="export-project-zip">
+                <span>Export Current Project (.xpr + .zip)</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="export-xdc">
                 <span>Download Constraints (.xdc)</span>
@@ -67,7 +91,7 @@
             </div>
           </li>
 
-          <li class="menu-root" role="none">
+          <li class="menu-root" data-ide-only="true" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>E</u>dit</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="open-editor">
@@ -119,7 +143,7 @@
                 <span>Settings (xc7a35tcpg236-1)...</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="ip-catalog">
-                <span>IP Catalog (Xilinx Artix-7)...</span>
+                <span>Manage IP / IP Catalog (Artix-7)...</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="language-templates">
                 <span>Language Templates...</span>
@@ -134,7 +158,7 @@
             </div>
           </li>
 
-          <li class="menu-root" role="none">
+          <li class="menu-root" data-ide-only="true" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>R</u>eports</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="report-utilization">
@@ -165,7 +189,7 @@
             </div>
           </li>
 
-          <li class="menu-root" role="none">
+          <li class="menu-root" data-ide-only="true" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>L</u>ayout</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="layout-default"><span>Default Layout</span></button>
@@ -176,7 +200,7 @@
             </div>
           </li>
 
-          <li class="menu-root" role="none">
+          <li class="menu-root" data-ide-only="true" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>V</u>iew</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="toggle-theme"><span>Toggle Light / Dark Theme</span></button>
@@ -232,10 +256,24 @@
     </nav>
 
     <!-- ====================================================================
+         2B. VIVADO 2025.2 START PAGE MOUNT (#vivado-start-page)
+         ==================================================================== -->
+    <section id="vivado-start-page" class="vsp-hidden" hidden aria-label="Vivado 2025.2 Start Page"></section>
+
+    <!-- ====================================================================
          3. VIVADO ICON TOOLBAR
          ==================================================================== -->
     <div class="vivado-toolbar" role="toolbar" aria-label="Vivado Quick Actions">
       <div class="toolbar-left">
+        <button type="button" id="btn-start-page" class="tool-btn" title="Close Project / Return to Vivado Start Page">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 7.5L8 2.8l5.5 4.7V13.5h-3.8V9.8H6.3v3.7H2.5V7.5z" fill="#e0f2fe" stroke="#1d6fd8" stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+          <span class="tool-btn-label">Start Page</span>
+        </button>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
         <button type="button" id="btn-new-file" class="tool-btn" title="Add Sources / New File (Ctrl+N)">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M3 2h6l4 4v8H3V2z" fill="#ffffff" stroke="#475467" stroke-width="1.2"/>
@@ -1414,7 +1452,8 @@
   <!-- ======================================================================
        6. MODALS ROOT (#vivado-modal-root) & SCRIPTS
        ====================================================================== -->
-  <input type="file" id="vivado-hidden-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt" hidden>
+  <input type="file" id="vivado-hidden-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt,.xci,.veo" hidden>
+  <input type="file" id="vivado-hidden-restore-input" multiple accept=".zip,.json,.xpr,.v,.sv,.vh,.xdc,.xci,.veo" hidden>
   <div id="vivado-modal-root"></div>
 
   <script src="./vendor/elk.bundled.js"></script>

@@ -2745,6 +2745,1627 @@ endmodule
 `
       }
     ]
+  },
+
+  // ===========================================================================
+  // 7. voicebridge_div4 (Voicebridge Lab 1: Divisible by 4)
+  // ===========================================================================
+  {
+    id: 'voicebridge_div4',
+    name: 'voicebridge_div4',
+    title: '7. Voicebridge Lab 1: Divisible by 4 (Combinational + TB)',
+    description:
+      'Voicebridge Lab 1 on Digilent Basys 3 (xc7a35tcpg236-1): pure combinational 4-bit divisibility-by-4 detector mapping sw[3:0] -> In[3:0] and led[0] -> Out (1 when In % 4 == 0, else 0), paired with an exhaustive 16-vector self-checking testbench.',
+    topModule: 'Divisible_by_N',
+    simTop: 'Divisible_tb',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/Divisible_by_N.v',
+        type: 'verilog',
+        content: `\`timescale 1ns / 1ps
+
+module Divisible_by_N(
+    input [3:0] In,
+    output reg Out
+    );
+
+    always@(*)begin
+        if(In % 4 == 4'd0) begin
+            Out = 1'b1;
+        end
+        else begin
+            Out = 1'b0;
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'constrs/constraints.xdc',
+        type: 'xdc',
+        content: `# Voicebridge Lab 1 - Basys 3 Pin Constraints
+set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33} [get_ports In[0]]
+set_property -dict {PACKAGE_PIN V16 IOSTANDARD LVCMOS33} [get_ports In[1]]
+set_property -dict {PACKAGE_PIN W16 IOSTANDARD LVCMOS33} [get_ports In[2]]
+set_property -dict {PACKAGE_PIN W17 IOSTANDARD LVCMOS33} [get_ports In[3]]
+set_property -dict {PACKAGE_PIN U16 IOSTANDARD LVCMOS33} [get_ports Out]
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/Divisible_tb.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Voicebridge Lab 1 - Self-Checking Exhaustive Testbench for Divisible_by_N
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module Divisible_tb;
+    reg  [3:0] In_test;
+    wire       Out_test;
+
+    // Observation & self-checking signals for waveform inspection
+    wire       in_b0      = In_test[0];
+    wire       in_b1      = In_test[1];
+    wire       in_b2      = In_test[2];
+    wire       in_b3      = In_test[3];
+    wire [1:0] rem_mod4   = In_test[1:0];
+    reg        expected;
+    reg        mismatch;
+    reg        test_done;
+    integer    i;
+    integer    errors;
+    integer    pass_cnt;
+
+    Divisible_by_N dut (
+        .In  (In_test),
+        .Out (Out_test)
+    );
+
+    initial begin
+        $dumpfile("Divisible_tb.vcd");
+        $dumpvars(0, Divisible_tb);
+
+        In_test   = 4'd0;
+        expected  = 1'b1;
+        mismatch  = 1'b0;
+        test_done = 1'b0;
+        errors    = 0;
+        pass_cnt  = 0;
+
+        for (i = 0; i < 16; i = i + 1) begin
+            In_test  = i[3:0];
+            expected = ((i % 4) == 0) ? 1'b1 : 1'b0;
+            #10;
+            $display("input = %d, output = %b", In_test, Out_test);
+            if (Out_test !== expected) begin
+                mismatch = 1'b1;
+                $display("FAIL: In=%0d expected=%b got=%b", In_test, expected, Out_test);
+                errors = errors + 1;
+            end else begin
+                mismatch = 1'b0;
+                pass_cnt = pass_cnt + 1;
+            end
+        end
+
+        test_done = 1'b1;
+        #10;
+
+        if (errors == 0) begin
+            $display("=== ALL TESTS PASSED (16/16) ===");
+        end else begin
+            $display("=== DIVISIBLE_BY_N TESTBENCH FAILED WITH %0d ERRORS ===", errors);
+        end
+
+        $finish();
+    end
+endmodule
+`
+      }
+    ]
+  },
+
+  // ===========================================================================
+  // 8. voicebridge_led_multi_freq (Voicebridge Lab 2: 4-Speed LED Blink)
+  // ===========================================================================
+  {
+    id: 'voicebridge_led_multi_freq',
+    name: 'voicebridge_led_multi_freq',
+    title: '8. Voicebridge Lab 2: 4-Speed LED Blink (1/2/4/8 Hz + 2-FF Sync)',
+    description:
+      'Voicebridge Lab 2 on Digilent Basys 3 (xc7a35tcpg236-1): 4-speed LED blinker (1 Hz, 2 Hz, 4 Hz, 8 Hz via 50M/25M/12.5M/6.25M half-period thresholds) with a 2-FF input synchronizer on In[1:0] (SW1:SW0), synchronous reset on SW4 (W15), and LD0 output (U16). Enable Smart Prescaler Turbo for live visualization.',
+    topModule: 'led_blink_multi_freq',
+    simTop: 'tb_led_blink_multi_freq',
+    recommendedTurbo: true,
+    files: [
+      {
+        path: 'src/led_blink_multi_freq.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Voicebridge Lab 2 - 4-Speed LED Blink (1 / 2 / 4 / 8 Hz) + 2-FF Synchronizer
+//   clk   : 100 MHz Basys 3 oscillator (W5)
+//   reset : Active-high synchronous reset (SW4 / W15)
+//   In    : Speed select (SW1:SW0 / V16, V17)
+//             2'd0 -> 1 Hz (50,000,000 clk half-period)
+//             2'd1 -> 2 Hz (25,000,000 clk half-period)
+//             2'd2 -> 4 Hz (12,500,000 clk half-period)
+//             2'd3 -> 8 Hz ( 6,250,000 clk half-period)
+//   Out   : Blinking LED output (LD0 / U16)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module led_blink_multi_freq #(
+    parameter integer BASE_HALF_PERIOD = 50_000_000
+)(
+    input  wire       clk,
+    input  wire       reset,
+    input  wire [1:0] In,
+    output reg        Out
+);
+    // 26-bit counter (max 67,108,863 > 50,000,000) detected by Smart Prescaler Turbo
+    reg [25:0] count = 26'd0;
+    reg [25:0] count_limit;
+
+    // 2-FF synchronizer for asynchronous slide switch inputs In[1:0]
+    reg [1:0] In_buffer [0:1];
+
+    initial begin
+        Out          = 1'b0;
+        In_buffer[0] = 2'b00;
+        In_buffer[1] = 2'b00;
+    end
+
+    always @(*) begin
+        case (In_buffer[1])
+            2'd0:    count_limit = BASE_HALF_PERIOD;       // 1 Hz (50_000_000)
+            2'd1:    count_limit = BASE_HALF_PERIOD >> 1;  // 2 Hz (25_000_000)
+            2'd2:    count_limit = BASE_HALF_PERIOD >> 2;  // 4 Hz (12_500_000)
+            2'd3:    count_limit = BASE_HALF_PERIOD >> 3;  // 8 Hz ( 6_250_000)
+            default: count_limit = BASE_HALF_PERIOD;
+        endcase
+    end
+
+    always @(posedge clk) begin
+        if (reset) begin
+            count        <= 26'd0;
+            Out          <= 1'b0;
+            In_buffer[0] <= 2'b00;
+            In_buffer[1] <= 2'b00;
+        end else begin
+            In_buffer[0] <= In;
+            In_buffer[1] <= In_buffer[0];
+
+            if (count >= (count_limit - 26'd1)) begin
+                count <= 26'd0;
+                Out   <= ~Out;
+            end else begin
+                count <= count + 26'd1;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'constrs/constraints.xdc',
+        type: 'xdc',
+        content: `# Voicebridge Lab 2 - Basys 3 Pin Constraints (led_blink_multi_freq)
+# Note: Unused switch pins In[2] (W16) and In[3] (W17) are intentionally omitted for 0 DRC warnings.
+
+# 100 MHz System Clock
+set_property -dict {PACKAGE_PIN W5 IOSTANDARD LVCMOS33} [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+# Active-High Synchronous Reset (SW4)
+set_property -dict {PACKAGE_PIN W15 IOSTANDARD LVCMOS33} [get_ports reset]
+
+# Frequency Select Switches (SW0, SW1)
+set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33} [get_ports {In[0]}]
+set_property -dict {PACKAGE_PIN V16 IOSTANDARD LVCMOS33} [get_ports {In[1]}]
+
+# Blinking LED Output (LD0)
+set_property -dict {PACKAGE_PIN U16 IOSTANDARD LVCMOS33} [get_ports Out]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_led_blink_multi_freq.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench for Voicebridge Lab 2 (led_blink_multi_freq)
+// Uses BASE_HALF_PERIOD=16 to verify exact 1:2:4:8 frequency ratios rapidly
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_led_blink_multi_freq;
+    reg        clk;
+    reg        reset;
+    reg  [1:0] In;
+    wire       Out;
+
+    reg        prev_out;
+    integer    err_cnt;
+    integer    k;
+    integer    toggles_m0;
+    integer    toggles_m1;
+    integer    toggles_m2;
+    integer    toggles_m3;
+    reg  [1:0] active_mode;
+
+    // Scaled half-periods: mode 0 -> 16, mode 1 -> 8, mode 2 -> 4, mode 3 -> 2
+    led_blink_multi_freq #(
+        .BASE_HALF_PERIOD(16)
+    ) dut (
+        .clk   (clk),
+        .reset (reset),
+        .In    (In),
+        .Out   (Out)
+    );
+
+    always #5 clk = ~clk; // 100 MHz clock (10 ns period)
+
+    initial begin
+        $dumpfile("tb_led_blink_multi_freq.vcd");
+        $dumpvars(0, tb_led_blink_multi_freq);
+
+        clk         = 1'b0;
+        reset       = 1'b1;
+        In          = 2'd0;
+        prev_out    = 1'b0;
+        err_cnt     = 0;
+        toggles_m0  = 0;
+        toggles_m1  = 0;
+        toggles_m2  = 0;
+        toggles_m3  = 0;
+        active_mode = 2'd0;
+
+        // 1. Verify synchronous reset holds Out = 0
+        repeat (3) @(posedge clk);
+        #1;
+        if (Out !== 1'b0) begin
+            $display("FAIL [RESET]: expected Out=0 during reset, got %b", Out);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [RESET]: Out held LOW during synchronous reset.");
+        end
+
+        // 2. Mode 0 (1x speed, half-period = 16 clks): observe 64 clks -> 4 toggles
+        @(negedge clk);
+        reset       = 1'b0;
+        active_mode = 2'd0;
+        In          = 2'd0;
+        repeat (4) @(posedge clk); // allow 2-FF sync settle
+        #1;
+        prev_out = Out;
+        for (k = 0; k < 64; k = k + 1) begin
+            @(posedge clk);
+            #1;
+            if (Out !== prev_out) begin
+                toggles_m0 = toggles_m0 + 1;
+                prev_out   = Out;
+            end
+        end
+        if (toggles_m0 != 4) begin
+            $display("FAIL [MODE 0]: expected 4 toggles in 64 clks, got %0d", toggles_m0);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [MODE 0]: 1 Hz base rate verified (%0d toggles / 64 clks).", toggles_m0);
+        end
+
+        // 3. Mode 1 (2x speed, half-period = 8 clks): reset + 2-FF sync + 64 clks -> 8 toggles
+        @(negedge clk);
+        reset       = 1'b1;
+        active_mode = 2'd1;
+        In          = 2'd1;
+        repeat (2) @(posedge clk);
+        @(negedge clk);
+        reset = 1'b0;
+        repeat (4) @(posedge clk); // 2-FF sync propagation
+        #1;
+        prev_out = Out;
+        for (k = 0; k < 64; k = k + 1) begin
+            @(posedge clk);
+            #1;
+            if (Out !== prev_out) begin
+                toggles_m1 = toggles_m1 + 1;
+                prev_out   = Out;
+            end
+        end
+        if (toggles_m1 != 8) begin
+            $display("FAIL [MODE 1]: expected 8 toggles in 64 clks, got %0d", toggles_m1);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [MODE 1]: 2 Hz (2x) rate verified (%0d toggles / 64 clks).", toggles_m1);
+        end
+
+        // 4. Mode 2 (4x speed, half-period = 4 clks): 64 clks -> 16 toggles
+        @(negedge clk);
+        reset       = 1'b1;
+        active_mode = 2'd2;
+        In          = 2'd2;
+        repeat (2) @(posedge clk);
+        @(negedge clk);
+        reset = 1'b0;
+        repeat (4) @(posedge clk);
+        #1;
+        prev_out = Out;
+        for (k = 0; k < 64; k = k + 1) begin
+            @(posedge clk);
+            #1;
+            if (Out !== prev_out) begin
+                toggles_m2 = toggles_m2 + 1;
+                prev_out   = Out;
+            end
+        end
+        if (toggles_m2 != 16) begin
+            $display("FAIL [MODE 2]: expected 16 toggles in 64 clks, got %0d", toggles_m2);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [MODE 2]: 4 Hz (4x) rate verified (%0d toggles / 64 clks).", toggles_m2);
+        end
+
+        // 5. Mode 3 (8x speed, half-period = 2 clks): 64 clks -> 32 toggles
+        @(negedge clk);
+        reset       = 1'b1;
+        active_mode = 2'd3;
+        In          = 2'd3;
+        repeat (2) @(posedge clk);
+        @(negedge clk);
+        reset = 1'b0;
+        repeat (4) @(posedge clk);
+        #1;
+        prev_out = Out;
+        for (k = 0; k < 64; k = k + 1) begin
+            @(posedge clk);
+            #1;
+            if (Out !== prev_out) begin
+                toggles_m3 = toggles_m3 + 1;
+                prev_out   = Out;
+            end
+        end
+        if (toggles_m3 != 32) begin
+            $display("FAIL [MODE 3]: expected 32 toggles in 64 clks, got %0d", toggles_m3);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [MODE 3]: 8 Hz (8x) rate verified (%0d toggles / 64 clks).", toggles_m3);
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL VOICEBRIDGE LAB 2 MULTI-FREQ LED BLINK TESTS PASSED (1:2:4:8) ===");
+        end else begin
+            $display("=== VOICEBRIDGE LAB 2 TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #20;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
+  },
+
+  // ===========================================================================
+  // 9. voicebridge_uart_rx (Voicebridge Lab 3: UART RX 115200 8N1 & FSM)
+  // ===========================================================================
+  {
+    id: 'voicebridge_uart_rx',
+    name: 'voicebridge_uart_rx',
+    title: '9. Voicebridge Lab 3: UART RX 115200 8N1 & FSM',
+    description:
+      'Voicebridge Lab 3 on Digilent Basys 3 (xc7a35tcpg236-1): hierarchical 115200-baud 8N1 UART receiver (clk_mod divider HALF_CYCLE_N=434 + uart_rx_2 3-state FSM + uart_top_2 wrapper). Flip SW0 (V17, active-low resetn) UP to run, send ASCII characters on USB-UART RsRx (B18), and observe received byte on LD[7:0].',
+    topModule: 'uart_top_2',
+    simTop: 'tb_uart_rx_2',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/clk_mod.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Voicebridge Lab 3 - 100 MHz to 115,200 Hz Baud Clock Divider (HALF_CYCLE_N=434)
+//   100,000,000 Hz / (2 * 434) = 115,207.37 Hz (0.006% baud error)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module clk_mod #(
+    parameter integer HALF_CYCLE_N = 434
+)(
+    input  wire clk_in,
+    input  wire resetn,
+    output reg  clk_out
+);
+    reg [9:0] count;
+
+    always @(posedge clk_in or negedge resetn) begin
+        if (!resetn) begin
+            count   <= 10'd0;
+            clk_out <= 1'b0;
+        end else if (count >= (HALF_CYCLE_N - 1)) begin
+            count   <= 10'd0;
+            clk_out <= ~clk_out;
+        end else begin
+            count   <= count + 10'd1;
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/uart_rx_2.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Voicebridge Lab 3 - 8N1 UART Receiver FSM (IDLE -> DATA -> STOP)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module uart_rx_2 (
+    input  wire       clk_115200,
+    input  wire       resetn,
+    input  wire       rx,
+    output wire [7:0] debug_led
+);
+    localparam [1:0] IDLE = 2'd0;
+    localparam [1:0] DATA = 2'd1;
+    localparam [1:0] STOP = 2'd2;
+
+    reg [1:0] state;
+    reg [2:0] bit_count;
+    reg [7:0] shift_reg;
+    reg [7:0] debug_led_reg;
+
+    assign debug_led = debug_led_reg;
+
+    always @(posedge clk_115200 or negedge resetn) begin
+        if (!resetn) begin
+            state         <= IDLE;
+            bit_count     <= 3'd0;
+            shift_reg     <= 8'd0;
+            debug_led_reg <= 8'd0;
+        end else begin
+            case (state)
+                IDLE: begin
+                    bit_count <= 3'd0;
+                    if (rx == 1'b0) begin
+                        state <= DATA;
+                    end
+                end
+
+                DATA: begin
+                    shift_reg[bit_count] <= rx;
+                    if (bit_count == 3'd7) begin
+                        bit_count <= 3'd0;
+                        state     <= STOP;
+                    end else begin
+                        bit_count <= bit_count + 3'd1;
+                    end
+                end
+
+                STOP: begin
+                    debug_led_reg <= shift_reg;
+                    state         <= IDLE;
+                end
+
+                default: begin
+                    state <= IDLE;
+                end
+            endcase
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/uart_top_2.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Voicebridge Lab 3 - UART RX Top-Level Wrapper (Digilent Basys 3)
+//   clk_100MHz : 100 MHz System Clock (W5)
+//   resetn     : Active-low reset on SW0 (V17) -> Flip SW0 UP (1) to run
+//   rx         : USB-RS232 Receive Pin RsRx (B18)
+//   debug_led  : Received 8-bit ASCII byte displayed on LD[7:0]
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module uart_top_2 #(
+    parameter integer HALF_CYCLE_N = 434
+)(
+    input  wire       clk_100MHz,
+    input  wire       resetn,
+    input  wire       rx,
+    output wire [7:0] debug_led
+);
+    wire clk_115200;
+
+    clk_mod #(
+        .HALF_CYCLE_N(HALF_CYCLE_N)
+    ) u_clk_mod (
+        .clk_in  (clk_100MHz),
+        .resetn  (resetn),
+        .clk_out (clk_115200)
+    );
+
+    uart_rx_2 u_uart_rx (
+        .clk_115200 (clk_115200),
+        .resetn     (resetn),
+        .rx         (rx),
+        .debug_led  (debug_led)
+    );
+endmodule
+`
+      },
+      {
+        path: 'constrs/uart_2.xdc',
+        type: 'xdc',
+        content: `# Voicebridge Lab 3 - Basys 3 Pin Constraints (uart_top_2)
+# 100 MHz System Clock
+set_property -dict {PACKAGE_PIN W5 IOSTANDARD LVCMOS33} [get_ports clk_100MHz]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk_100MHz]
+
+# Active-Low Reset (SW0: flip UP to release reset)
+set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33} [get_ports resetn]
+
+# Received Byte Debug LEDs (LD0..LD7)
+set_property -dict {PACKAGE_PIN U16 IOSTANDARD LVCMOS33} [get_ports {debug_led[0]}]
+set_property -dict {PACKAGE_PIN E19 IOSTANDARD LVCMOS33} [get_ports {debug_led[1]}]
+set_property -dict {PACKAGE_PIN U19 IOSTANDARD LVCMOS33} [get_ports {debug_led[2]}]
+set_property -dict {PACKAGE_PIN V19 IOSTANDARD LVCMOS33} [get_ports {debug_led[3]}]
+set_property -dict {PACKAGE_PIN W18 IOSTANDARD LVCMOS33} [get_ports {debug_led[4]}]
+set_property -dict {PACKAGE_PIN U15 IOSTANDARD LVCMOS33} [get_ports {debug_led[5]}]
+set_property -dict {PACKAGE_PIN U14 IOSTANDARD LVCMOS33} [get_ports {debug_led[6]}]
+set_property -dict {PACKAGE_PIN V14 IOSTANDARD LVCMOS33} [get_ports {debug_led[7]}]
+
+# USB-RS232 UART RX Pin (RsRx)
+set_property -dict {PACKAGE_PIN B18 IOSTANDARD LVCMOS33} [get_ports rx]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_uart_rx_2.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench for Voicebridge Lab 3 (uart_top_2: clk_mod + uart_rx_2)
+// Transmits 8N1 UART frames for '@' (0x40), 'q' (0x71), and '|' (0x7C)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_uart_rx_2;
+    localparam integer SIM_HALF_N = 4;              // 8 clocks = 80 ns per UART bit
+    localparam integer BIT_NS     = SIM_HALF_N * 20;
+
+    reg        clk_100MHz;
+    reg        resetn;
+    reg        rx;
+    wire [7:0] debug_led;
+
+    reg  [7:0] tx_byte;
+    integer    b;
+    integer    err_cnt;
+
+    uart_top_2 #(
+        .HALF_CYCLE_N(SIM_HALF_N)
+    ) dut (
+        .clk_100MHz (clk_100MHz),
+        .resetn     (resetn),
+        .rx         (rx),
+        .debug_led  (debug_led)
+    );
+
+    always #5 clk_100MHz = ~clk_100MHz; // 100 MHz clock
+
+    task send_uart_byte;
+        input [7:0] data;
+        begin
+            tx_byte = data;
+            // Start bit (0)
+            rx = 1'b0;
+            #(BIT_NS);
+            // 8 Data bits (LSB first)
+            for (b = 0; b < 8; b = b + 1) begin
+                rx = data[b];
+                #(BIT_NS);
+            end
+            // Stop bit (1) + inter-frame idle
+            rx = 1'b1;
+            #(BIT_NS * 2);
+        end
+    endtask
+
+    initial begin
+        $dumpfile("tb_uart_rx_2.vcd");
+        $dumpvars(0, tb_uart_rx_2);
+
+        clk_100MHz = 1'b0;
+        resetn     = 1'b0;
+        rx         = 1'b1;
+        tx_byte    = 8'h00;
+        err_cnt    = 0;
+
+        // Hold active-low reset
+        #50;
+        if (debug_led !== 8'h00) begin
+            $display("FAIL [RESET]: expected debug_led=0x00, got 0x%02h", debug_led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [RESET]: debug_led cleared to 0x00 under resetn=0.");
+        end
+
+        // Release reset and allow baud clock to align
+        resetn = 1'b1;
+        #(BIT_NS * 2);
+
+        // 1. Send '@' (0x40)
+        send_uart_byte(8'h40);
+        if (debug_led !== 8'h40) begin
+            $display("FAIL [CHAR '@']: expected 0x40, got 0x%02h", debug_led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CHAR '@']: received 0x%02h correctly.", debug_led);
+        end
+
+        // 2. Send 'q' (0x71)
+        send_uart_byte(8'h71);
+        if (debug_led !== 8'h71) begin
+            $display("FAIL [CHAR 'q']: expected 0x71, got 0x%02h", debug_led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CHAR 'q']: received 0x%02h correctly.", debug_led);
+        end
+
+        // 3. Send '|' (0x7C)
+        send_uart_byte(8'h7C);
+        if (debug_led !== 8'h7C) begin
+            $display("FAIL [CHAR '|']: expected 0x7C, got 0x%02h", debug_led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CHAR '|']: received 0x%02h correctly.", debug_led);
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL VOICEBRIDGE LAB 3 UART RX TESTS PASSED (3/3 BYTES) ===");
+        end else begin
+            $display("=== VOICEBRIDGE LAB 3 UART RX TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #40;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
+  },
+
+  // ===========================================================================
+  // 10. microblaze_v_basys3_soc (MicroBlaze-V Preset RV32I Mini SoC)
+  // ===========================================================================
+  {
+    id: 'microblaze_v_basys3_soc',
+    name: 'microblaze_v_basys3_soc',
+    title: '10. MicroBlaze-V Preset: RV32I Mini SoC for Basys 3 (project_2 Port)',
+    description:
+      'Pure synthesizable Verilog-2001 port of the Vivado MicroBlaze-V Preset RISC-V SoC (project_2) for Digilent Basys 3 (xc7a35tcpg236-1): multi-cycle RV32I soft-CPU executing real RISC-V machine code from internal boot ROM, connected via AXI-Lite-style peripheral bus to AXI GPIO (16 switches, 4 buttons, 16 LEDs, 4-digit active-low 7-seg), AXI Timer, and AXI Uartlite (115200 8N1 boot banner "MB-V OK\\r\\n" + live RX echo to RsTx & LD[7:0]).',
+    topModule: 'microblaze_v_preset_wrapper',
+    simTop: 'tb_microblaze_v_soc',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/microblaze_v_preset_wrapper.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// MicroBlaze-V Preset: RV32I Mini SoC Top-Level Wrapper for Digilent Basys 3
+// Pure Verilog-2001 Synthesizable Port of Vivado project_2 (xc7a35tcpg236-1)
+//
+// Hierarchy:
+//   - clk_wiz_div           : System clock/reset synchronizer + MMCM lock emulator
+//   - microblaze_rv32i_core : Multi-cycle RV32I soft-CPU + 64-word boot ROM
+//   - axi_periph_bus        : AXI-Lite hub (AXI GPIO, AXI Timer, AXI Uartlite, 7-Seg)
+//
+// Controls on Basys 3:
+//   - btnC    : Synchronous system reset (reboots RV32I & resends "MB-V OK\\r\\n")
+//   - sw[15:0]: Read via AXI GPIO (0x4000_0000), reflected on LEDs & 4-digit 7-Seg
+//   - btnU    : XOR-invert lower byte of LED/7-Seg output in firmware
+//   - btnD    : Clear latched UART RX byte display on LED[7:0]
+//   - RsRx/Tx : 115200 8N1 USB-UART (boots with "MB-V OK\\r\\n", echoes RX chars)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module clk_wiz_div (
+    input  wire clk_in1,
+    input  wire reset_in,
+    output wire clk_out1,
+    output reg  locked,
+    output wire sys_rst
+);
+    reg [2:0] lock_cnt = 3'd0;
+
+    assign clk_out1 = clk_in1;
+    assign sys_rst  = reset_in | (~locked);
+
+    always @(posedge clk_in1) begin
+        if (reset_in) begin
+            lock_cnt <= 3'd0;
+            locked   <= 1'b0;
+        end else if (!locked) begin
+            if (lock_cnt == 3'd3) begin
+                locked <= 1'b1;
+            end else begin
+                lock_cnt <= lock_cnt + 3'd1;
+            end
+        end
+    end
+endmodule
+
+module microblaze_v_preset_wrapper #(
+    parameter integer UART_CLKS_PER_BIT = 868,
+    parameter integer SEG_SCAN_BIT      = 14
+)(
+    input  wire        clk,
+    input  wire        btnC,
+    input  wire [15:0] sw,
+    input  wire        btnU,
+    input  wire        btnD,
+    input  wire        btnL,
+    input  wire        btnR,
+    output wire [15:0] led,
+    output wire [6:0]  seg,
+    output wire        dp,
+    output wire [3:0]  an,
+    input  wire        RsRx,
+    output wire        RsTx
+);
+    wire        clk_sys;
+    wire        mmcm_locked;
+    wire        sys_rst;
+
+    // CPU <-> AXI-Lite-style peripheral bus wires
+    wire [31:0] bus_addr;
+    wire [31:0] bus_wdata;
+    wire [31:0] bus_rdata;
+    wire        bus_we;
+    wire        bus_re;
+
+    clk_wiz_div u_clk_wiz_div (
+        .clk_in1  (clk),
+        .reset_in (btnC),
+        .clk_out1 (clk_sys),
+        .locked   (mmcm_locked),
+        .sys_rst  (sys_rst)
+    );
+
+    microblaze_rv32i_core u_microblaze_v (
+        .clk       (clk_sys),
+        .rst       (sys_rst),
+        .bus_addr  (bus_addr),
+        .bus_wdata (bus_wdata),
+        .bus_we    (bus_we),
+        .bus_re    (bus_re),
+        .bus_rdata (bus_rdata)
+    );
+
+    axi_periph_bus #(
+        .CLKS_PER_BIT (UART_CLKS_PER_BIT),
+        .SEG_SCAN_BIT (SEG_SCAN_BIT)
+    ) u_axi_periph_bus (
+        .clk         (clk_sys),
+        .rst         (sys_rst),
+        .mmcm_locked (mmcm_locked),
+        .bus_addr    (bus_addr),
+        .bus_wdata   (bus_wdata),
+        .bus_we      (bus_we),
+        .bus_re      (bus_re),
+        .bus_rdata   (bus_rdata),
+        .sw          (sw),
+        .btnU        (btnU),
+        .btnD        (btnD),
+        .btnL        (btnL),
+        .btnR        (btnR),
+        .led         (led),
+        .seg         (seg),
+        .dp          (dp),
+        .an          (an),
+        .RsRx        (RsRx),
+        .RsTx        (RsTx)
+    );
+endmodule
+`
+      },
+      {
+        path: 'src/microblaze_rv32i_core.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Compact Multi-Cycle RV32I Soft-CPU Core (MicroBlaze-V Compatible Subset)
+//   - 3-state FSM: S_FETCH -> S_EXEC -> (S_MEM for LW/SW) -> S_FETCH
+//   - 16 x 32-bit Register File (x0..x15, RV32E/I compatible, x0 hardwired 0)
+//   - Supported RV32I instructions:
+//       LUI, AUIPC, JAL, JALR, BEQ, BNE, BLT, BGE,
+//       LW, SW, ADDI, SLTI, XORI, ORI, ANDI, SLLI, SRLI,
+//       ADD, SUB, XOR, OR, AND
+//   - Internal 64-word Instruction Boot ROM:
+//       1) Mirrors sw[15:0] onto led[15:0] & 4-digit hex 7-seg immediately
+//       2) Transmits "MB-V OK\\r\\n" over AXI Uartlite (0x4060_0000)
+//       3) Main loop polls AXI GPIO (sw + btnU/btnD) & echoes UART RX -> TX/LED
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module microblaze_rv32i_core (
+    input  wire        clk,
+    input  wire        rst,
+    output reg  [31:0] bus_addr,
+    output reg  [31:0] bus_wdata,
+    output reg         bus_we,
+    output reg         bus_re,
+    input  wire [31:0] bus_rdata
+);
+    localparam [1:0] S_FETCH = 2'd0;
+    localparam [1:0] S_EXEC  = 2'd1;
+    localparam [1:0] S_MEM   = 2'd2;
+
+    localparam [6:0] OP_LUI    = 7'b0110111;
+    localparam [6:0] OP_AUIPC  = 7'b0010111;
+    localparam [6:0] OP_JAL    = 7'b1101111;
+    localparam [6:0] OP_JALR   = 7'b1100111;
+    localparam [6:0] OP_BRANCH = 7'b1100011;
+    localparam [6:0] OP_LOAD   = 7'b0000011;
+    localparam [6:0] OP_STORE  = 7'b0100011;
+    localparam [6:0] OP_IMM    = 7'b0010011;
+    localparam [6:0] OP_REG    = 7'b0110011;
+
+    reg [1:0]  state = S_FETCH;
+    reg [31:0] pc    = 32'd0;
+    reg [31:0] ir    = 32'h0000_0013; // NOP
+
+    // Compact 16-entry RV32E/I register file (x0 always reads 0)
+    reg [31:0] regs [0:15];
+    integer r_i;
+    initial begin
+        for (r_i = 0; r_i < 16; r_i = r_i + 1) begin
+            regs[r_i] = 32'd0;
+        end
+    end
+
+    // Combinational 64-word RV32I Boot Firmware ROM
+    reg [31:0] rom_data;
+    always @(*) begin
+        case (pc[7:2])
+            // Init AXI peripheral base pointers & state
+            6'd0:  rom_data = 32'h40000137; // LUI  x2, 0x40000      (AXI GPIO)
+            6'd1:  rom_data = 32'h406001B7; // LUI  x3, 0x40600      (AXI Uartlite)
+            6'd2:  rom_data = 32'h41C00237; // LUI  x4, 0x41C00      (AXI Timer)
+            6'd3:  rom_data = 32'h00000413; // ADDI x8, x0, 0        (last RX byte)
+            6'd4:  rom_data = 32'h00000493; // ADDI x9, x0, 0        (rx_seen flag)
+            // Initial GPIO mirror so LEDs & 7-Seg show switches right at boot
+            6'd5:  rom_data = 32'h00012303; // LW   x6, 0(x2)
+            6'd6:  rom_data = 32'h00612223; // SW   x6, 4(x2)        (LED)
+            6'd7:  rom_data = 32'h00612423; // SW   x6, 8(x2)        (7-Seg)
+            // Boot banner: "MB-V OK\\r\\n" via JAL x1, uart_putc (word 48)
+            6'd8:  rom_data = 32'h04D00513; // ADDI x10, x0, 'M'
+            6'd9:  rom_data = 32'h09C000EF; // JAL  x1, uart_putc
+            6'd10: rom_data = 32'h04200513; // ADDI x10, x0, 'B'
+            6'd11: rom_data = 32'h094000EF; // JAL  x1, uart_putc
+            6'd12: rom_data = 32'h02D00513; // ADDI x10, x0, '-'
+            6'd13: rom_data = 32'h08C000EF; // JAL  x1, uart_putc
+            6'd14: rom_data = 32'h05600513; // ADDI x10, x0, 'V'
+            6'd15: rom_data = 32'h084000EF; // JAL  x1, uart_putc
+            6'd16: rom_data = 32'h02000513; // ADDI x10, x0, ' '
+            6'd17: rom_data = 32'h07C000EF; // JAL  x1, uart_putc
+            6'd18: rom_data = 32'h04F00513; // ADDI x10, x0, 'O'
+            6'd19: rom_data = 32'h074000EF; // JAL  x1, uart_putc
+            6'd20: rom_data = 32'h04B00513; // ADDI x10, x0, 'K'
+            6'd21: rom_data = 32'h06C000EF; // JAL  x1, uart_putc
+            6'd22: rom_data = 32'h00D00513; // ADDI x10, x0, 13 (CR)
+            6'd23: rom_data = 32'h064000EF; // JAL  x1, uart_putc
+            6'd24: rom_data = 32'h00A00513; // ADDI x10, x0, 10 (LF)
+            6'd25: rom_data = 32'h05C000EF; // JAL  x1, uart_putc
+            // Main loop (word 26 = 0x68): poll GPIO + UART RX echo
+            6'd26: rom_data = 32'h00012303; // LW   x6, 0(x2)        (read sw+btn)
+            6'd27: rom_data = 32'h01035393; // SRLI x7, x6, 16       (btn bits)
+            6'd28: rom_data = 32'h0023F293; // ANDI x5, x7, 2        (btnD)
+            6'd29: rom_data = 32'h00028463; // BEQ  x5, x0, +8
+            6'd30: rom_data = 32'h00000493; // ADDI x9, x0, 0        (clear RX latch)
+            6'd31: rom_data = 32'h0013F293; // ANDI x5, x7, 1        (btnU)
+            6'd32: rom_data = 32'h00028463; // BEQ  x5, x0, +8
+            6'd33: rom_data = 32'h0FF34313; // XORI x6, x6, 255      (invert low byte)
+            6'd34: rom_data = 32'h00048663; // BEQ  x9, x0, +12
+            6'd35: rom_data = 32'hF0037293; // ANDI x5, x6, -256     (keep sw[15:8])
+            6'd36: rom_data = 32'h0082E333; // OR   x6, x5, x8       (overlay RX byte)
+            6'd37: rom_data = 32'h00612223; // SW   x6, 4(x2)        (write LED)
+            6'd38: rom_data = 32'h00612423; // SW   x6, 8(x2)        (write 7-Seg)
+            6'd39: rom_data = 32'h0081A283; // LW   x5, 8(x3)        (UART_STAT)
+            6'd40: rom_data = 32'h0012F293; // ANDI x5, x5, 1        (RX_VALID)
+            6'd41: rom_data = 32'hFC0282E3; // BEQ  x5, x0, main
+            6'd42: rom_data = 32'h0001A403; // LW   x8, 0(x3)        (UART_RX_FIFO)
+            6'd43: rom_data = 32'h0FF47413; // ANDI x8, x8, 255
+            6'd44: rom_data = 32'h00100493; // ADDI x9, x0, 1        (latch RX on LED)
+            6'd45: rom_data = 32'h00040533; // ADD  x10, x8, x0
+            6'd46: rom_data = 32'h008000EF; // JAL  x1, uart_putc    (echo RX -> TX)
+            6'd47: rom_data = 32'hFADFF06F; // JAL  x0, main
+            // Subroutine uart_putc (word 48 = 0xC0)
+            6'd48: rom_data = 32'h0081A283; // LW   x5, 8(x3)        (UART_STAT)
+            6'd49: rom_data = 32'h0082F293; // ANDI x5, x5, 8        (TX_BUSY)
+            6'd50: rom_data = 32'hFE029CE3; // BNE  x5, x0, uart_putc
+            6'd51: rom_data = 32'h00A1A223; // SW   x10, 4(x3)       (UART_TX_FIFO)
+            6'd52: rom_data = 32'h00008067; // JALR x0, 0(x1)        (return)
+            default: rom_data = 32'h00000013; // NOP
+        endcase
+    end
+
+    // Instruction fields
+    wire [6:0] opcode = ir[6:0];
+    wire [3:0] rd     = ir[10:7];
+    wire [2:0] funct3 = ir[14:12];
+    wire [3:0] rs1    = ir[18:15];
+    wire [3:0] rs2    = ir[23:20];
+    wire [6:0] funct7 = ir[31:25];
+    wire [4:0] shamt  = ir[24:20];
+
+    // Sign-extended immediates (RV32I spec)
+    wire [31:0] imm_i = {{20{ir[31]}}, ir[31:20]};
+    wire [31:0] imm_s = {{20{ir[31]}}, ir[31:25], ir[11:7]};
+    wire [31:0] imm_b = {{19{ir[31]}}, ir[31], ir[7], ir[30:25], ir[11:8], 1'b0};
+    wire [31:0] imm_u = {ir[31:12], 12'd0};
+    wire [31:0] imm_j = {{11{ir[31]}}, ir[31], ir[19:12], ir[20], ir[30:21], 1'b0};
+
+    wire [31:0] rs1_val = (rs1 == 4'd0) ? 32'd0 : regs[rs1];
+    wire [31:0] rs2_val = (rs2 == 4'd0) ? 32'd0 : regs[rs2];
+
+    // Combinational ALU
+    wire [31:0] alu_b = (opcode == OP_REG) ? rs2_val : imm_i;
+    wire        is_sub = (opcode == OP_REG) && funct7[5];
+
+    reg [31:0] alu_out;
+    always @(*) begin
+        alu_out = 32'd0;
+        case (funct3)
+            3'b000: alu_out = is_sub ? (rs1_val - alu_b) : (rs1_val + alu_b);
+            3'b001: alu_out = rs1_val << shamt;
+            3'b010: alu_out = ($signed(rs1_val) < $signed(alu_b)) ? 32'd1 : 32'd0;
+            3'b100: alu_out = rs1_val ^ alu_b;
+            3'b101: alu_out = rs1_val >> shamt;
+            3'b110: alu_out = rs1_val | alu_b;
+            3'b111: alu_out = rs1_val & alu_b;
+            default: alu_out = rs1_val + alu_b;
+        endcase
+    end
+
+    // Branch comparator
+    reg branch_taken;
+    always @(*) begin
+        branch_taken = 1'b0;
+        case (funct3)
+            3'b000: branch_taken = (rs1_val == rs2_val);
+            3'b001: branch_taken = (rs1_val != rs2_val);
+            3'b100: branch_taken = ($signed(rs1_val) <  $signed(rs2_val));
+            3'b101: branch_taken = ($signed(rs1_val) >= $signed(rs2_val));
+            default: branch_taken = 1'b0;
+        endcase
+    end
+
+    wire [31:0] pc_plus4 = pc + 32'd4;
+    wire [31:0] mem_addr = (opcode == OP_STORE) ? (rs1_val + imm_s) : (rs1_val + imm_i);
+
+    always @(posedge clk) begin
+        if (rst) begin
+            state     <= S_FETCH;
+            pc        <= 32'd0;
+            ir        <= 32'h0000_0013;
+            bus_addr  <= 32'd0;
+            bus_wdata <= 32'd0;
+            bus_we    <= 1'b0;
+            bus_re    <= 1'b0;
+            regs[0]   <= 32'd0;
+        end else begin
+            bus_we <= 1'b0;
+            bus_re <= 1'b0;
+
+            case (state)
+                S_FETCH: begin
+                    ir    <= rom_data;
+                    state <= S_EXEC;
+                end
+
+                S_EXEC: begin
+                    case (opcode)
+                        OP_LUI: begin
+                            if (rd != 4'd0) regs[rd] <= imm_u;
+                            pc    <= pc_plus4;
+                            state <= S_FETCH;
+                        end
+
+                        OP_AUIPC: begin
+                            if (rd != 4'd0) regs[rd] <= pc + imm_u;
+                            pc    <= pc_plus4;
+                            state <= S_FETCH;
+                        end
+
+                        OP_JAL: begin
+                            if (rd != 4'd0) regs[rd] <= pc_plus4;
+                            pc    <= pc + imm_j;
+                            state <= S_FETCH;
+                        end
+
+                        OP_JALR: begin
+                            if (rd != 4'd0) regs[rd] <= pc_plus4;
+                            pc    <= (rs1_val + imm_i) & 32'hFFFF_FFFE;
+                            state <= S_FETCH;
+                        end
+
+                        OP_BRANCH: begin
+                            pc    <= branch_taken ? (pc + imm_b) : pc_plus4;
+                            state <= S_FETCH;
+                        end
+
+                        OP_IMM, OP_REG: begin
+                            if (rd != 4'd0) regs[rd] <= alu_out;
+                            pc    <= pc_plus4;
+                            state <= S_FETCH;
+                        end
+
+                        OP_LOAD: begin
+                            bus_addr <= mem_addr;
+                            bus_re   <= 1'b1;
+                            state    <= S_MEM;
+                        end
+
+                        OP_STORE: begin
+                            bus_addr  <= mem_addr;
+                            bus_wdata <= rs2_val;
+                            bus_we    <= 1'b1;
+                            state     <= S_MEM;
+                        end
+
+                        default: begin
+                            pc    <= pc_plus4;
+                            state <= S_FETCH;
+                        end
+                    endcase
+                end
+
+                S_MEM: begin
+                    if (opcode == OP_LOAD && rd != 4'd0) begin
+                        regs[rd] <= bus_rdata;
+                    end
+                    pc    <= pc_plus4;
+                    state <= S_FETCH;
+                end
+
+                default: begin
+                    state <= S_FETCH;
+                end
+            endcase
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/axi_periph_bus.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// AXI-Lite-Style Peripheral Hub for MicroBlaze-V Basys 3 SoC
+//   0x4000_0000 : AXI GPIO Inputs  [R]  {12'd0, btnR, btnL, btnD, btnU, sw[15:0]}
+//   0x4000_0004 : AXI GPIO LEDs    [RW] led[15:0]
+//   0x4000_0008 : AXI GPIO 7-Seg   [RW] 4-digit hex display value [15:0]
+//   0x4060_0000 : AXI Uartlite RX  [R]  {24'd0, rx_byte} (read clears RX_VALID)
+//   0x4060_0004 : AXI Uartlite TX  [W]  write byte to transmit 115200 8N1 on RsTx
+//   0x4060_0008 : AXI Uartlite STAT[R]  {28'd0, tx_busy, ~tx_busy, 1'b0, rx_valid}
+//   0x41C0_0000 : AXI Timer Count  [R]  32-bit free-running cycle counter
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module axi_periph_bus #(
+    parameter integer CLKS_PER_BIT = 868,
+    parameter integer SEG_SCAN_BIT = 14
+)(
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        mmcm_locked,
+    input  wire [31:0] bus_addr,
+    input  wire [31:0] bus_wdata,
+    input  wire        bus_we,
+    input  wire        bus_re,
+    output reg  [31:0] bus_rdata,
+    input  wire [15:0] sw,
+    input  wire        btnU,
+    input  wire        btnD,
+    input  wire        btnL,
+    input  wire        btnR,
+    output wire [15:0] led,
+    output reg  [6:0]  seg,
+    output wire        dp,
+    output reg  [3:0]  an,
+    input  wire        RsRx,
+    output reg         RsTx
+);
+    // ------------------------------------------------------------------------
+    // 1. AXI GPIO Registers + AXI Timer
+    // ------------------------------------------------------------------------
+    reg [15:0] led_reg     = 16'h0000;
+    reg [15:0] seg_val_reg = 16'h0000;
+    reg [31:0] timer_cnt   = 32'd0;
+
+    assign led = led_reg;
+
+    // ------------------------------------------------------------------------
+    // 2. AXI Uartlite TX Engine (115200 8N1)
+    // ------------------------------------------------------------------------
+    reg        tx_busy  = 1'b0;
+    reg [9:0]  tx_shift = 10'h3FF;
+    reg [3:0]  tx_bit   = 4'd0;
+    reg [10:0] tx_cnt   = 11'd0;
+
+    // ------------------------------------------------------------------------
+    // 3. AXI Uartlite RX Engine (115200 8N1 + 2-FF CDC Synchronizer)
+    // ------------------------------------------------------------------------
+    localparam [1:0] RX_IDLE  = 2'd0;
+    localparam [1:0] RX_START = 2'd1;
+    localparam [1:0] RX_DATA  = 2'd2;
+    localparam [1:0] RX_STOP  = 2'd3;
+
+    reg        rx_s1    = 1'b1;
+    reg        rx_s2    = 1'b1;
+    reg [1:0]  rx_state = RX_IDLE;
+    reg [10:0] rx_cnt   = 11'd0;
+    reg [2:0]  rx_bit   = 3'd0;
+    reg [7:0]  rx_shift = 8'd0;
+    reg [7:0]  rx_data  = 8'd0;
+    reg        rx_valid = 1'b0;
+
+    // ------------------------------------------------------------------------
+    // 4. Bus Read Multiplexer (combinational, zero-latch)
+    // ------------------------------------------------------------------------
+    always @(*) begin
+        bus_rdata = 32'd0;
+        case (bus_addr)
+            32'h4000_0000: bus_rdata = {12'd0, btnR, btnL, btnD, btnU, sw};
+            32'h4000_0004: bus_rdata = {16'd0, led_reg};
+            32'h4000_0008: bus_rdata = {16'd0, seg_val_reg};
+            32'h4060_0000: bus_rdata = {24'd0, rx_data};
+            32'h4060_0008: bus_rdata = {28'd0, tx_busy, ~tx_busy, 1'b0, rx_valid};
+            32'h41C0_0000: bus_rdata = timer_cnt;
+            default:       bus_rdata = 32'd0;
+        endcase
+    end
+
+    // ------------------------------------------------------------------------
+    // 5. Synchronous Peripheral State Updates
+    // ------------------------------------------------------------------------
+    wire uart_tx_wr = bus_we && (bus_addr == 32'h4060_0004);
+    wire uart_rx_rd = bus_re && (bus_addr == 32'h4060_0000);
+
+    always @(posedge clk) begin
+        if (rst) begin
+            led_reg     <= 16'h0000;
+            seg_val_reg <= 16'h0000;
+            timer_cnt   <= 32'd0;
+            RsTx        <= 1'b1;
+            tx_busy     <= 1'b0;
+            tx_shift    <= 10'h3FF;
+            tx_bit      <= 4'd0;
+            tx_cnt      <= 11'd0;
+            rx_s1       <= 1'b1;
+            rx_s2       <= 1'b1;
+            rx_state    <= RX_IDLE;
+            rx_cnt      <= 11'd0;
+            rx_bit      <= 3'd0;
+            rx_shift    <= 8'd0;
+            rx_data     <= 8'd0;
+            rx_valid    <= 1'b0;
+        end else begin
+            timer_cnt <= timer_cnt + 32'd1;
+
+            // AXI GPIO Writes
+            if (bus_we) begin
+                if (bus_addr == 32'h4000_0004) begin
+                    led_reg <= bus_wdata[15:0];
+                end else if (bus_addr == 32'h4000_0008) begin
+                    seg_val_reg <= bus_wdata[15:0];
+                end
+            end
+
+            // AXI Uartlite TX FSM
+            if (!tx_busy) begin
+                RsTx <= 1'b1;
+                if (uart_tx_wr) begin
+                    tx_busy  <= 1'b1;
+                    tx_shift <= {1'b1, bus_wdata[7:0], 1'b0}; // Stop, D7..D0, Start
+                    RsTx     <= 1'b0;                         // Drive start bit immediately
+                    tx_bit   <= 4'd0;
+                    tx_cnt   <= CLKS_PER_BIT - 1;
+                end
+            end else begin
+                if (tx_cnt == 11'd0) begin
+                    if (tx_bit == 4'd9) begin
+                        tx_busy <= 1'b0;
+                        RsTx    <= 1'b1;
+                    end else begin
+                        tx_bit   <= tx_bit + 4'd1;
+                        tx_shift <= {1'b1, tx_shift[9:1]};
+                        RsTx     <= tx_shift[1];
+                        tx_cnt   <= CLKS_PER_BIT - 1;
+                    end
+                end else begin
+                    tx_cnt <= tx_cnt - 11'd1;
+                end
+            end
+
+            // AXI Uartlite RX 2-FF Synchronizer + FSM
+            rx_s1 <= RsRx;
+            rx_s2 <= rx_s1;
+
+            if (uart_rx_rd) begin
+                rx_valid <= 1'b0;
+            end
+
+            case (rx_state)
+                RX_IDLE: begin
+                    if (rx_s2 == 1'b0) begin
+                        rx_state <= RX_START;
+                        rx_cnt   <= (CLKS_PER_BIT >> 1) - 1;
+                    end
+                end
+
+                RX_START: begin
+                    if (rx_cnt == 11'd0) begin
+                        if (rx_s2 == 1'b0) begin
+                            rx_state <= RX_DATA;
+                            rx_bit   <= 3'd0;
+                            rx_cnt   <= CLKS_PER_BIT - 1;
+                        end else begin
+                            rx_state <= RX_IDLE;
+                        end
+                    end else begin
+                        rx_cnt <= rx_cnt - 11'd1;
+                    end
+                end
+
+                RX_DATA: begin
+                    if (rx_cnt == 11'd0) begin
+                        rx_shift[rx_bit] <= rx_s2;
+                        if (rx_bit == 3'd7) begin
+                            rx_state <= RX_STOP;
+                            rx_cnt   <= CLKS_PER_BIT - 1;
+                        end else begin
+                            rx_bit <= rx_bit + 3'd1;
+                            rx_cnt <= CLKS_PER_BIT - 1;
+                        end
+                    end else begin
+                        rx_cnt <= rx_cnt - 11'd1;
+                    end
+                end
+
+                RX_STOP: begin
+                    if (rx_cnt == 11'd0) begin
+                        rx_data  <= rx_shift;
+                        rx_valid <= 1'b1;
+                        rx_state <= RX_IDLE;
+                    end else begin
+                        rx_cnt <= rx_cnt - 11'd1;
+                    end
+                end
+
+                default: begin
+                    rx_state <= RX_IDLE;
+                end
+            endcase
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // 6. Active-Low 4-Digit Multiplexed 7-Segment Display Driver
+    // ------------------------------------------------------------------------
+    reg [15:0] scan_cnt = 16'd0;
+    always @(posedge clk) begin
+        if (rst) begin
+            scan_cnt <= 16'd0;
+        end else begin
+            scan_cnt <= scan_cnt + 16'd1;
+        end
+    end
+
+    wire [1:0] digit_sel = scan_cnt[SEG_SCAN_BIT + 1 : SEG_SCAN_BIT];
+    reg  [3:0] cur_hex;
+
+    always @(*) begin
+        an      = 4'b1111;
+        cur_hex = seg_val_reg[3:0];
+        case (digit_sel)
+            2'd0: begin an = 4'b1110; cur_hex = seg_val_reg[3:0];   end
+            2'd1: begin an = 4'b1101; cur_hex = seg_val_reg[7:4];   end
+            2'd2: begin an = 4'b1011; cur_hex = seg_val_reg[11:8];  end
+            2'd3: begin an = 4'b0111; cur_hex = seg_val_reg[15:12]; end
+            default: begin an = 4'b1111; cur_hex = 4'h0; end
+        endcase
+    end
+
+    // Active-low decimal point indicates MMCM locked on digit 3
+    assign dp = (digit_sel == 2'd3) ? (~mmcm_locked) : 1'b1;
+
+    always @(*) begin
+        case (cur_hex)
+            4'h0: seg = 7'b100_0000;
+            4'h1: seg = 7'b111_1001;
+            4'h2: seg = 7'b010_0100;
+            4'h3: seg = 7'b011_0000;
+            4'h4: seg = 7'b001_1001;
+            4'h5: seg = 7'b001_0010;
+            4'h6: seg = 7'b000_0010;
+            4'h7: seg = 7'b111_1000;
+            4'h8: seg = 7'b000_0000;
+            4'h9: seg = 7'b001_0000;
+            4'hA: seg = 7'b000_1000;
+            4'hB: seg = 7'b000_0011;
+            4'hC: seg = 7'b100_0110;
+            4'hD: seg = 7'b010_0001;
+            4'hE: seg = 7'b000_0110;
+            4'hF: seg = 7'b000_1110;
+            default: seg = 7'b111_1111;
+        endcase
+    end
+endmodule
+`
+      },
+      {
+        path: 'constrs/basys3_microblaze_v.xdc',
+        type: 'xdc',
+        content: `## Digilent Basys 3 (xc7a35tcpg236-1) Master XDC - MicroBlaze-V Preset RV32I SoC
+## 100 MHz System Clock
+set_property -dict { PACKAGE_PIN W5   IOSTANDARD LVCMOS33 } [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+## Pushbuttons (btnC = System Reset, btnU/D/L/R = AXI GPIO Inputs)
+set_property -dict { PACKAGE_PIN U18  IOSTANDARD LVCMOS33 } [get_ports btnC]
+set_property -dict { PACKAGE_PIN T18  IOSTANDARD LVCMOS33 } [get_ports btnU]
+set_property -dict { PACKAGE_PIN U17  IOSTANDARD LVCMOS33 } [get_ports btnD]
+set_property -dict { PACKAGE_PIN W19  IOSTANDARD LVCMOS33 } [get_ports btnL]
+set_property -dict { PACKAGE_PIN T17  IOSTANDARD LVCMOS33 } [get_ports btnR]
+
+## 16 Slide Switches (AXI GPIO Channel 1)
+set_property -dict { PACKAGE_PIN V17  IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
+set_property -dict { PACKAGE_PIN V16  IOSTANDARD LVCMOS33 } [get_ports {sw[1]}]
+set_property -dict { PACKAGE_PIN W16  IOSTANDARD LVCMOS33 } [get_ports {sw[2]}]
+set_property -dict { PACKAGE_PIN W17  IOSTANDARD LVCMOS33 } [get_ports {sw[3]}]
+set_property -dict { PACKAGE_PIN W15  IOSTANDARD LVCMOS33 } [get_ports {sw[4]}]
+set_property -dict { PACKAGE_PIN V15  IOSTANDARD LVCMOS33 } [get_ports {sw[5]}]
+set_property -dict { PACKAGE_PIN W14  IOSTANDARD LVCMOS33 } [get_ports {sw[6]}]
+set_property -dict { PACKAGE_PIN W13  IOSTANDARD LVCMOS33 } [get_ports {sw[7]}]
+set_property -dict { PACKAGE_PIN V2   IOSTANDARD LVCMOS33 } [get_ports {sw[8]}]
+set_property -dict { PACKAGE_PIN T3   IOSTANDARD LVCMOS33 } [get_ports {sw[9]}]
+set_property -dict { PACKAGE_PIN T2   IOSTANDARD LVCMOS33 } [get_ports {sw[10]}]
+set_property -dict { PACKAGE_PIN R3   IOSTANDARD LVCMOS33 } [get_ports {sw[11]}]
+set_property -dict { PACKAGE_PIN W2   IOSTANDARD LVCMOS33 } [get_ports {sw[12]}]
+set_property -dict { PACKAGE_PIN U1   IOSTANDARD LVCMOS33 } [get_ports {sw[13]}]
+set_property -dict { PACKAGE_PIN T1   IOSTANDARD LVCMOS33 } [get_ports {sw[14]}]
+set_property -dict { PACKAGE_PIN R2   IOSTANDARD LVCMOS33 } [get_ports {sw[15]}]
+
+## 16 Discrete LEDs (AXI GPIO Output)
+set_property -dict { PACKAGE_PIN U16  IOSTANDARD LVCMOS33 } [get_ports {led[0]}]
+set_property -dict { PACKAGE_PIN E19  IOSTANDARD LVCMOS33 } [get_ports {led[1]}]
+set_property -dict { PACKAGE_PIN U19  IOSTANDARD LVCMOS33 } [get_ports {led[2]}]
+set_property -dict { PACKAGE_PIN V19  IOSTANDARD LVCMOS33 } [get_ports {led[3]}]
+set_property -dict { PACKAGE_PIN W18  IOSTANDARD LVCMOS33 } [get_ports {led[4]}]
+set_property -dict { PACKAGE_PIN U15  IOSTANDARD LVCMOS33 } [get_ports {led[5]}]
+set_property -dict { PACKAGE_PIN U14  IOSTANDARD LVCMOS33 } [get_ports {led[6]}]
+set_property -dict { PACKAGE_PIN V14  IOSTANDARD LVCMOS33 } [get_ports {led[7]}]
+set_property -dict { PACKAGE_PIN V13  IOSTANDARD LVCMOS33 } [get_ports {led[8]}]
+set_property -dict { PACKAGE_PIN V3   IOSTANDARD LVCMOS33 } [get_ports {led[9]}]
+set_property -dict { PACKAGE_PIN W3   IOSTANDARD LVCMOS33 } [get_ports {led[10]}]
+set_property -dict { PACKAGE_PIN U3   IOSTANDARD LVCMOS33 } [get_ports {led[11]}]
+set_property -dict { PACKAGE_PIN P3   IOSTANDARD LVCMOS33 } [get_ports {led[12]}]
+set_property -dict { PACKAGE_PIN N3   IOSTANDARD LVCMOS33 } [get_ports {led[13]}]
+set_property -dict { PACKAGE_PIN P1   IOSTANDARD LVCMOS33 } [get_ports {led[14]}]
+set_property -dict { PACKAGE_PIN L1   IOSTANDARD LVCMOS33 } [get_ports {led[15]}]
+
+## 7-Segment Display Cathodes & Anodes (Active-LOW)
+set_property -dict { PACKAGE_PIN W7   IOSTANDARD LVCMOS33 } [get_ports {seg[0]}]
+set_property -dict { PACKAGE_PIN W6   IOSTANDARD LVCMOS33 } [get_ports {seg[1]}]
+set_property -dict { PACKAGE_PIN U8   IOSTANDARD LVCMOS33 } [get_ports {seg[2]}]
+set_property -dict { PACKAGE_PIN V8   IOSTANDARD LVCMOS33 } [get_ports {seg[3]}]
+set_property -dict { PACKAGE_PIN U5   IOSTANDARD LVCMOS33 } [get_ports {seg[4]}]
+set_property -dict { PACKAGE_PIN V5   IOSTANDARD LVCMOS33 } [get_ports {seg[5]}]
+set_property -dict { PACKAGE_PIN U7   IOSTANDARD LVCMOS33 } [get_ports {seg[6]}]
+set_property -dict { PACKAGE_PIN V7   IOSTANDARD LVCMOS33 } [get_ports dp]
+set_property -dict { PACKAGE_PIN U2   IOSTANDARD LVCMOS33 } [get_ports {an[0]}]
+set_property -dict { PACKAGE_PIN U4   IOSTANDARD LVCMOS33 } [get_ports {an[1]}]
+set_property -dict { PACKAGE_PIN V4   IOSTANDARD LVCMOS33 } [get_ports {an[2]}]
+set_property -dict { PACKAGE_PIN W4   IOSTANDARD LVCMOS33 } [get_ports {an[3]}]
+
+## USB-RS232 UART Interface (AXI Uartlite 115200 8N1)
+set_property -dict { PACKAGE_PIN B18  IOSTANDARD LVCMOS33 } [get_ports RsRx]
+set_property -dict { PACKAGE_PIN A18  IOSTANDARD LVCMOS33 } [get_ports RsTx]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_microblaze_v_soc.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench for MicroBlaze-V Preset RV32I Mini SoC
+// Verifies:
+//   1) RV32I boot from ROM & immediate switch -> LED / 7-seg mirror
+//   2) Full AXI Uartlite boot banner "MB-V OK\\r\\n" on RsTx
+//   3) Live AXI GPIO switch tracking in main firmware loop
+//   4) UART RX ('Z' = 0x5A) -> AXI Uartlite TX echo + LED[7:0] update
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_microblaze_v_soc;
+    localparam integer SIM_CLKS_PER_BIT = 8;
+    localparam integer BIT_NS           = SIM_CLKS_PER_BIT * 10;
+
+    reg         clk;
+    reg         btnC;
+    reg  [15:0] sw;
+    reg         btnU;
+    reg         btnD;
+    reg         btnL;
+    reg         btnR;
+    wire [15:0] led;
+    wire [6:0]  seg;
+    wire        dp;
+    wire [3:0]  an;
+    reg         RsRx;
+    wire        RsTx;
+
+    reg  [7:0]  rx_cap;
+    reg  [7:0]  expected_banner [0:8];
+    integer     idx;
+    integer     bit_i;
+    integer     wait_c;
+    integer     err_cnt;
+
+    microblaze_v_preset_wrapper #(
+        .UART_CLKS_PER_BIT(SIM_CLKS_PER_BIT),
+        .SEG_SCAN_BIT     (2)
+    ) dut (
+        .clk  (clk),
+        .btnC (btnC),
+        .sw   (sw),
+        .btnU (btnU),
+        .btnD (btnD),
+        .btnL (btnL),
+        .btnR (btnR),
+        .led  (led),
+        .seg  (seg),
+        .dp   (dp),
+        .an   (an),
+        .RsRx (RsRx),
+        .RsTx (RsTx)
+    );
+
+    always #5 clk = ~clk; // 100 MHz clock
+
+    task capture_uart_tx;
+        output [7:0] byte_out;
+        begin
+            byte_out = 8'h00;
+            wait_c   = 0;
+            // Wait for start bit falling edge (RsTx == 0)
+            while (RsTx === 1'b1 && wait_c < 2000) begin
+                @(posedge clk);
+                wait_c = wait_c + 1;
+            end
+            // Move to center of start bit, then sample 8 data bits LSB-first
+            #(BIT_NS / 2);
+            for (bit_i = 0; bit_i < 8; bit_i = bit_i + 1) begin
+                #(BIT_NS);
+                byte_out[bit_i] = RsTx;
+            end
+            // Wait through stop bit center
+            #(BIT_NS);
+        end
+    endtask
+
+    task send_uart_rx;
+        input [7:0] data;
+        begin
+            RsRx = 1'b0; // start bit
+            #(BIT_NS);
+            for (bit_i = 0; bit_i < 8; bit_i = bit_i + 1) begin
+                RsRx = data[bit_i];
+                #(BIT_NS);
+            end
+            RsRx = 1'b1; // stop bit
+            #(BIT_NS);
+        end
+    endtask
+
+    initial begin
+        $dumpfile("tb_microblaze_v_soc.vcd");
+        $dumpvars(0, tb_microblaze_v_soc);
+
+        expected_banner[0] = 8'h4D; // 'M'
+        expected_banner[1] = 8'h42; // 'B'
+        expected_banner[2] = 8'h2D; // '-'
+        expected_banner[3] = 8'h56; // 'V'
+        expected_banner[4] = 8'h20; // ' '
+        expected_banner[5] = 8'h4F; // 'O'
+        expected_banner[6] = 8'h4B; // 'K'
+        expected_banner[7] = 8'h0D; // CR
+        expected_banner[8] = 8'h0A; // LF
+
+        clk     = 1'b0;
+        btnC    = 1'b1;
+        sw      = 16'hA53C;
+        btnU    = 1'b0;
+        btnD    = 1'b0;
+        btnL    = 1'b0;
+        btnR    = 1'b0;
+        RsRx    = 1'b1;
+        rx_cap  = 8'h00;
+        err_cnt = 0;
+
+        // Release reset
+        #40;
+        btnC = 1'b0;
+
+        // 1. Capture and verify all 9 bytes of RV32I boot banner "MB-V OK\\r\\n"
+        for (idx = 0; idx < 9; idx = idx + 1) begin
+            capture_uart_tx(rx_cap);
+            if (rx_cap !== expected_banner[idx]) begin
+                $display("FAIL [BANNER %0d]: expected 0x%02h, got 0x%02h", idx, expected_banner[idx], rx_cap);
+                err_cnt = err_cnt + 1;
+            end
+        end
+        if (err_cnt == 0) begin
+            $display("PASS [BOOT UART]: Verified full 9-byte RV32I boot banner 'MB-V OK\\\\r\\\\n'.");
+        end
+
+        // 2. Verify boot switch mirror on led[15:0] and live main-loop GPIO update
+        if (led !== 16'hA53C) begin
+            $display("FAIL [GPIO BOOT]: expected led=0xA53C, got 0x%04h", led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [GPIO BOOT]: Initial sw=0xA53C reflected on led=0x%04h (an=%b seg=%b).", led, an, seg);
+        end
+
+        sw = 16'h1234;
+        #800;
+        if (led !== 16'h1234) begin
+            $display("FAIL [GPIO LOOP]: expected led=0x1234, got 0x%04h", led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [GPIO LOOP]: Live main loop updated led=0x%04h.", led);
+        end
+
+        // 3. Send 'Z' (0x5A) over RsRx and verify RV32I firmware echoes 'Z' on RsTx & sets led[7:0]=0x5A
+        send_uart_rx(8'h5A);
+        capture_uart_tx(rx_cap);
+        #400;
+        if (rx_cap !== 8'h5A) begin
+            $display("FAIL [UART ECHO]: expected echoed 'Z' (0x5A), got 0x%02h", rx_cap);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [UART ECHO]: RV32I echoed 'Z' (0x%02h) over AXI Uartlite.", rx_cap);
+        end
+
+        if (led !== 16'h125A) begin
+            $display("FAIL [UART LED]: expected led=0x125A (sw[15:8] + RX 'Z'), got 0x%04h", led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [UART LED]: LED updated to 0x%04h with received byte.", led);
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL MICROBLAZE-V BASYS3 SOC TESTS PASSED ===");
+        end else begin
+            $display("=== MICROBLAZE-V SOC TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #40;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
   }
 ];
 

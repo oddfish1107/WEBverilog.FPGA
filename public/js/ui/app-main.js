@@ -44,12 +44,18 @@ import {
   DEFAULT_DEMO_PROJECT_ID,
   getDemoProjectById,
 } from '../examples/demo-projects.js';
+import { ProjectWorkspaceStore } from '../core/project-store.js';
+import { VivadoStartPage } from './start-page.js';
+import {
+  openManageIpModal,
+  openCustomizeIpModal,
+} from './manage-ip-studio.js';
 import { VivadoContextMenu } from './vivado-context-menu.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
-const ALL_SOURCE_GROUP_KEYS = ['design', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
-const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|txt)$/i;
+const ALL_SOURCE_GROUP_KEYS = ['design', 'ip', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
+const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|txt|xci|veo)$/i;
 
 /* ----------------------------------------------------------------------------
  * Utility Helpers
@@ -103,14 +109,33 @@ function cloneDemoProject(demo) {
   };
 }
 
+function downloadBinaryFile(filename, uint8Array, mime = 'application/zip') {
+  const blob = new Blob([uint8Array], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 300);
+}
+
 function getFileCategory(file) {
-  if (file.type === 'xdc' || file.path.toLowerCase().endsWith('.xdc')) return 'xdc';
-  if (file.type === 'sim' || /(^|\/)(sim\/|tb_)/i.test(file.path)) return 'sim';
+  const lower = String(file?.path || '').toLowerCase();
+  if (file?.type === 'ip' || lower.endsWith('.xci')) return 'ip';
+  if (file?.type === 'ip_template' || lower.endsWith('.veo')) return 'ip_template';
+  if (file?.type === 'xdc' || lower.endsWith('.xdc')) return 'xdc';
+  if (file?.type === 'sim' || /(^|\/)(sim\/|tb_)/i.test(lower)) return 'sim';
   return 'verilog';
 }
 
 function detectImportCategory(fileName) {
   const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.xci')) return 'ip';
+  if (lower.endsWith('.veo')) return 'ip_template';
   if (lower.endsWith('.xdc')) return 'xdc';
   if (/(^|\/)(sim\/|tb_)|_tb\.|testbench/i.test(lower)) return 'sim';
   return 'verilog';
@@ -176,6 +201,9 @@ class VivadoWebStudioApp {
     this.pmodInspector = null;
     this.jitSim = null;
     this.contextMenu = null;
+    this.projectStore = new ProjectWorkspaceStore();
+    this.startPage = null;
+    this.inStartPage = false;
 
     // Editor DOM refs
     this.editorTextarea = null;
@@ -197,12 +225,32 @@ class VivadoWebStudioApp {
     this._bindResizers();
     this._bindKeyboardShortcuts();
     this._initContextMenu();
+    this._initStartPage();
 
-    // Load default project (restoring local edits if present)
-    this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
+    // Detect hybrid backend & initialize persistent projects/ workspace store
+    await this._detectBackendAndWs();
+    await this.projectStore.init({
+      backendAvailable: this.backendInfo?.available === true,
+      backendBaseUrl: '',
+    });
 
-    // Detect hybrid backend & attach optional WebSocket log stream
-    this._detectBackendAndWs();
+    // Check optional URL query param (?demo=... or ?ide=1), otherwise show Vivado 2025.2 Start Page
+    const params = new URLSearchParams(window.location.search || '');
+    const requestedDemo = params.get('demo');
+    const requestedProject = params.get('project');
+    if (requestedProject && this.projectStore.getProject(requestedProject)) {
+      this.openWorkspaceProject(this.projectStore.getProject(requestedProject));
+    } else if (requestedDemo) {
+      this.loadProjectById(requestedDemo, { tryLocalStorage: true });
+      this.hideStartPage();
+    } else if (params.get('ide') === '1') {
+      this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
+      this.hideStartPage();
+    } else {
+      // Pre-load default project into memory cleanly, then display the authentic Vivado Start Page
+      this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
+      this.showStartPage();
+    }
 
     // Print authentic Vivado 2025.2 startup banner in Tcl Console
     this.tclConsole?.print(
@@ -214,11 +262,299 @@ class VivadoWebStudioApp {
       'info'
     );
     this.tclConsole?.print(
+      `  **** Workspace Storage: ${this.projectStore.getStorageInfo().storageDir} (${this.projectStore.listProjects().length} saved project(s))`,
+      'info'
+    );
+    this.tclConsole?.print(
       '  **** Type "help" for Tcl commands, or click Run Synthesis / Open Hardware Manager in Flow Navigator.',
       'info'
     );
 
-    this._setStatusHint('Ready — Select a flow step in Flow Navigator or switch demo projects in the top bar.');
+    this._setStatusHint('Ready — Create/Open a project from Start Page, or run any Vivado flow step.');
+  }
+
+  /* --------------------------------------------------------------------------
+   * Vivado 2025.2 Start Page & Multi-Project Workspace Lifecycle
+   * ------------------------------------------------------------------------ */
+  _initStartPage() {
+    const container = $('vivado-start-page');
+    const modalRoot = $('vivado-modal-root');
+    if (!container || !modalRoot) return;
+
+    this.startPage = new VivadoStartPage(container, modalRoot, {
+      getProjects: () => this.projectStore.listProjects(),
+      getDemos: () => DEMO_PROJECTS,
+      getStorageInfo: () => this.projectStore.getStorageInfo(),
+      onOpenProject: async (projectId) => {
+        const proj = this.projectStore.getProject(projectId);
+        if (proj) {
+          this.openWorkspaceProject(proj);
+          return;
+        }
+        const demo = getDemoProjectById(projectId);
+        if (demo) {
+          this.loadProjectById(demo.id, { tryLocalStorage: true });
+          this.hideStartPage();
+        }
+      },
+      onCreateProject: async (spec) => {
+        const created = await this.projectStore.createProject(spec);
+        this.openWorkspaceProject(created);
+        this.tclConsole?.print(`INFO: [Project] Created project "${created.name}" in ${created.locationPath || `projects/${created.id}`}.`, 'info');
+      },
+      onCloneExample: async (demoId, newName, demoObj) => {
+        const demo = demoObj || getDemoProjectById(demoId) || DEMO_PROJECTS[0];
+        const cloned = cloneDemoProject(demo);
+        const created = await this.projectStore.createProject({
+          name: newName || demo.name,
+          title: newName || demo.title,
+          description: demo.description,
+          topModule: demo.topModule,
+          simTop: demo.simTop,
+          recommendedTurbo: demo.recommendedTurbo,
+          files: cloned.files,
+        });
+        this.openWorkspaceProject(created);
+        this.tclConsole?.print(`INFO: [Project] Created example copy "${created.name}" from "${demo.id}".`, 'info');
+      },
+      onRenameProject: async (id, nextName) => {
+        await this.projectStore.renameProject(id, nextName);
+        if (this.project?.id === id) {
+          this.project.name = nextName;
+          this._renderAllProjectViews();
+        }
+        this._refreshStartPageProjects();
+      },
+      onDuplicateProject: async (id) => {
+        const dup = await this.projectStore.duplicateProject(id);
+        this._refreshStartPageProjects();
+        if (dup) {
+          this.tclConsole?.print(`INFO: [Project] Duplicated project -> "${dup.name}".`, 'info');
+        }
+      },
+      onDeleteProject: async (id) => {
+        await this.projectStore.deleteProject(id);
+        this._refreshStartPageProjects();
+      },
+      onExportProjectZip: async (id) => {
+        const exp = this.projectStore.exportProjectZip(id);
+        if (exp?.bytes) {
+          downloadBinaryFile(exp.filename, exp.bytes, 'application/zip');
+          this._setStatusHint(`Exported Vivado project archive: ${exp.filename}`);
+        }
+      },
+      onExportWorkspaceZip: async () => {
+        await this.backupAllProjectsToZip();
+      },
+      onImportDrop: async (dataTransfer) => {
+        await this.restoreWorkspaceFromDrop(dataTransfer);
+      },
+      onImportFiles: async (fileList) => {
+        await this.restoreWorkspaceFromFileList(fileList);
+      },
+      onOpenLocalFolder: async () => {
+        await this.linkAndImportLocalFolder();
+      },
+      onLinkLocalFolder: async () => {
+        await this.linkAndImportLocalFolder();
+      },
+      onOpenManageIp: () => {
+        this._openIpCatalog();
+      },
+      onOpenHardwareManager: () => {
+        if (!this.project) {
+          this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
+        }
+        this.hideStartPage();
+        this.openHardwareManagerFlow();
+      },
+      onRunTcl: (cmd) => {
+        if (!this.tclConsole) return '';
+        this.tclConsole.execute(cmd);
+        return `Executed: ${cmd}`;
+      },
+    });
+  }
+
+  _refreshStartPageProjects() {
+    this.startPage?.refreshRecentProjects(
+      this.projectStore.listProjects(),
+      this.projectStore.getStorageInfo()
+    );
+  }
+
+  showStartPage() {
+    this.inStartPage = true;
+    $('vivado-app')?.classList.add('is-start-page');
+    this.startPage?.show();
+    this._refreshStartPageProjects();
+    const titleEl = $('window-project-title');
+    if (titleEl) titleEl.textContent = 'Vivado 2025.2';
+    document.title = 'Vivado 2025.2 - Web Studio';
+  }
+
+  hideStartPage() {
+    this.inStartPage = false;
+    $('vivado-app')?.classList.remove('is-start-page');
+    this.startPage?.hide();
+    if (this.project) {
+      const loc = this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`;
+      const titleEl = $('window-project-title');
+      if (titleEl) titleEl.textContent = `${this.project.name} - [${loc}] - Vivado 2025.2 Web Studio`;
+      document.title = `${this.project.name} - Vivado 2025.2 Web Studio`;
+    }
+  }
+
+  closeCurrentProject() {
+    this.virtualBoard?.pause?.();
+    if (this.project && this.projectStore.getProject(this.project.id)) {
+      this.saveProjectToStorage();
+    }
+    this.showStartPage();
+  }
+
+  openWorkspaceProject(projRecord) {
+    if (!projRecord) return;
+    this.project = {
+      ...projRecord,
+      files: (projRecord.files || []).map((f) => ({
+        path: f.path,
+        type: f.type || getFileCategory(f),
+        content: f.content || '',
+        dirty: false,
+      })),
+    };
+
+    this.virtualBoard?.pause?.();
+    this.virtualBoard?.setBitfileLoaded?.(false, '');
+    this.vgaMonitor?.reset?.();
+    this.uartTerminal?.clearScreen?.();
+    this.jitSim = null;
+    this.synthesisResult = null;
+    this.implComplete = false;
+    this.bitstreamReady = false;
+    this.simResult = null;
+    this.messages = [];
+
+    const primaryV = this.project.files.find((f) => getFileCategory(f) === 'verilog') || this.project.files[0];
+    const xdcFile = this.project.files.find((f) => getFileCategory(f) === 'xdc');
+    this.openTabs = [];
+    if (primaryV) this.openTabs.push(primaryV.path);
+    if (xdcFile && xdcFile.path !== primaryV?.path) this.openTabs.push(xdcFile.path);
+    this.activeFilePath = primaryV?.path || null;
+    this.selectedSourcePath = this.activeFilePath;
+
+    const sel = $('demo-project-select');
+    if (sel && getDemoProjectById(this.project.id)) {
+      sel.value = this.project.id;
+    }
+
+    this.hideStartPage();
+    this._refreshStaticAnalysis();
+    this._renderAllProjectViews();
+    this._renderEditorContent();
+    this._renderBlockDesignCanvas();
+    this._updateTopStatusBadge('Ready', 'neutral');
+    this.activateWorkspacePanel('panel-summary');
+    this._setStatusHint(`Opened project "${this.project.name}" (${this.project.files.length} files).`);
+    this.tclConsole?.print(
+      `INFO: [Project] Opened project "${this.project.name}" (${this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`}).`,
+      'info'
+    );
+  }
+
+  async backupAllProjectsToZip() {
+    // Ensure current workspace project is saved before exporting backup
+    if (this.project && this.projectStore.getProject(this.project.id)) {
+      await this.projectStore.saveProject(this.project);
+    }
+    const list = this.projectStore.listProjects();
+    if (list.length === 0 && this.project) {
+      await this.projectStore.saveProject(this.project);
+    }
+    const exp = this.projectStore.exportWorkspaceBackupZip();
+    downloadBinaryFile(exp.filename, exp.bytes, 'application/zip');
+    this._setStatusHint(`Exported portable workspace backup (${exp.filename}) containing ${this.projectStore.listProjects().length} project(s).`);
+    this.tclConsole?.print(`INFO: [Workspace] Exported portable backup "${exp.filename}". Drag and drop onto any new machine to restore.`, 'info');
+  }
+
+  async restoreWorkspaceFromDrop(dataTransfer) {
+    try {
+      const res = await this.projectStore.importFromDataTransfer(dataTransfer);
+      this._refreshStartPageProjects();
+      if (res.importedProjects?.length) {
+        const names = res.importedProjects.map((p) => p.name).join(', ');
+        this._setStatusHint(`Restored ${res.importedProjects.length} project(s): ${names}`);
+        this.tclConsole?.print(`INFO: [Workspace] Restored ${res.importedProjects.length} project(s): ${names}`, 'info');
+        this._openModal(
+          'Workspace Restore Complete',
+          `<p>Successfully restored <strong>${res.importedProjects.length}</strong> project(s) into workspace storage (<code>projects/</code>):</p>` +
+          `<ul>${res.importedProjects.map((p) => `<li><strong>${escapeHtml(p.name)}</strong> (${p.files.length} files)</li>`).join('')}</ul>`,
+          [
+            { label: 'Stay on Start Page' },
+            {
+              label: `Open "${res.importedProjects[0].name}"`,
+              primary: true,
+              onClick: () => this.openWorkspaceProject(res.importedProjects[0]),
+            },
+          ]
+        );
+      } else {
+        this._setStatusHint(res.summary || 'No importable Vivado projects or HDL files detected.');
+      }
+    } catch (err) {
+      this._openModal('Restore Error', `<p>Failed to restore projects: ${escapeHtml(err?.message || String(err))}</p>`, [{ label: 'Close', primary: true }]);
+    }
+  }
+
+  async restoreWorkspaceFromFileList(fileList) {
+    try {
+      const res = await this.projectStore.importFromFileList(fileList);
+      this._refreshStartPageProjects();
+      if (res.importedProjects?.length) {
+        const names = res.importedProjects.map((p) => p.name).join(', ');
+        this._setStatusHint(`Restored ${res.importedProjects.length} project(s): ${names}`);
+        this.tclConsole?.print(`INFO: [Workspace] Restored ${res.importedProjects.length} project(s): ${names}`, 'info');
+        if (res.importedProjects.length === 1 && !this.inStartPage) {
+          this.openWorkspaceProject(res.importedProjects[0]);
+        } else {
+          this._openModal(
+            'Projects Restored',
+            `<p>Restored <strong>${res.importedProjects.length}</strong> project(s) into your workspace:</p>` +
+            `<ul>${res.importedProjects.map((p) => `<li><strong>${escapeHtml(p.name)}</strong> (${p.files.length} files)</li>`).join('')}</ul>`,
+            [
+              { label: 'OK' },
+              {
+                label: `Open "${res.importedProjects[0].name}"`,
+                primary: true,
+                onClick: () => this.openWorkspaceProject(res.importedProjects[0]),
+              },
+            ]
+          );
+        }
+      }
+    } catch (err) {
+      this._openModal('Import Error', `<p>Failed to import files: ${escapeHtml(err?.message || String(err))}</p>`, [{ label: 'Close', primary: true }]);
+    }
+  }
+
+  async linkAndImportLocalFolder() {
+    if (typeof window.showDirectoryPicker === 'function') {
+      try {
+        const res = await this.projectStore.linkLocalProjectsDirectory();
+        this._refreshStartPageProjects();
+        if (res?.ok) {
+          this._setStatusHint(`Linked local folder "${res.dirName}" (${this.projectStore.listProjects().length} projects synced).`);
+          this.tclConsole?.print(`INFO: [Workspace] Linked local projects folder "${res.dirName}".`, 'info');
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          this._openModal('Local Folder Sync', `<p>${escapeHtml(err?.message || String(err))}</p>`, [{ label: 'OK', primary: true }]);
+        }
+      }
+    } else {
+      $('vivado-hidden-restore-input')?.click();
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -626,7 +962,7 @@ class VivadoWebStudioApp {
     );
   }
 
-  saveProjectToStorage() {
+  async saveProjectToStorage() {
     if (!this.project) return;
     this.project.files.forEach((f) => (f.dirty = false));
     try {
@@ -634,9 +970,16 @@ class VivadoWebStudioApp {
     } catch {
       /* ignore quota */
     }
+    try {
+      await this.projectStore.saveProject(this.project);
+      this._refreshStartPageProjects();
+    } catch {
+      /* graceful fallback to localStorage */
+    }
     this._renderEditorTabs();
-    this._setStatusHint(`Project "${this.project.name}" saved to browser workspace.`);
-    this.tclConsole?.print(`INFO: [Project] Saved "${this.project.name}" to workspace storage.`, 'info');
+    const info = this.projectStore.getStorageInfo();
+    this._setStatusHint(`Project "${this.project.name}" saved (${info.mode === 'disk' ? 'projects/ disk' : info.mode === 'linked-folder' ? `folder ${info.linkedDirName}` : 'IndexedDB'}).`);
+    this.tclConsole?.print(`INFO: [Project] Saved "${this.project.name}" to workspace storage (${info.storageDir}).`, 'info');
   }
 
   _getActiveFile() {
@@ -790,8 +1133,9 @@ class VivadoWebStudioApp {
    * ------------------------------------------------------------------------ */
   _renderAllProjectViews() {
     const titleEl = $('window-project-title');
-    if (titleEl && this.project) {
-      titleEl.textContent = `${this.project.name} - [/codespace/WEBverilog.FPGA/${this.project.name}.xpr] - Vivado 2025.2 Web Studio`;
+    if (titleEl && this.project && !this.inStartPage) {
+      const loc = this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`;
+      titleEl.textContent = `${this.project.name} - [${loc}] - Vivado 2025.2 Web Studio`;
     }
     this._renderSourcesTree();
     this._renderEditorTabs();
@@ -810,6 +1154,10 @@ class VivadoWebStudioApp {
     const query = ($('sources-search-input')?.value || '').trim().toLowerCase();
 
     const designFiles = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
+    const ipFiles = this.project.files.filter((f) => {
+      const c = getFileCategory(f);
+      return c === 'ip' || c === 'ip_template';
+    });
     const xdcFiles = this.project.files.filter((f) => getFileCategory(f) === 'xdc');
     const simFiles = this.project.files.filter((f) => getFileCategory(f) === 'sim');
 
@@ -921,8 +1269,27 @@ class VivadoWebStudioApp {
         return renderFileRow(f, '🧪', isSimTop ? 'SIM TOP' : '');
       }).join('');
 
+      const ipRows = ipFiles.map((f) => {
+        if (!matchesQuery(f.path)) return '';
+        const isXci = getFileCategory(f) === 'ip';
+        const isSelected = f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath);
+        return `
+          <div class="sources-node${isSelected ? ' is-selected active' : ''}"
+            data-open-file="${escapeHtml(f.path)}"
+            data-file-path="${escapeHtml(f.path)}"
+            data-file-category="${isXci ? 'ip' : 'ip_template'}"
+            ${isXci ? `data-recustomize-xci="${escapeHtml(f.path)}"` : ''}>
+            <span class="sources-node-label" title="${escapeHtml(f.path)}">${isXci ? '[IP]' : '[VEO]'} ${escapeHtml(f.path)}</span>
+            <span class="sources-node-actions">
+              ${isXci ? `<button type="button" class="vivado-btn sources-set-top-btn" data-customize-xci="${escapeHtml(f.path)}" title="Re-customize IP">Edit IP</button>` : ''}
+              ${renderDeleteBtn(f.path)}
+            </span>
+          </div>`;
+      }).join('');
+
       html =
         makeGroup('design', 'Design Sources', designFiles.length, designRows) +
+        (ipFiles.length > 0 ? makeGroup('ip', 'IP Sources (.xci / .veo)', ipFiles.length, ipRows) : '') +
         makeGroup('constraints', 'Constraints (constrs_1)', xdcFiles.length, xdcRows) +
         makeGroup('sim', 'Simulation Sources (sim_1)', simFiles.length, simRows);
     }
@@ -957,6 +1324,22 @@ class VivadoWebStudioApp {
         e.stopPropagation();
         const modName = btn.getAttribute('data-set-top');
         if (modName) this.setTopModule(modName);
+      });
+    });
+
+    // Inline Re-customize IP buttons & double-click on .xci
+    container.querySelectorAll('[data-customize-xci]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const xciPath = btn.getAttribute('data-customize-xci');
+        if (xciPath) this._openRecustomizeIpByXciPath(xciPath);
+      });
+    });
+    container.querySelectorAll('[data-recustomize-xci]').forEach((el) => {
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        const xciPath = el.getAttribute('data-recustomize-xci');
+        if (xciPath) this._openRecustomizeIpByXciPath(xciPath);
       });
     });
 
@@ -1948,7 +2331,10 @@ class VivadoWebStudioApp {
     this.tclConsole?.print(`launch_simulation -simset sim_1 -top ${this.project.simTop || '(auto)'}`, 'info');
 
     try {
-      const simFiles = this.project.files.filter((f) => getFileCategory(f) !== 'xdc');
+      const simFiles = this.project.files.filter((f) => {
+        const cat = getFileCategory(f);
+        return cat === 'verilog' || cat === 'sim';
+      });
       const res = await runBehavioralSimulation({
         files: simFiles,
         simTop: this.project.simTop,
@@ -2610,19 +2996,86 @@ class VivadoWebStudioApp {
     });
   }
 
+  _applyGeneratedIpArtifacts(artifacts) {
+    if (!artifacts?.verilogContent) return;
+    if (!this.project) {
+      this.loadProjectById(DEFAULT_DEMO_PROJECT_ID, { tryLocalStorage: true });
+    }
+    const upsertFile = (filePath, type, content) => {
+      if (!filePath || typeof content !== 'string') return;
+      const existing = this.project.files.find((f) => f.path === filePath);
+      if (existing) {
+        existing.content = content;
+        existing.type = type;
+        existing.dirty = true;
+      } else {
+        this.project.files.push({ path: filePath, type, content, dirty: true });
+      }
+    };
+
+    upsertFile(artifacts.verilogPath, 'verilog', artifacts.verilogContent);
+    if (artifacts.veoPath && artifacts.veoContent) {
+      upsertFile(artifacts.veoPath, 'ip_template', artifacts.veoContent);
+    }
+    if (artifacts.xciPath && artifacts.xciContent) {
+      upsertFile(artifacts.xciPath, 'ip', artifacts.xciContent);
+    }
+
+    if (this.inStartPage) {
+      this.hideStartPage();
+    }
+    this._refreshStaticAnalysis();
+    this._renderAllProjectViews();
+    this._renderBlockDesignCanvas();
+    this.openFileInEditor(artifacts.verilogPath);
+    this.saveProjectToStorage();
+    this.tclConsole?.print(
+      `INFO: [IP_Flow 19-1706] Generated output products for IP "${artifacts.componentName || artifacts.verilogPath}" (${artifacts.verilogPath}, ${artifacts.veoPath || ''}, ${artifacts.xciPath || ''}).`,
+      'info'
+    );
+  }
+
+  _deleteIpEntry(entry) {
+    if (!this.project || !entry) return;
+    const pathsToRemove = new Set(
+      [entry.xciPath, entry.verilogPath, entry.veoPath].filter(Boolean)
+    );
+    this.project.files = this.project.files.filter((f) => !pathsToRemove.has(f.path));
+    this.openTabs = this.openTabs.filter((p) => !pathsToRemove.has(p));
+    if (pathsToRemove.has(this.activeFilePath)) {
+      this.activeFilePath = this.openTabs[0] || this.project.files[0]?.path || null;
+    }
+    this._refreshStaticAnalysis();
+    this._renderAllProjectViews();
+    this._renderEditorContent();
+    this.saveProjectToStorage();
+    this.tclConsole?.print(`INFO: [IP_Flow] Removed IP "${entry.componentName || entry.xciPath}" from project.`, 'info');
+  }
+
+  _openRecustomizeIpByXciPath(xciPath) {
+    const modalRoot = $('vivado-modal-root');
+    if (!modalRoot || !this.project) return;
+    const xciFile = this.project.files.find((f) => f.path === xciPath);
+    if (!xciFile) return;
+    try {
+      const cfg = JSON.parse(xciFile.content);
+      const ipId = cfg.ipId || cfg.id || 'clk_wiz';
+      openCustomizeIpModal(modalRoot, ipId, cfg, {
+        getProjectFiles: () => this.project?.files || [],
+        onGenerateIp: (artifacts) => this._applyGeneratedIpArtifacts(artifacts),
+      });
+    } catch {
+      this.openFileInEditor(xciPath);
+    }
+  }
+
   _openIpCatalog() {
     const modalRoot = $('vivado-modal-root');
     if (!modalRoot) return;
-    openIpCatalogModal(modalRoot, (ipFile) => {
-      if (!ipFile?.content) return;
-      const path = ipFile.path || `src/${ipFile.name || 'ip_core'}.v`;
-      const existing = this.project.files.find((f) => f.path === path);
-      if (existing) existing.content = ipFile.content;
-      else this.project.files.push({ path, type: 'verilog', content: ipFile.content, dirty: true });
-      this._refreshStaticAnalysis();
-      this._renderBlockDesignCanvas();
-      this.openFileInEditor(path);
-      this.tclConsole?.print(`INFO: [IP Catalog] Generated synthesizable IP core "${path}".`, 'info');
+    openManageIpModal(modalRoot, {
+      getProjectFiles: () => this.project?.files || [],
+      onGenerateIp: (artifacts) => this._applyGeneratedIpArtifacts(artifacts),
+      onDeleteIp: (entry) => this._deleteIpEntry(entry),
     });
   }
 
@@ -2686,6 +3139,19 @@ class VivadoWebStudioApp {
 
   _executeMenuCommand(cmd) {
     switch (cmd) {
+      case 'create-project': return this.startPage?.openCreateProjectWizard();
+      case 'open-project': return this.startPage?.openProjectDialog();
+      case 'open-example-project': return this.startPage?.openExampleProjectDialog(DEMO_PROJECTS);
+      case 'close-project': return this.closeCurrentProject();
+      case 'backup-workspace': return this.backupAllProjectsToZip();
+      case 'restore-workspace': return $('vivado-hidden-restore-input')?.click();
+      case 'export-project-zip': {
+        if (!this.project) return;
+        this.saveProjectToStorage();
+        const exp = this.projectStore.exportProjectZip(this.project.id);
+        if (exp?.bytes) downloadBinaryFile(exp.filename, exp.bytes, 'application/zip');
+        return;
+      }
       case 'new-file': return this._openAddSourceModal('create');
       case 'import-files': return this._openAddSourceModal('import');
       case 'save-project': return this.saveProjectToStorage();
@@ -2801,7 +3267,15 @@ class VivadoWebStudioApp {
     });
 
     // Toolbar buttons
+    $('btn-start-page')?.addEventListener('click', () => this.closeCurrentProject());
     $('btn-new-file')?.addEventListener('click', () => this._openAddSourceModal('create'));
+    $('vivado-hidden-restore-input')?.addEventListener('change', (e) => {
+      const files = e.target?.files;
+      if (files && files.length > 0) {
+        this.restoreWorkspaceFromFileList(files);
+      }
+      if (e.target) e.target.value = '';
+    });
     $('btn-save-project')?.addEventListener('click', () => this.saveProjectToStorage());
     $('btn-run-linter')?.addEventListener('click', () => this.runLinterFlow());
     $('btn-run-sim')?.addEventListener('click', () => this.runSimulationFlow());

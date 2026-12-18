@@ -41,6 +41,18 @@ import {
   buildStandaloneSvgDocument,
 } from '../public/js/ui/schematic-viewer.js';
 import { DEMO_PROJECTS } from '../public/js/examples/demo-projects.js';
+import {
+  ProjectWorkspaceStore,
+  createZipBytes,
+  parseZipBytes,
+  parseVivadoProjectTree,
+} from '../public/js/core/project-store.js';
+import {
+  IP_CATALOG_ITEMS,
+  generateIpArtifacts,
+  renderIpSymbolSvg,
+} from '../public/js/ui/manage-ip-studio.js';
+import { renderStartPageMarkup } from '../public/js/ui/start-page.js';
 import { startVivadoWebServer } from '../server/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -294,9 +306,69 @@ await test('8. Live HTTP Server (/, /vendor/*, /api/health, /api/lint, /api/synt
     assert.equal(rExp.status, 200);
     const expData = await rExp.json();
     assert.equal(expData.ok, true);
+
+    // Verify /api/projects CRUD against projects/ directory
+    const rPut = await fetch(`${base}/api/projects/ci_verify_proj`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'ci_verify_proj',
+        name: 'ci_verify_proj',
+        topModule: 'top',
+        files: tinyV,
+      }),
+    });
+    assert.equal(rPut.status, 200);
+    const rList = await fetch(`${base}/api/projects`);
+    const listData = await rList.json();
+    assert.equal(listData.ok, true);
+    assert.ok(listData.projects.some((p) => p.id === 'ci_verify_proj'));
+    const rDel = await fetch(`${base}/api/projects/ci_verify_proj`, { method: 'DELETE' });
+    assert.equal(rDel.status, 200);
   } finally {
     await srv.close();
   }
+});
+
+// 9. Portable projects/ Store, Pure-JS ZIP Backup/Restore & Start Page / Manage IP Studio
+await test('9. Portable projects/ Store, ZIP Restore, Start Page (No Vivado Store) & 9-IP Catalog', async () => {
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'projects', 'workspace-manifest.json')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'projects', 'README.txt')));
+
+  // Start Page markup must NOT include Vivado Store
+  const spHtml = renderStartPageMarkup({ storageLabel: 'projects/' });
+  assert.ok(spHtml.includes('Quick Start'));
+  assert.ok(spHtml.includes('Manage IP'));
+  assert.ok(spHtml.includes('Recent Projects'));
+  assert.equal(/vivado store/i.test(spHtml), false, 'Vivado Store must be completely removed');
+
+  // Manage IP Catalog: all 9 IP cores generate valid .v, .veo, .xci, and live SVG symbol
+  assert.equal(IP_CATALOG_ITEMS.length, 9);
+  for (const item of IP_CATALOG_ITEMS) {
+    const art = generateIpArtifacts(item.id, item.defaultComponentName, item.defaults);
+    assert.ok(art.verilogContent.includes(`module ${item.defaultComponentName}`), `${item.id}: missing module header`);
+    assert.ok(art.veoContent.includes(item.defaultComponentName), `${item.id}: missing .veo template`);
+    assert.ok(art.xciContent.includes(item.vlnv), `${item.id}: missing .xci VLNV`);
+    const svg = renderIpSymbolSvg(item.defaultComponentName, item.vlnv, art.ports);
+    assert.ok(svg.includes('<svg') && svg.includes('</svg>'), `${item.id}: invalid IP symbol SVG`);
+  }
+
+  // Portable ZIP backup & restore round-trip
+  const store = new ProjectWorkspaceStore();
+  await store.init({ backendAvailable: false });
+  const created = await store.createProject({
+    name: 'portable_demo',
+    topModule: 'top',
+    files: [{ path: 'src/top.v', type: 'verilog', content: 'module top(input a, output b); assign b = a; endmodule' }],
+  });
+  const backup = store.exportWorkspaceBackupZip();
+  assert.ok(backup.bytes instanceof Uint8Array && backup.bytes.length > 100);
+  const unzipped = await parseZipBytes(backup.bytes);
+  const parsedTree = parseVivadoProjectTree(unzipped);
+  assert.ok(parsedTree.projects.some((p) => p.name === created.name), 'ZIP backup must restore project cleanly');
+  const rawZip = createZipBytes([{ path: 'hello.txt', content: 'vivado2025' }]);
+  const rawOut = await parseZipBytes(rawZip);
+  assert.equal(rawOut[0].text, 'vivado2025');
 });
 
 console.log('============================================================================');

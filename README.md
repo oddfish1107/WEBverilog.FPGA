@@ -1,181 +1,162 @@
-<div align="center">
+# WEBverilog.FPGA - Vivado 2025.2 Web IDE & Virtual Digilent Basys 3
 
-# WEBverilog.FPGA — Vivado 2025.2 Web IDE & Virtual Digilent Basys 3
+AMD Artix-7 `xc7a35tcpg236-1` (`cpg236`, `-1`, 100 MHz `W5`) | Cycle-Accurate Virtual Hardware | Zero-Setup 1-Click FPGA Studio
 
-**AMD Artix-7 `xc7a35tcpg236-1` (`cpg236`, `-1`, 100 MHz `W5`) • Cycle-Accurate Virtual Hardware • Zero-Setup 1-Click FPGA Studio**
-
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/oddfish1107/WEBverilog.FPGA?quickstart=1)
-
-[![Live Web IDE (GitHub Pages)](https://img.shields.io/badge/%E2%96%B6%20OPEN%20LIVE%20WEB%20IDE-GitHub%20Pages%20(100%25%20Browser%20WASM)-0078D4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://oddfish1107.github.io/WEBverilog.FPGA/)
-[![CI Verification](https://github.com/oddfish1107/WEBverilog.FPGA/actions/workflows/ci-verify.yml/badge.svg)](https://github.com/oddfish1107/WEBverilog.FPGA/actions/workflows/ci-verify.yml)
-[![Deploy GitHub Pages](https://github.com/oddfish1107/WEBverilog.FPGA/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/oddfish1107/WEBverilog.FPGA/actions/workflows/deploy-pages.yml)
-
-</div>
+- Live Web IDE (GitHub Pages, 100% Browser WebAssembly): https://oddfish1107.github.io/WEBverilog.FPGA/
+- Open in GitHub Codespaces (1-Click Native C++ Engine): https://codespaces.new/oddfish1107/WEBverilog.FPGA?quickstart=1
 
 ---
 
-## Cài Đặt & Khởi Chạy Đúng **1 Lần Bấm Duy Nhất** (True 1-Click Launch)
+## Cài Đặt & Khởi Chạy Đúng 1 Lần Bấm Duy Nhất (True 1-Click Launch)
 
-> **Triết lý thiết kế / Core Philosophy:** Không cài Vivado 80 GB, không gõ lệnh cấu hình phức tạp. **Chỉ đúng 1 lần bấm chuột duy nhất** từ lúc mở dự án đến khi nạp mạch lên kit **Virtual Digilent Basys 3**!  
-> *No 80 GB desktop installer, zero manual CLI steps — literally **1 single click** from zero to a live synthesized Artix-7 FPGA running on a cycle-accurate Virtual Basys 3 board.*
+Triết lý thiết kế: Không cài Vivado 80 GB, không gõ lệnh cấu hình phức tạp. Chỉ cần 1 thao tác duy nhất từ lúc mở dự án đến khi nạp mạch lên bo **Virtual Digilent Basys 3**.
 
-| Cách chạy / Launch Mode | Thao tác duy nhất (1-Click Action) | Tốc độ & Công nghệ / Engine |
+| Cách chạy (Launch Mode) | Thao tác duy nhất (1-Click Action) | Tốc độ & Công nghệ (Engine) |
 | :--- | :--- | :--- |
-| **1. GitHub Codespaces** *(Khuyên dùng / Recommended)* | Bấm nút **Open in GitHub Codespaces** ở trên: Codespace tự cài sẵn C++ `yosys` + `iverilog` + `verilator`, tự bật server cổng `8080` và **tự bung tab trình duyệt Vivado 2025.2 Web IDE** mà không cần gõ bất kỳ lệnh nào! | **Native C++ (`< 0.1s` Synthesis & Sim)** + Auto-Forwarded Browser IDE |
-| **2. GitHub Pages Web App** *(Không cần cài đặt / Zero-Install)* | Mở trực tiếp **[https://oddfish1107.github.io/WEBverilog.FPGA/](https://oddfish1107.github.io/WEBverilog.FPGA/)** trên trình duyệt. | **100% In-Browser WebAssembly** (`@yowasp/yosys` + Pure-JS JIT Sim) |
-| **3. Máy tính cá nhân (Windows / Linux / macOS)** | **Windows:** Nháy đúp **`1_CLICK_VIVADO_WEB.bat`** *(tự cài Node.js LTS qua `winget` nếu máy chưa có, tự cài thư viện và tự mở trình duyệt `http://127.0.0.1:8080`)*.<br>**Linux / macOS / Codespaces:** Chạy **`./1_click_vivado_web.sh`**. | **Local Hybrid Server** (Native C++ EDA nếu có, tự động fallback sang WASM) |
+| **1. GitHub Codespaces** (Khuyên dùng) | Mở link GitHub Codespaces ở trên: Codespace tự cài sẵn C++ `yosys`, `iverilog`, `verilator`, tự bật server cổng `8080` và tự mở trình duyệt Vivado 2025.2 Web IDE. | Native C++ (< 0.1s Synthesis & Simulation) + Auto-Forwarded Browser IDE |
+| **2. GitHub Pages Web App** (Không cần cài đặt) | Mở trực tiếp https://oddfish1107.github.io/WEBverilog.FPGA/ trên trình duyệt (khuyến nghị Chrome / Edge mới nhất). | 100% In-Browser WebAssembly (`@yowasp/yosys` trong Web Worker + Pure-JS JIT Sim) |
+| **3. Máy tính cá nhân (Windows / Linux / macOS)** | **Windows:** Nháy đúp `1_CLICK_VIVADO_WEB.bat` (tự cài Node.js LTS qua `winget` nếu máy chưa có, tự cài thư viện và mở `http://127.0.0.1:8080`). **Linux / macOS:** Chạy `./1_click_vivado_web.sh`. | Local Hybrid Server (ưu tiên C++ EDA nếu có, tự động fallback sang WASM) |
 
 ---
 
-## Tổng Quan Tính Năng / Flagship Feature Matrix
+## Lưu Trữ Dự Án & Chuyển Sang Máy Mới (Thư Mục `projects/`)
 
-| Phân hệ / Subsystem | Vivado 2025.2 Desktop | **WEBverilog.FPGA (Vivado 2025.2 Web Studio)** |
-| :--- | :--- | :--- |
-| **Dung lượng & Cài đặt / Footprint** | ~80–110 GB, cài đặt 1–2 giờ | **0 GB trên trình duyệt / 1-Click Codespaces (< 60 giây)** |
-| **Giao diện / IDE Shell** | Vivado 2025.2 GUI | **Vivado 2025.2 Web UI**: `Flow Navigator`, `Project Summary`, `Sources Hierarchy`, `Design Runs`, `Tcl Console`, `Messages / DRC / Reports` (Light & Dark Themes) |
-| **Tổng hợp mạch Artix-7 (`xc7a35tcpg236-1`)** | `synth_design -part xc7a35tcpg236-1` | **Real Xilinx 7-Series Synthesis** (`synth_xilinx -family xc7`): `LUT1..LUT6` (`INIT` hex), `FDRE/FDCE/FDSE/FDPE`, `CARRY4`, `MUXF7/MUXF8`, `IBUF/OBUF/BUFG` + STA Logic Depth & WNS estimation |
-| **Sơ đồ nguyên lý / Schematic Viewer** | Elaborated & Synthesized Schematic | **ELK.js Orthogonal RTL & Artix-7 Gate Schematic**: Chân cố định (`FIXED_POS`), dây vuông góc có nút giao (`T-junction`), hiển thị mã `LUT INIT`, tam giác xung `CLK`, tô sáng đường dây (net highlight), xuất SVG/PNG |
-| **Mô phỏng dạng sóng / Behavioral Sim** | Vivado `xsim` | **Dual Engine**: C++ `iverilog`/`vvp` (Codespaces) + **100% Built-in IEEE-1364 Behavioral Testbench Simulator** (chạy mọi testbench `#delay`, `always @(posedge clk)`, `$display`, `$dumpvars` ngay trên trình duyệt) + High-DPI Multi-Radix Waveform Viewer (`ΔT`, `MHz`, tải `.vcd`) |
-| **Gán chân BGA & Kiểm tra DRC / I/O Planning** | Package Pin View + `.xdc` | **Bản đồ chân BGA `cpg236` (`19×19`, `A1..W19`) tương tác trực tiếp** + Bảng I/O Ports đồng bộ 2 chiều với file `.xdc` + **Auto-Assign Basys 3 Pins** + Kiểm tra chuẩn Vivado DRC (`NSTD-1`, `UCIO-1`, `B3IO-1`, `Synth 8-327`, `TIMING-17`) |
-| **Phần cứng thực tế ảo / Virtual Basys 3 PCB** | Cần bo mạch vật lý & cáp JTAG | **Cycle-Accurate JIT-Compiled Virtual Digilent Basys 3** chạy trực tiếp trong tab `Hardware Manager`! |
-| **Xuất dự án sang Vivado thật / Desktop Export** | Native `.xpr` | **1-Click Export Vivado 2025.2 Tcl Bundle** — tái tạo toàn bộ project chuẩn `xc7a35tcpg236-1` trên Vivado Desktop để nạp bitstream `.bit` ra mạch thật |
+Toàn bộ các dự án do bạn tạo hoặc chỉnh sửa được lưu tập trung tại thư mục:
 
----
-
-## Bo Mạch Ảo Digilent Basys 3 Chuẩn Chu Kỳ Xung Nhịp (Cycle-Accurate Virtual Hardware)
-
-Bo mạch ảo **Digilent Basys 3 (`xc7a35tcpg236-1`)** biên dịch trực tiếp netlist cổng logic sau tổng hợp thành hàm JavaScript JIT tốc độ cao (`Basys3JitSimulator`), mô phỏng chính xác từng sườn lên/xuống của xung nhịp **100 MHz (`W5`, `LVCMOS33`)**:
-
-- **16 Công tắc gạt (`SW0..SW15` — `V17..R2`)**: Gạt từng công tắc trực tiếp bằng chuột hoặc nhập nhanh giá trị `16-bit Hex` (ví dụ `0xA5F0`).
-- **16 Đèn LED đơn (`LD0..LD15` — `U16..L1`)**: Tích phân độ sáng **PWM duty-cycle** theo thời gian thực — mạch băm xung PWM làm LED sáng mờ/thở mượt như phần cứng thật!
-- **LED7 thanh 4 số quét Anode chung (`AN[3:0]` `U2..W4` & `SEG[6:0]/DP` `W7..U7, V7` — Active-Low)**: Mô phỏng vật lý lưu ảnh võng mạc **16 ms EMA persistence**, đo tần số quét `Hz` và tự động cảnh báo hiện tượng **lem sáng (Ghosting Warning)** nếu quên tắt `AN` khi đổi mã đoạn!
-- **5 Nút nhấn cơ học (`BTNC U18`, `BTNU T18`, `BTNL W19`, `BTNR T17`, `BTND U17`)**: Có chế độ **Mechanical Bounce Injection** tạo chuỗi nhiễu dội tiếp điểm ~2.5 ms như nút bấm thật để kiểm thử mạch chống dội (`debouncer`)!
-- **Màn hình VGA `640×480 @ 60Hz` (`vgaRed/Green/Blue[3:0]`, `Hsync P19`, `Vsync R19`)**: Bộ giải mã tín hiệu pixel 25 MHz (`800×525` khung quét chuẩn) vẽ trực tiếp hình ảnh RGB444 12-bit lên màn hình CRT/LCD ảo ở 60 FPS!
-- **Cổng nối tiếp USB-UART `115200 8N1` (`RsTx A18` / `RsRx B18`)**: Giải mã và truyền nhận từng bit nối tiếp bất đồng bộ chuẩn chu kỳ clock 100 MHz với giao diện Serial Terminal hai chiều.
-- **4 Cổng mở rộng PMOD (`JA`, `JB`, `JC`, `JXADC`) + Virtual ILA Logic Analyzer + Turbo Prescaler**: Cho phép quan sát dạng sóng tín hiệu nội bộ ngay khi gạt công tắc và tăng tốc bộ đếm chia tần lớn (`24..32-bit`) theo thời gian thực.
-
----
-
-## 6 Dự Án Mẫu Basys 3 Tích Hợp Sẵn (Built-in Verified Hardware Demos)
-
-Chọn ngay từ thanh công cụ trên cùng (`Demo Projects`) và bấm **Generate Bitstream & Program Virtual Basys 3**:
-
-1. **`basys3_alu_7seg`** *(Mặc định / Default)* — ALU 16-bit điều khiển bằng `SW[15:0]`, hiển thị kết quả lên 16 LED & LED 7 thanh Hex kèm cờ báo trạng thái.
-2. **`basys3_stopwatch_debounce`** — Đồng hồ bấm giờ 4 chữ số quét LED 7 thanh Active-Low + mạch lọc nhiễu nút bấm cơ học (`BTNC`/`BTNU`/`BTNR`).
-3. **`basys3_pwm_knight_rider`** — Hiệu ứng dải sáng đuổi 16 LED tích hợp điều chế độ rộng xung PWM đa mức sáng mượt.
-4. **`basys3_vga_bars_pong`** — Bộ tạo tín hiệu VGA `640×480 @ 60Hz` (25 MHz pixel clock) hiển thị dải màu chuẩn & khối đồ họa điều khiển bằng nút nhấn trên Basys 3.
-5. **`basys3_uart_echo`** — Bộ thu phát phần cứng UART `115200 8N1` tự động gửi chuỗi chào mừng và phản hồi (echo) ký tự gõ từ Serial Terminal.
-6. **`basys3_traffic_fsm`** — Máy trạng thái hữu hạn (FSM) điều khiển đèn giao thông ngã tư kết hợp đếm ngược trên LED 7 thanh và cảm biến ưu tiên qua Switch.
-
----
-
-## Kiến Trúc Hệ Thống / System Architecture
-
-```mermaid
-flowchart LR
-    subgraph UI["Vivado 2025.2 Web IDE (Browser ES Modules)"]
-        Editor["Verilog / SystemVerilog & .XDC Editor"]
-        Flow["Flow Navigator & Design Runs"]
-        Schem["ELK.js RTL & XC7 Schematic"]
-        Wave["High-DPI Multi-Radix Waveform"]
-        Pins["cpg236 BGA Pin Planner & DRC"]
-        Tcl["Vivado Tcl Console"]
-    end
-
-    subgraph Synthesis["Hybrid FPGA Toolchain"]
-        Native["Codespaces / Local C++ Engine\n(yosys + iverilog + vvp < 0.1s)"]
-        Wasm["In-Browser Fallback Engine\n(@yowasp/yosys WASM + Pure-JS IEEE-1364 Sim)"]
-    end
-
-    subgraph Hardware["Cycle-Accurate Virtual Digilent Basys 3"]
-        JIT["JIT Netlist Compiler\n(100 MHz W5 Clock Engine)"]
-        IO["16 SW • 16 PWM LEDs • 4-Digit 7-Seg • 5 Debounce Buttons"]
-        Peripherals["640x480@60Hz VGA Monitor • 115200 8N1 UART • PMOD & Virtual ILA"]
-    end
-
-    Editor --> Flow
-    Flow --> Native
-    Flow -. "Zero-Server / GitHub Pages" .-> Wasm
-    Native --> Schem
-    Wasm --> Schem
-    Native --> Wave
-    Wasm --> Wave
-    Native --> JIT
-    Wasm --> JIT
-    Pins --> JIT
-    Tcl --> Flow
-    JIT --> IO
-    JIT --> Peripherals
+```text
+WEBverilog.FPGA/projects/
+├── workspace-manifest.json      # Danh sách toàn bộ project và thời gian cập nhật
+├── README.txt                   # Ghi chú nhanh về thư mục lưu trữ
+└── <tên_project>/
+    ├── project.json             # Cấu hình project (topModule, simTop, part)
+    ├── <tên_project>.xpr        # File project tương thích AMD Vivado Desktop
+    ├── src/                     # Các file Verilog / SystemVerilog (.v, .sv)
+    ├── ip/                      # Các IP được tạo từ Manage IP (.v, .veo, .xci)
+    ├── constrs/                 # File ràng buộc chân Basys 3 (.xdc)
+    └── sim/                     # File testbench mô phỏng (.v)
 ```
 
+### Lưu ý quan trọng khi chuyển sang máy mới hoặc cài lại Windows
+
+Bạn sẽ không bị mất bất kỳ dự án nào khi đổi máy hoặc xóa máy:
+
+1. **Khi chạy Local (`1_CLICK_VIVADO_WEB.bat`) hoặc GitHub Codespaces:**
+   - Mọi project bạn tạo, sửa, đổi tên hoặc xóa đều được đồng bộ trực tiếp vào thư mục `WEBverilog.FPGA/projects/` trên ổ cứng.
+   - Khi chuyển máy, chỉ cần copy nguyên thư mục `projects/` (hoặc commit lên repo Git của bạn) đặt lại vào đúng vị trí `WEBverilog.FPGA/projects/`, hoặc **kéo thả nguyên thư mục `projects/` trực tiếp vào màn hình Start Page** để khôi phục toàn bộ.
+2. **Khi chạy thuần trình duyệt trên GitHub Pages:**
+   - Các project được tự động lưu bền vững trong **IndexedDB** của trình duyệt (đóng tab hoặc tắt máy không bị mất).
+   - Bấm nút **Backup All Projects (.zip)** trên Start Page (hoặc `File -> Backup All Projects (.zip)`) để tải xuống 1 file nén duy nhất `WEBverilog-projects-backup.zip` chứa toàn bộ thư mục `projects/`.
+   - Ngoài ra trên Chrome / Edge, bạn có thể bấm **Link Local projects/ Folder** để liên kết và đồng bộ trực tiếp xuống thư mục `projects/` trên ổ cứng.
+3. **Khôi phục 100% trên máy mới chỉ bằng 1 thao tác kéo-thả:**
+   - Mở Vivado 2025.2 Web IDE trên máy mới (Start Page).
+   - **Kéo thả nguyên thư mục `projects/`** (hoặc file **`WEBverilog-projects-backup.zip`**, hoặc bất kỳ thư mục project Vivado `.xpr` nào) thả thẳng vào vùng **Recent Projects** trên Start Page.
+   - Hệ thống sẽ tự động khôi phục toàn bộ danh sách project, mã nguồn Verilog, file `.xdc`, cấu hình IP `.xci` và danh sách **Recent Projects** y nguyên như trước khi xóa máy.
+
 ---
 
-## Phím Tắt Nhanh / Keyboard Shortcuts
+## Tổng Quan Tính Năng (Feature Matrix)
 
-| Phím tắt / Shortcut | Chức năng / Vivado Action |
-| :--- | :--- |
-| `Ctrl + S` | Lưu file nguồn hiện tại vào bộ nhớ dự án (`Save Project`) |
-| `Ctrl + Shift + L` / `F7` | Kiểm tra cú pháp RTL & DRC nhanh (`Run Linter`) |
-| `Ctrl + Shift + B` / `F5` | Chạy mô phỏng Behavioral Testbench & mở Waveform (`Run Simulation`) |
-| `Ctrl + Enter` / `F9` | Tổng hợp mạch Artix-7 `xc7a35tcpg236-1` (`Run Synthesis`) |
-| `Ctrl + Shift + G` / `F11` | Tạo Bitstream & nạp thẳng lên **Virtual Basys 3** (`Generate Bitstream & Program Board`) |
-| `Ctrl + K` / `/` | Đưa con trỏ vào ô tìm kiếm lệnh nhanh (`Vivado Quick Access`) |
-| `Up / Down` *(trong Tcl Console)* | Duyệt lịch sử câu lệnh Tcl đã chạy |
+| Phân hệ (Subsystem) | Vivado 2025.2 Desktop | WEBverilog.FPGA (Vivado 2025.2 Web Studio) |
+| :--- | :--- | :--- |
+| **Start Page & Quản lý đa Project** | Quick Start, Tasks, Learning Center, Recent Projects | **AMD Vivado 2025.2 ML Edition Start Page**: `Create Project` Wizard 4 bước, `Open Project` (IndexedDB / thư mục `.xpr` / `.zip`), `Open Example Project` (10 dự án mẫu), `Recent Projects` (chuột phải Open / Rename / Duplicate / Export `.zip` / Delete), `File -> Close Project`, kéo-thả khôi phục toàn bộ workspace. |
+| **Manage IP Studio** | IP Catalog + Customize IP | **IP Catalog 9 lõi IP Artix-7 / Basys 3** (`Clocking Wizard`, `Block Memory Generator`, `FIFO Generator`, `AXI UART Lite`, `Binary Counter`, `PWM Generator`, `Multiplier`, `Button Debouncer`, `4-Digit 7-Seg Controller`), cửa sổ **Customize IP** 2 khung có sơ đồ chân SVG cập nhật trực tiếp, tự sinh `.v` tổng hợp thật bằng Yosys + `.veo` template + `.xci` (nháy đúp để chỉnh lại thông số). |
+| **Giao diện IDE** | Vivado 2025.2 GUI | `Flow Navigator`, `Project Summary`, `Sources` (Design / IP / Constraints / Sim + Xóa / Đổi tên / Import file local / Kéo-thả), `Design Runs`, `Tcl Console`, `Messages / DRC / Reports`, menu chuột phải desktop, Light & Dark Themes. |
+| **Tổng hợp mạch Artix-7 (`xc7a35tcpg236-1`)** | `synth_design -part xc7a35tcpg236-1` | **Real Xilinx 7-Series Synthesis** (`synth_xilinx -family xc7`): `LUT1..LUT6` (`INIT` hex), `FDRE/FDCE/FDSE/FDPE`, `CARRY4`, `MUXF7/MUXF8`, `IBUF/OBUF/BUFG` + STA Logic Depth, Fmax, WNS/WHS. Chạy trong Web Worker riêng để không bao giờ treo trình duyệt. |
+| **Sơ đồ nguyên lý (Schematic Viewer)** | Elaborated & Synthesized Schematic | **ELK.js Orthogonal RTL & Artix-7 Gate Schematic**: Chân cố định (`FIXED_POS`), dây vuông góc có nút giao, hiển thị mã `LUT INIT`, highlight dây, xuất SVG/PNG. |
+| **Mô phỏng dạng sóng (Behavioral Sim)** | Vivado `xsim` | **Dual Engine**: C++ `iverilog`/`vvp` (Codespaces) + **Built-in IEEE-1364 4-State Simulator** (hỗ trợ `#delay`, `always @(posedge clk)`, `$display`, `$dumpvars`) + Waveform Viewer đa hệ cơ số, đo delta-T/MHz, xuất `.vcd`. |
+| **Gán chân BGA & DRC (I/O Planning)** | Package Pin View + `.xdc` | **Bản đồ chân BGA `cpg236` (19x19, `A1..W19`)** tương tác trực tiếp + Bảng I/O Ports đồng bộ 2 chiều với `.xdc` + **Auto-Assign Basys 3 Pins** + Vivado DRC (`NSTD-1`, `UCIO-1`, `B3IO-1`, `Synth 8-327`, `TIMING-17`, `CDC-1`). |
+| **Bo mạch ảo Virtual Basys 3** | Cần bo mạch vật lý & cáp JTAG | **Cycle-Accurate JIT-Compiled Virtual Digilent Basys 3**: 16 Switch, 16 LED PWM, 4 LED 7 đoạn Active-Low (có cảnh báo lem sáng Ghosting), 5 nút nhấn có nhiễu dội 2.5 ms, màn hình VGA 640x480@60Hz, cổng USB-UART 115200 8N1 hai chiều, 4 PMOD, Virtual ILA và Smart Prescaler Turbo. |
+| **Xuất dự án sang Vivado Desktop** | Native `.xpr` | **Export Vivado Project (.xpr + .zip)** và **Export Vivado 2025.2 Tcl Bundle** để mở lại trên Vivado Desktop và nạp bitstream `.bit` ra mạch thật. |
 
 ---
 
-## Tham Chiếu Lệnh Vivado Tcl Console / Supported Tcl Commands
+## 10 Dự Án Mẫu Tích Hợp Sẵn (Built-in Verified Example Projects)
 
-Gõ trực tiếp trong khung **Tcl Console** ở dock dưới cùng:
+Chọn từ màn hình Start Page (`Open Example Project`) hoặc thanh chọn nhanh `Basys 3 Demo`:
 
-| Câu lệnh Tcl / Command | Mô tả / Description |
+### Nhóm A: 6 Dự Án Tham Chiếu Digilent Basys 3
+1. **`basys3_alu_7seg`** (Mặc định) - ALU 16-Switch + 4 LED 7 đoạn Hex quét đa hợp Active-Low + 16 LED trạng thái và cờ báo.
+2. **`basys3_stopwatch_debounce`** - Đồng hồ bấm giờ 4 chữ số + mạch chống dội nút nhấn cơ học (`BTNC`/`BTNU`/`BTNR`).
+3. **`basys3_pwm_knight_rider`** - Hiệu ứng dải sáng đuổi 16 LED điều chế độ rộng xung PWM mượt.
+4. **`basys3_vga_bars_pong`** - Bộ tạo tín hiệu VGA 640x480@60Hz (25 MHz pixel clock) hiển thị dải màu và khối đồ họa điều khiển bằng nút nhấn.
+5. **`basys3_uart_echo`** - Bộ thu phát UART phần cứng 115200 8N1 tự động gửi chuỗi chào mừng và phản hồi (echo) ký tự từ Serial Terminal.
+6. **`basys3_traffic_fsm`** - Máy trạng thái Moore điều khiển đèn giao thông 4 hướng kết hợp đếm ngược 7 đoạn và cảm biến ưu tiên.
+
+### Nhóm B: 3 Bài Tập Huấn Luyện Cuộc Thi Voicebridge
+7. **`voicebridge_div4`** - **Bài 1: Phát hiện số chia hết cho 4** (`Divisible_by_N`, `Divisible_tb`, `constraints.xdc`, `SW0..SW3 -> LD0`).
+8. **`voicebridge_led_multi_freq`** - **Bài 2: LED nhấp nháy 4 tốc độ 1 / 2 / 4 / 8 Hz** (`led_blink_multi_freq` với bộ đồng bộ 2-FF chống metastability, bộ chia 50M tương thích Smart Prescaler Turbo, `SW4` reset, `SW1..SW0` chọn tốc độ).
+9. **`voicebridge_uart_rx`** - **Bài 3: UART RX 115200 8N1 & FSM** (`uart_top_2` gọi `clk_mod` + `uart_rx_2`, test trực tiếp trên UART Terminal tích hợp với các ký tự `@` -> `0x40`, `q` -> `0x71`, `|` -> `0x7C` lên 8 LED `LD7..LD0`).
+
+### Nhóm C: Hệ Thống Vi Xử Lý Nhúng RISC-V (Port Từ `project_2`)
+10. **`microblaze_v_basys3_soc`** - **MicroBlaze-V Preset: RV32I Mini SoC cho Basys 3** (`microblaze_v_preset_wrapper`, `microblaze_rv32i_core`, `axi_periph_bus`): Tái tạo kiến trúc hệ thống MicroBlaze-V (`project_2`) bằng Verilog thuần tổng hợp 100% trên Yosys (CPU RV32I + ROM chương trình + `axi_gpio` + `axi_timer` + `axi_uartlite` 115200 + 7-seg). Khi khởi động trên Basys 3 ảo sẽ in chuỗi `"MB-V OK"` ra UART Terminal, phản chiếu `SW[15:0]` lên LED/7-seg và echo ký tự UART.
+
+---
+
+## Phím Tắt Nhanh (Keyboard Shortcuts)
+
+| Phím tắt | Chức năng |
 | :--- | :--- |
-| `help` | Liệt kê toàn bộ các lệnh Vivado Tcl được hỗ trợ |
-| `synth_design -top <module> -part xc7a35tcpg236-1` | Chạy tổng hợp mạch RTL sang phần tử nguyên thủy AMD Artix-7 (`LUT6`, `FDRE`, `CARRY4`) |
-| `launch_runs synth_1` / `launch_runs impl_1` | Khởi chạy tiến trình `synth_1` hoặc `impl_1` và cập nhật bảng `Design Runs` |
-| `write_bitstream` / `program_hw_devices` | Đóng gói cấu hình mạch và nạp lên kit **Virtual Digilent Basys 3** (bật đèn xanh `DONE`) |
+| `Ctrl + S` | Lưu dự án hiện tại vào `projects/` và bộ nhớ trình duyệt |
+| `Ctrl + N` | Thêm / tạo file nguồn mới |
+| `Ctrl + I` | Import file từ máy tính (`.v`, `.sv`, `.xdc`, `.xci`) |
+| `Ctrl + /` | Bật / tắt comment dòng code trong Editor |
+| `Ctrl + K` | Đưa con trỏ vào ô tìm kiếm lệnh nhanh (`Quick Access`) |
+| `Delete` / `F2` (trong `Sources`) | Xóa hoặc đổi tên file đang chọn |
+| `Shift + F11` | Chạy tổng hợp mạch Artix-7 (`Run Synthesis`) |
+
+---
+
+## Tham Chiếu Lệnh Tcl Console
+
+| Câu lệnh Tcl | Mô tả |
+| :--- | :--- |
+| `help` | Liệt kê toàn bộ lệnh Tcl được hỗ trợ |
+| `create_project <name>` / `open_project <name>` / `list_projects` | Tạo, mở và liệt kê các project ngay từ Tcl Console |
+| `synth_design -top <module> -part xc7a35tcpg236-1` | Tổng hợp mạch RTL sang phần tử nguyên thủy AMD Artix-7 |
+| `launch_runs synth_1` / `launch_runs impl_1` | Chạy `synth_1` hoặc `impl_1` và cập nhật bảng `Design Runs` |
+| `write_bitstream` / `program_hw_devices` | Tạo bitstream ảo và nạp lên bo **Virtual Digilent Basys 3** |
 | `launch_simulation` | Chạy mô phỏng testbench và mở cửa sổ dạng sóng `.vcd` |
-| `report_utilization` | In bảng thống kê tài nguyên `Slice LUTs`, `Registers (FF)`, `CARRY4`, `MUXF7/F8`, `IOB` |
-| `report_timing_summary` | In báo cáo độ sâu logic (`Logic Levels`), tần số cực đại ước lượng (`Fmax`) và `WNS` |
-| `report_drc` | Kiểm tra lỗi ràng buộc chân vật lý `.xdc` (`NSTD-1`, `UCIO-1`, `B3IO-1`, `TIMING-17`) |
-| `get_ports` / `get_cells` / `get_nets` | Truy vấn danh sách cổng I/O, phần tử logic hoặc đường dây của module đỉnh |
-| `auto_assign_pins` | Tự động ánh xạ tên cổng (`clk`, `sw`, `led`, `seg`, `an`, `btn*`, `vga*`, `RsTx/RsRx`) vào chân chuẩn Basys 3 `.xdc` |
+| `report_utilization` / `report_timing_summary` / `report_drc` | In báo cáo tài nguyên, STA timing và kiểm tra DRC |
+| `auto_assign_pins` | Tự động gán chân chuẩn Basys 3 cho các cổng module đỉnh |
 | `clear` | Xóa màn hình Tcl Console |
 
 ---
 
-## Cấu Trúc Thư Mục / Repository Structure
+## Cấu Trúc Thư Mục (Repository Structure)
 
 ```text
 WEBverilog.FPGA/
 ├── .devcontainer/
-│   └── devcontainer.json          # 1-Click GitHub Codespaces (Node 22 + C++ yosys/iverilog/verilator + Auto-Browser)
+│   └── devcontainer.json          # 1-Click GitHub Codespaces (Node 22 + C++ yosys/iverilog/verilator)
 ├── .github/workflows/
-│   ├── ci-verify.yml              # Automated CI verification on push & pull_request
-│   └── deploy-pages.yml           # Automated 100% client-side WASM deployment to GitHub Pages
-├── 1_CLICK_VIVADO_WEB.bat         # Windows 1-Click Auto-Installer (winget Node LTS + npm + Browser Launch)
-├── 1_click_vivado_web.sh          # Linux / macOS / Codespaces 1-Click Auto-Installer & Launcher
+│   ├── ci-verify.yml              # Kiểm thử tự động khi push & pull_request
+│   └── deploy-pages.yml           # Triển khai tự động bản WASM lên GitHub Pages
+├── 1_CLICK_VIVADO_WEB.bat         # Windows 1-Click Auto-Installer & Launcher
+├── 1_click_vivado_web.sh          # Linux / macOS / Codespaces 1-Click Launcher
+├── projects/                      # THƯ MỤC LƯU TRỮ TOÀN BỘ DỰ ÁN NGƯỜI DÙNG (kéo-thả để khôi phục)
+│   ├── workspace-manifest.json
+│   └── README.txt
 ├── public/                        # Static Web IDE & WebAssembly Client (GitHub Pages ready)
-│   ├── index.html                 # Vivado 2025.2 Desktop-Grade Workspace Layout
-│   ├── styles/                    # Vivado 2025.2 Light/Dark Themes & Photorealistic Basys 3 PCB CSS
+│   ├── index.html                 # Khung giao diện Vivado 2025.2 Web Studio + Start Page
+│   ├── styles/                    # vivado-theme.css, basys3-board.css, start-page-ip.css
 │   └── js/
-│       ├── core/                  # Basys 3 cpg236 DB, XDC/DRC, Yosys Compiler, JIT Sim & Behavioral Sim
-│       ├── hardware/              # Virtual Basys 3 PCB UI, 640x480 VGA Monitor, 115200 UART & PMODs
-│       ├── ui/                    # ELK.js Schematic, Canvas Waveform, Pin Planner, Tcl Console & App Controller
-│       └── examples/              # 6 Complete Verified Basys 3 Verilog + XDC + Testbench Projects
-├── server/                        # Hybrid Node.js HTTP/WebSocket Accelerator Server (port 8080)
-│   ├── index.js                   # Static + WASM MIME server & /api/synthesize, /api/simulate, /api/export-vivado
-│   └── toolchains.js              # Native C++ Yosys / Icarus Verilog / Vivado xsim detector & runner
+│       ├── core/                  # basys3-db, yosys-compile, yosys-worker, jit-sim-engine, behavioral-sim, project-store
+│       ├── hardware/              # Virtual Basys 3 PCB UI, VGA 640x480, UART 115200, PMOD Inspector
+│       ├── ui/                    # start-page, manage-ip-studio, vivado-context-menu, schematic, waveform, pin-planner, app-main
+│       └── examples/              # 10 dự án mẫu Basys 3 (6 demo + 3 Voicebridge + MicroBlaze-V RV32I SoC)
+├── server/                        # Hybrid Node.js HTTP/WebSocket Server (port 8080)
+│   ├── index.js                   # Static + WASM MIME + /api/projects CRUD + /api/synthesize + /api/simulate
+│   └── toolchains.js              # Phát hiện & gọi Native C++ Yosys / Icarus Verilog / Vivado CLI
 └── tests/
-    └── verify-all.mjs             # End-to-end automated verification suite
+    └── verify-all.mjs             # Bộ kiểm thử tự động toàn diện
 ```
 
 ---
 
-## Kiểm Thử Tự Động / Verification
+## Kiểm Thử Tự Động (Verification)
 
 ```bash
 npm test
 ```
 
-Chạy toàn bộ bộ kiểm thử tự động `tests/verify-all.mjs` xác minh cơ sở dữ liệu chân BGA `cpg236`, trình biên dịch `.xdc` & DRC, tổng hợp mạch Artix-7, bộ mô phỏng JIT chu kỳ xung nhịp, bộ mô phỏng Behavioral `.vcd` và các API của server.
+Chạy toàn bộ `tests/verify-all.mjs` để xác minh cơ sở dữ liệu chân BGA `cpg236`, DRC, cả 10 dự án mẫu Behavioral Sim, tổng hợp Artix-7 XC7, ELK.js Schematic, mô phỏng JIT chu kỳ xung nhịp, UART 115200, API `/api/projects`, ZIP backup/restore, Start Page và Manage IP Catalog 9 lõi IP.
