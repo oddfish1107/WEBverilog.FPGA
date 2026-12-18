@@ -1210,18 +1210,16 @@ export class VivadoDeviceFloorplanViewer {
       ctx.lineWidth = Math.max(1.5 / scale, 1.1);
       ctx.strokeRect(cr.x + 1, cr.y + 1, cr.w - 2, cr.h - 2);
 
-      // Corner Label (X0Y0..X1Y2)
-      const fontSize = clamp(15 / Math.sqrt(this.zoom), 7, 16);
-      ctx.font = `700 ${fontSize}px "Cascadia Mono", Consolas, monospace`;
+      // Bottom-left Clock Region Label (X0Y0..X1Y2) sized in screen pixels to match Vivado Desktop
+      const screenFontPx = clamp(14 + Math.min(4, Math.log2(Math.max(1, this.zoom)) * 1.4), 14, 18);
+      const worldFontSize = clamp(screenFontPx / Math.max(0.08, scale), 9, 64);
+      const padX = Math.max(6 / Math.max(0.08, scale), 5);
+      const padY = Math.max(4 / Math.max(0.08, scale), 4);
+      ctx.font = `700 ${worldFontSize.toFixed(2)}px "Segoe UI", "Cascadia Mono", Consolas, sans-serif`;
       ctx.fillStyle = cr.color;
-      ctx.textBaseline = 'top';
-      if (cr.col === 0) {
-        ctx.textAlign = 'left';
-        ctx.fillText(cr.name, cr.x + 44, cr.y + 8);
-      } else {
-        ctx.textAlign = 'right';
-        ctx.fillText(cr.name, cr.x + cr.w - 44, cr.y + 8);
-      }
+      ctx.textBaseline = 'bottom';
+      ctx.textAlign = 'left';
+      ctx.fillText(cr.name, cr.x + padX, cr.y + cr.h - padY);
     }
   }
 
