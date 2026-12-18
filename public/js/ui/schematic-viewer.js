@@ -380,6 +380,24 @@ const GATE_TYPES = {
   $pos_buf: { shape: 'tri', invert: false, label: 'BUF' }
 };
 
+const RTL_ALU_GLYPHS = {
+  RTL_ADD: '+',
+  RTL_SUB: '-',
+  RTL_EQ: '=',
+  RTL_NEQ: '!=',
+  RTL_LT: '<',
+  RTL_LE: '<=',
+  RTL_GT: '>',
+  RTL_GE: '>='
+};
+
+const RTL_GATE_TYPES = {
+  RTL_INV: { shape: 'tri', invert: true, label: 'INV' },
+  RTL_AND: { shape: 'and', invert: false, label: 'AND' },
+  RTL_OR: { shape: 'or', invert: false, label: 'OR' },
+  RTL_XOR: { shape: 'xor', invert: false, label: 'XOR' }
+};
+
 function classifyCell(cellType, parameters = {}) {
   const t = String(cellType || '').trim();
   const upper = t.toUpperCase();
@@ -389,6 +407,9 @@ function classifyCell(cellType, parameters = {}) {
   }
   if (/^(FDRE|FDCE|FDSE|FDPE|FDRE_1|FDCE_1|FDSE_1|FDPE_1|LDCE|LDPE|ODDR)$/i.test(t)) {
     return { family: 'fd_xc7', badge: upper };
+  }
+  if (upper === 'RTL_REG_ASYNC' || upper === 'RTL_REG_SYNC') {
+    return { family: 'reg_rtl', badge: upper, isAsync: upper === 'RTL_REG_ASYNC' };
   }
   if (upper === 'CARRY4') {
     return { family: 'carry4', badge: 'CARRY4' };
@@ -411,6 +432,12 @@ function classifyCell(cellType, parameters = {}) {
   }
   if (/^DSP48E1$/i.test(t)) {
     return { family: 'dsp', badge: 'DSP48E1' };
+  }
+  if (Object.prototype.hasOwnProperty.call(RTL_ALU_GLYPHS, upper)) {
+    return { family: 'alu', badge: upper, glyph: RTL_ALU_GLYPHS[upper], isRtlSymbol: true };
+  }
+  if (Object.prototype.hasOwnProperty.call(RTL_GATE_TYPES, upper)) {
+    return { family: 'gate', badge: upper, ...RTL_GATE_TYPES[upper], isRtlSymbol: true };
   }
   if (Object.prototype.hasOwnProperty.call(ALU_GLYPHS, t)) {
     return { family: 'alu', badge: t.replace(/^\$/, '').toUpperCase(), glyph: ALU_GLYPHS[t] };
@@ -456,6 +483,10 @@ function sortCellPins(pins, family, side) {
     if (family === 'fd_xc7' && side === 'WEST') {
       const fdOrder = { D: 1, CE: 2, C: 3, G: 3, R: 4, CLR: 4, S: 4, PRE: 4 };
       return (fdOrder[a.name] ?? 9) - (fdOrder[b.name] ?? 9);
+    }
+    if (family === 'reg_rtl' && side === 'WEST') {
+      const regOrder = { D: 1, CE: 2, C: 3, SR: 4, CLR: 4, PRE: 4 };
+      return (regOrder[a.name] ?? 9) - (regOrder[b.name] ?? 9);
     }
     if (family === 'carry4' && side === 'WEST') {
       const c4Order = { DI: 1, S: 2, CYINIT: 3, CI: 4 };
@@ -536,9 +567,11 @@ function layoutNodeGeometry(node) {
   const westPins = sortCellPins(node.pins.filter((p) => p.side === 'WEST'), family, 'WEST');
   const eastPins = sortCellPins(node.pins.filter((p) => p.side === 'EAST'), family, 'EAST');
   const southPins = sortCellPins(node.pins.filter((p) => p.side === 'SOUTH'), family, 'SOUTH');
+  const northPins = sortCellPins(node.pins.filter((p) => p.side === 'NORTH'), family, 'NORTH');
   node.westPins = westPins;
   node.eastPins = eastPins;
   node.southPins = southPins;
+  node.northPins = northPins;
 
   const maxSidePins = Math.max(1, westPins.length, eastPins.length);
 
@@ -611,6 +644,28 @@ function layoutNodeGeometry(node) {
     node.height = height;
     placeSidePins(westPins, 0, height, 26, height - 10);
     placeSidePins(eastPins, width, height, 26, height - 10);
+    return;
+  }
+
+  if (family === 'reg_rtl') {
+    const width = 96;
+    const topOffset = northPins.length > 0 ? 10 : 2;
+    const height = Math.max(76, maxSidePins * 20 + 20 + (northPins.length > 0 ? 8 : 0));
+    node.width = width;
+    node.height = height;
+    placeSidePins(westPins, 0, height, topOffset + 14, height - 10);
+    placeSidePins(eastPins, width, height, topOffset + 14, height - 10);
+    if (northPins.length === 1) {
+      northPins[0].x = snapHalf(width / 2);
+      northPins[0].y = 0;
+    } else if (northPins.length > 1) {
+      const span = Math.max(20, width - 36);
+      const step = span / (northPins.length - 1);
+      northPins.forEach((pin, idx) => {
+        pin.x = snapHalf(18 + idx * step);
+        pin.y = 0;
+      });
+    }
     return;
   }
 
@@ -871,8 +926,7 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
     if (!changed) break;
   }
 
-  // Pass 1B: Fold `$logic_not` / `$eq` / `$ne` driving `$mux.S` into Vivado `RTL_MUX`
-  const consumedCounts = computeConsumedBits();
+  // Helpers for Vivado RTL normalization
   const outputPortBitsMap = new Map(); // bitId -> portName (for output ports)
   for (const [pName, pObj] of Object.entries(rawPorts)) {
     if (pObj.direction === 'output' || pObj.direction === 'inout') {
@@ -882,23 +936,29 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
     }
   }
 
-  // Index cell output bit drivers (bitId -> { cellName, cell })
-  const bitDriverCell = new Map();
-  for (const [cName, cell] of Object.entries(cells)) {
-    const dirs = cell.port_directions || {};
-    for (const [pName, bits] of Object.entries(cell.connections || {})) {
-      const dir = dirs[pName] || inferPinDirection(cell.type, pName);
-      if (dir === 'output') {
-        for (const b of bits) {
-          if (typeof b === 'number') {
-            bitDriverCell.set(b, { cellName: cName, cell, pinName: pName });
+  const buildBitDriverMap = () => {
+    const map = new Map();
+    for (const [cName, cell] of Object.entries(cells)) {
+      const dirs = cell.port_directions || {};
+      for (const [pName, bits] of Object.entries(cell.connections || {})) {
+        const dir = dirs[pName] || inferPinDirection(cell.type, pName);
+        if (dir === 'output') {
+          for (const b of bits) {
+            if (typeof b === 'number') {
+              map.set(b, { cellName: cName, cell, pinName: pName });
+            }
           }
         }
       }
     }
-  }
+    return map;
+  };
 
   const usedInstanceNames = new Set();
+  for (const [cName, cell] of Object.entries(cells)) {
+    const clean = String(cName).replace(/^\\/, '');
+    if (!clean.startsWith('$')) usedInstanceNames.add(clean);
+  }
   const claimUniqueName = (base) => {
     let candidate = base;
     let suffix = 1;
@@ -909,43 +969,218 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
     return candidate;
   };
 
+  const bitsEqual = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+
+  const formatVivadoRegName = (baseName, width) => {
+    const bracketIdx = baseName.indexOf('[');
+    const regBase = bracketIdx >= 0
+      ? `${baseName.slice(0, bracketIdx)}_reg${baseName.slice(bracketIdx)}`
+      : `${baseName}_reg`;
+    return width > 1 ? `${regBase}[${width - 1}:0]` : regBase;
+  };
+
+  const deriveVivadoInstName = (outBits, fallbackBase) => {
+    const outPortsHit = new Set(outBits.map((b) => (typeof b === 'number' ? outputPortBitsMap.get(b) : null)).filter(Boolean));
+    if (outPortsHit.size === 1 && outBits.every((b) => typeof b === 'number' && outputPortBitsMap.has(b))) {
+      return claimUniqueName(`${[...outPortsHit][0]}_i`);
+    }
+    const netBase = inferPinSignalName(outBits, bitInfo);
+    if (netBase && !netBase.startsWith('$')) {
+      return claimUniqueName(`${netBase}_i`);
+    }
+    return fallbackBase ? claimUniqueName(fallbackBase) : null;
+  };
+
+  // Pass 1B: Register + Reset / Clock Enable Folding -> `RTL_REG_ASYNC` & `RTL_REG_SYNC`
+  let consumedCounts = computeConsumedBits();
+  let bitDriverCell = buildBitDriverMap();
   const cellsToDelete = new Set();
 
-  for (const [muxName, muxCell] of Object.entries(cells)) {
-    if (muxCell.type !== '$mux' || cellsToDelete.has(muxName)) continue;
+  const REG_CELL_RE = /^\$(dff|dffe|adff|adffe|sdff|sdffe|sdffce|dffsr|dffsre|aldff|aldffe)$/i;
+  const ASYNC_REG_RE = /^\$(adff|adffe|dffsr|dffsre|aldff|aldffe)$/i;
 
-    const sBits = muxCell.connections.S || [];
-    const aBits = muxCell.connections.A || [];
-    const bBits = muxCell.connections.B || [];
-    const yBits = muxCell.connections.Y || [];
-    if (sBits.length !== 1 || typeof sBits[0] !== 'number') continue;
-    if (aBits.length === 0 || bBits.length === 0 || yBits.length === 0) continue;
+  const findSingleFanoutMux = (targetBits) => {
+    if (!targetBits || targetBits.length === 0) return null;
+    if (!targetBits.every((b) => typeof b === 'number' && (consumedCounts.get(b) || 0) === 1 && !outputPortBitsMap.has(b))) {
+      return null;
+    }
+    const firstDrv = bitDriverCell.get(targetBits[0]);
+    if (!firstDrv || cellsToDelete.has(firstDrv.cellName) || firstDrv.cell.type !== '$mux') return null;
+    for (let i = 1; i < targetBits.length; i++) {
+      const d = bitDriverCell.get(targetBits[i]);
+      if (!d || d.cellName !== firstDrv.cellName) return null;
+    }
+    const yBits = firstDrv.cell.connections.Y || [];
+    if (!bitsEqual(yBits, targetBits)) return null;
+    return firstDrv;
+  };
 
-    const selBit = sBits[0];
-    // Fold only when compare/`$logic_not` output solely drives this `$mux.S` (not exported/shared)
-    if ((consumedCounts.get(selBit) || 0) !== 1 || outputPortBitsMap.has(selBit)) continue;
+  for (const [regName, regCell] of Object.entries(cells)) {
+    if (cellsToDelete.has(regName) || !REG_CELL_RE.test(regCell.type)) continue;
 
+    const isAsync = ASYNC_REG_RE.test(regCell.type);
+    const clkBits = regCell.connections.CLK || regCell.connections.C || [];
+    let dBits = [...(regCell.connections.D || [])];
+    const qBits = [...(regCell.connections.Q || [])];
+    if (clkBits.length === 0 || dBits.length === 0 || qBits.length === 0) continue;
+
+    let enBits = regCell.connections.EN ? [...regCell.connections.EN] : null;
+    let rstBits = regCell.connections.ARST
+      ? [...regCell.connections.ARST]
+      : (regCell.connections.CLR
+        ? [...regCell.connections.CLR]
+        : (regCell.connections.SRST ? [...regCell.connections.SRST] : null));
+    let rstValue = regCell.parameters.ARST_VALUE !== undefined
+      ? decodeYosysParam(regCell.parameters.ARST_VALUE).hex
+      : (regCell.parameters.SRST_VALUE !== undefined ? decodeYosysParam(regCell.parameters.SRST_VALUE).hex : null);
+
+    // Helper to fold a CE loopback mux (`A === Q` or `B === Q`)
+    const tryFoldCeMux = () => {
+      if (enBits) return false;
+      const muxDrv = findSingleFanoutMux(dBits);
+      if (!muxDrv || muxDrv.cellName === regName) return false;
+      const mc = muxDrv.cell;
+      const ma = mc.connections.A || [];
+      const mb = mc.connections.B || [];
+      const ms = mc.connections.S || [];
+      if (ms.length !== 1) return false;
+      if (bitsEqual(ma, qBits)) {
+        enBits = [...ms];
+        dBits = [...mb];
+        cellsToDelete.add(muxDrv.cellName);
+        return true;
+      }
+      if (bitsEqual(mb, qBits)) {
+        enBits = [...ms];
+        dBits = [...ma];
+        cellsToDelete.add(muxDrv.cellName);
+        return true;
+      }
+      return false;
+    };
+
+    // 1) Try CE loopback directly on D
+    if (!tryFoldCeMux() && !rstBits) {
+      // 2) Try Reset mux directly on D (one branch constant, not all-X), then inner CE loopback mux
+      const muxDrv = findSingleFanoutMux(dBits);
+      if (muxDrv && muxDrv.cellName !== regName) {
+        const mc = muxDrv.cell;
+        const ma = mc.connections.A || [];
+        const mb = mc.connections.B || [];
+        const ms = mc.connections.S || [];
+        if (ms.length === 1 && ma.length === dBits.length && mb.length === dBits.length) {
+          const aConst = ma.every((b) => isConstantBit(b)) && !ma.every((b) => String(b).toLowerCase() === 'x');
+          const bConst = mb.every((b) => isConstantBit(b)) && !mb.every((b) => String(b).toLowerCase() === 'x');
+          if (bConst && !aConst) {
+            rstBits = [...ms];
+            rstValue = formatConstantVector(mb);
+            dBits = [...ma];
+            cellsToDelete.add(muxDrv.cellName);
+            tryFoldCeMux();
+          } else if (aConst && !bConst) {
+            rstBits = [...ms];
+            rstValue = formatConstantVector(ma);
+            dBits = [...mb];
+            cellsToDelete.add(muxDrv.cellName);
+            tryFoldCeMux();
+          }
+        }
+      }
+    }
+
+    const rtlRegType = isAsync ? 'RTL_REG_ASYNC' : 'RTL_REG_SYNC';
+    const rstPinName = isAsync ? 'CLR' : 'SR';
+    const newConns = {
+      C: [...clkBits],
+      ...(rstBits ? { [rstPinName]: rstBits } : {}),
+      ...(enBits ? { CE: enBits } : {}),
+      D: dBits,
+      Q: qBits
+    };
+    const newDirs = {
+      C: 'input',
+      ...(rstBits ? { [rstPinName]: 'input' } : {}),
+      ...(enBits ? { CE: 'input' } : {}),
+      D: 'input',
+      Q: 'output'
+    };
+
+    const qBase = inferPinSignalName(qBits, bitInfo);
+    const shortRegName = qBase && !qBase.startsWith('$')
+      ? claimUniqueName(formatVivadoRegName(qBase, qBits.length))
+      : claimUniqueName(qBits.length > 1 ? `reg[${qBits.length - 1}:0]` : 'reg');
+
+    cells[regName] = {
+      ...regCell,
+      type: rtlRegType,
+      parameters: {
+        WIDTH: qBits.length,
+        ...(rstValue !== null ? { INIT: rstValue } : {})
+      },
+      port_directions: newDirs,
+      connections: newConns,
+      _vivadoShortName: shortRegName
+    };
+  }
+
+  for (const delName of cellsToDelete) {
+    delete cells[delName];
+  }
+  cellsToDelete.clear();
+
+  // Pass 1C: Fold `$pmux` & `$mux` + Compare Decoders (`$logic_not` / `$eq` / `$ne`) into `RTL_MUX`
+  consumedCounts = computeConsumedBits();
+  bitDriverCell = buildBitDriverMap();
+
+  const parseConstBigInt = (bits) => {
+    const binStr = [...bits].reverse().map((b) => String(b).toLowerCase()).join('');
+    return /^[01]+$/.test(binStr) ? BigInt('0b' + binStr) : null;
+  };
+
+  const formatRtlMuxBranch = (branchBits, condLiteral, isDefault = false) => {
+    const condStr = isDefault ? 'S=default' : `S=${condLiteral}`;
+    if (branchBits.length > 1 && branchBits.every((b) => isConstantBit(b))) {
+      const bigVal = parseConstBigInt(branchBits);
+      const valStr = bigVal !== null
+        ? `X"${bigVal.toString(16).toUpperCase()}"`
+        : formatConstantVector(branchBits);
+      const tieBit = bigVal === 0n ? '0' : '1';
+      return {
+        connBits: [tieBit],
+        condLabel: `V=${valStr}, ${condStr}`,
+        paramValue: formatConstantVector(branchBits)
+      };
+    }
+    return {
+      connBits: [...branchBits],
+      condLabel: condStr,
+      paramValue: null
+    };
+  };
+
+  const decodeCompareDriver = (selBit, parentName) => {
+    if (typeof selBit !== 'number') return null;
+    if ((consumedCounts.get(selBit) || 0) !== 1 || outputPortBitsMap.has(selBit)) return null;
     const drv = bitDriverCell.get(selBit);
-    if (!drv || drv.cellName === muxName || cellsToDelete.has(drv.cellName)) continue;
-
+    if (!drv || drv.cellName === parentName || cellsToDelete.has(drv.cellName)) return null;
     const cmpCell = drv.cell;
-    let sigBits = null;
-    let condLiteral = '';
-    let i0Bits = null;
-    let i1Bits = null;
-
     if (cmpCell.type === '$logic_not') {
       const candSig = cmpCell.connections.A || [];
       if (candSig.length > 0 && candSig.every((b) => typeof b === 'number')) {
-        sigBits = [...candSig];
-        condLiteral = formatConstantVector(new Array(sigBits.length).fill('0'));
-        // `$logic_not(sig)` is 1 when `sig == 0`, selecting `$mux.B`
-        i0Bits = [...bBits];
-        i1Bits = [...aBits];
+        return {
+          drvName: drv.cellName,
+          op: '$eq',
+          sigBits: [...candSig],
+          condLiteral: formatConstantVector(new Array(candSig.length).fill('0')),
+          sortVal: 0n
+        };
       }
-    } else if (cmpCell.type === '$eq' || cmpCell.type === '$ne') {
+      return null;
+    }
+    if (cmpCell.type === '$eq' || cmpCell.type === '$ne') {
       const ca = cmpCell.connections.A || [];
       const cb = cmpCell.connections.B || [];
+      let sigBits = null;
       let constBits = null;
       if (ca.length > 0 && cb.length > 0) {
         if (ca.every((b) => typeof b === 'number') && cb.every((b) => isConstantBit(b))) {
@@ -957,44 +1192,134 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
         }
       }
       if (sigBits && constBits) {
-        condLiteral = formatConstantVector(constBits);
-        if (cmpCell.type === '$eq') {
-          // `sig == K` -> S=1 selects `$mux.B` (`trueVal`); default selects `$mux.A` (`falseVal`)
-          i0Bits = [...bBits];
-          i1Bits = [...aBits];
-        } else {
-          // `sig != K` -> `sig == K` gives S=0 selecting `$mux.A` (`falseVal`); default selects `$mux.B` (`trueVal`)
-          i0Bits = [...aBits];
-          i1Bits = [...bBits];
-        }
+        return {
+          drvName: drv.cellName,
+          op: cmpCell.type,
+          sigBits,
+          condLiteral: formatConstantVector(constBits),
+          sortVal: parseConstBigInt(constBits)
+        };
       }
     }
+    return null;
+  };
 
-    if (!sigBits || !condLiteral || !i0Bits || !i1Bits) continue;
+  // 1C-1: Multi-input `$pmux` -> single `RTL_MUX` (`I0..In-1`, `S[k:0]`)
+  for (const [pmuxName, pmuxCell] of Object.entries(cells)) {
+    if (pmuxCell.type !== '$pmux' || cellsToDelete.has(pmuxName)) continue;
 
-    // Derive Vivado-style instance name (`Out_i` if driving output port `Out`, or `<net>_i`)
-    let preferredShortName = null;
-    const outPortsHit = new Set(yBits.map((b) => (typeof b === 'number' ? outputPortBitsMap.get(b) : null)).filter(Boolean));
-    if (outPortsHit.size === 1 && yBits.every((b) => typeof b === 'number' && outputPortBitsMap.has(b))) {
-      preferredShortName = claimUniqueName(`${[...outPortsHit][0]}_i`);
-    } else {
-      const netBase = inferPinSignalName(yBits, bitInfo);
-      if (netBase && !netBase.startsWith('$')) {
-        preferredShortName = claimUniqueName(`${netBase}_i`);
+    const sBits = pmuxCell.connections.S || [];
+    const aBits = pmuxCell.connections.A || [];
+    const bBits = pmuxCell.connections.B || [];
+    const yBits = pmuxCell.connections.Y || [];
+    const width = yBits.length;
+    const nBranches = sBits.length;
+    if (width === 0 || nBranches === 0 || aBits.length !== width || bBits.length !== nBranches * width) continue;
+
+    const decoded = [];
+    let commonSigBits = null;
+    let valid = true;
+    for (let j = 0; j < nBranches; j++) {
+      const dec = decodeCompareDriver(sBits[j], pmuxName);
+      if (!dec || dec.op !== '$eq') {
+        valid = false;
+        break;
       }
+      if (!commonSigBits) {
+        commonSigBits = dec.sigBits;
+      } else if (!bitsEqual(commonSigBits, dec.sigBits)) {
+        valid = false;
+        break;
+      }
+      decoded.push({
+        ...dec,
+        branchBits: bBits.slice(j * width, (j + 1) * width)
+      });
+    }
+    if (!valid || !commonSigBits) continue;
+
+    decoded.sort((x, y) => {
+      if (x.sortVal !== null && y.sortVal !== null) {
+        return x.sortVal < y.sortVal ? -1 : (x.sortVal > y.sortVal ? 1 : 0);
+      }
+      return x.condLiteral.localeCompare(y.condLiteral);
+    });
+
+    const isDefaultAllX = aBits.every((b) => String(b).toLowerCase() === 'x');
+    const uniqueSortVals = new Set(decoded.map((d) => (d.sortVal !== null ? d.sortVal.toString() : d.condLiteral)));
+    const allCasesCovered = commonSigBits.length <= 16 && uniqueSortVals.size === (1 << commonSigBits.length);
+
+    const branches = decoded.map((d) => ({
+      bits: d.branchBits,
+      condLiteral: d.condLiteral,
+      isDefault: false
+    }));
+    if (!isDefaultAllX && !allCasesCovered) {
+      branches.push({ bits: [...aBits], condLiteral: 'default', isDefault: true });
     }
 
-    const i0Cond = `S=${condLiteral}`;
-    const i1Cond = 'S=default';
+    const newParams = {
+      WIDTH: width,
+      SELECT_WIDTH: commonSigBits.length,
+      INPUTS: branches.length
+    };
+    const newDirs = { S: 'input', O: 'output' };
+    const newConns = { S: commonSigBits, O: [...yBits] };
+    const pinConditions = {};
+
+    branches.forEach((br, idx) => {
+      const pinName = `I${idx}`;
+      const formatted = formatRtlMuxBranch(br.bits, br.condLiteral, br.isDefault);
+      newDirs[pinName] = 'input';
+      newConns[pinName] = formatted.connBits;
+      pinConditions[pinName] = formatted.condLabel;
+      newParams[`${pinName}_COND`] = formatted.condLabel;
+      if (formatted.paramValue) newParams[`${pinName}_VALUE`] = formatted.paramValue;
+    });
+
+    const preferredShortName = deriveVivadoInstName(yBits, 'mux_i');
+    cells[pmuxName] = {
+      ...pmuxCell,
+      type: 'RTL_MUX',
+      parameters: newParams,
+      port_directions: newDirs,
+      connections: newConns,
+      _rtlMuxMeta: { pinConditions, preferredShortName }
+    };
+
+    for (const d of decoded) {
+      cellsToDelete.add(d.drvName);
+    }
+  }
+
+  // 1C-2: 2-input `$mux` + Compare Decoder -> `RTL_MUX`
+  for (const [muxName, muxCell] of Object.entries(cells)) {
+    if (muxCell.type !== '$mux' || cellsToDelete.has(muxName)) continue;
+
+    const sBits = muxCell.connections.S || [];
+    const aBits = muxCell.connections.A || [];
+    const bBits = muxCell.connections.B || [];
+    const yBits = muxCell.connections.Y || [];
+    if (sBits.length !== 1 || typeof sBits[0] !== 'number') continue;
+    if (aBits.length === 0 || bBits.length === 0 || yBits.length === 0) continue;
+
+    const dec = decodeCompareDriver(sBits[0], muxName);
+    if (!dec) continue;
+
+    const i0Raw = dec.op === '$ne' ? aBits : bBits;
+    const i1Raw = dec.op === '$ne' ? bBits : aBits;
+    const f0 = formatRtlMuxBranch(i0Raw, dec.condLiteral, false);
+    const f1 = formatRtlMuxBranch(i1Raw, 'default', true);
+    const preferredShortName = deriveVivadoInstName(yBits, 'mux_i');
 
     cells[muxName] = {
       ...muxCell,
       type: 'RTL_MUX',
       parameters: {
         WIDTH: yBits.length,
-        SELECT_WIDTH: sigBits.length,
-        I0_COND: i0Cond,
-        I1_COND: i1Cond
+        SELECT_WIDTH: dec.sigBits.length,
+        I0_COND: f0.condLabel,
+        I1_COND: f1.condLabel
       },
       port_directions: {
         I0: 'input',
@@ -1003,25 +1328,83 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
         O: 'output'
       },
       connections: {
-        I0: i0Bits,
-        I1: i1Bits,
-        S: sigBits,
+        I0: f0.connBits,
+        I1: f1.connBits,
+        S: dec.sigBits,
         O: [...yBits]
       },
       _rtlMuxMeta: {
         pinConditions: {
-          I0: i0Cond,
-          I1: i1Cond
+          I0: f0.condLabel,
+          I1: f1.condLabel
         },
         preferredShortName
       }
     };
 
-    cellsToDelete.add(drv.cellName);
+    cellsToDelete.add(dec.drvName);
   }
 
   for (const delName of cellsToDelete) {
     delete cells[delName];
+  }
+
+  // Pass 1D: Vivado RTL Arithmetic, Compare & Gate Operator Mapping + Clean Instance Naming
+  const RTL_OP_MAP = {
+    $add: 'RTL_ADD',
+    $sub: 'RTL_SUB',
+    $eq: 'RTL_EQ',
+    $ne: 'RTL_NEQ',
+    $lt: 'RTL_LT',
+    $le: 'RTL_LE',
+    $gt: 'RTL_GT',
+    $ge: 'RTL_GE',
+    $logic_not: 'RTL_INV',
+    $not: 'RTL_INV',
+    $and: 'RTL_AND',
+    $logic_and: 'RTL_AND',
+    $reduce_and: 'RTL_AND',
+    $or: 'RTL_OR',
+    $logic_or: 'RTL_OR',
+    $reduce_or: 'RTL_OR',
+    $reduce_bool: 'RTL_OR',
+    $xor: 'RTL_XOR',
+    $reduce_xor: 'RTL_XOR'
+  };
+
+  for (const [cName, cell] of Object.entries(cells)) {
+    if (cell.type === '$mux') {
+      const aBits = cell.connections?.A || [];
+      const bBits = cell.connections?.B || [];
+      const sBits = cell.connections?.S || [];
+      const yBits = cell.connections?.Y || [];
+      if (aBits.length > 0 && bBits.length > 0 && sBits.length === 1 && yBits.length > 0) {
+        const f0 = formatRtlMuxBranch(bBits, "1'b1", false);
+        const f1 = formatRtlMuxBranch(aBits, 'default', true);
+        cell.type = 'RTL_MUX';
+        cell.parameters = {
+          WIDTH: yBits.length,
+          SELECT_WIDTH: 1,
+          I0_COND: f0.condLabel,
+          I1_COND: f1.condLabel
+        };
+        cell.port_directions = { I0: 'input', I1: 'input', S: 'input', O: 'output' };
+        cell.connections = { I0: f0.connBits, I1: f1.connBits, S: [...sBits], O: [...yBits] };
+        cell._rtlMuxMeta = {
+          pinConditions: { I0: f0.condLabel, I1: f1.condLabel },
+          preferredShortName: deriveVivadoInstName(yBits, 'mux_i')
+        };
+      }
+    }
+    const mappedType = RTL_OP_MAP[cell.type];
+    if (mappedType) {
+      cell.type = mappedType;
+    }
+    if (!cell._vivadoShortName && !cell._rtlMuxMeta?.preferredShortName && String(cName).replace(/^\\/, '').startsWith('$')) {
+      const outBits = cell.connections?.Y || cell.connections?.O || cell.connections?.Q || [];
+      const fallbackBase = cell.type.replace(/^(\$+|RTL_)/, '').toLowerCase() + '_i';
+      cell._vivadoShortName = deriveVivadoInstName(outBits, fallbackBase);
+    }
   }
 
   return cells;
@@ -1387,7 +1770,9 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       const dir = dirs[pinName] || inferPinDirection(cellType, pinName);
       const side = dir === 'output'
         ? 'EAST'
-        : (meta.family === 'mux' && pinName === 'S' ? 'SOUTH' : 'WEST');
+        : (meta.family === 'mux' && pinName === 'S'
+          ? 'SOUTH'
+          : (meta.family === 'reg_rtl' && pinName === 'CLR' ? 'NORTH' : 'WEST'));
       const pinId = `${nodeId}:pin:${pinName}`;
       const isClock = /^(C|CLK|G|CLKA|CLKB|CLKARDCLK|CLKBWRCLK)$/i.test(pinName);
       const rangeSuffix = bits.length > 1 ? `[${bits.length - 1}:0]` : '';
@@ -1836,6 +2221,7 @@ export async function runElkSchematicLayout(schematicGraph) {
 
   const isRtlMode = schematicGraph.mode === 'rtl';
   const hasCondLabels = schematicGraph.edges.some((e) => Boolean(e.conditionLabel));
+  const hasLongCondLabels = schematicGraph.edges.some((e) => (e.conditionLabel || '').length > 12);
 
   const elkGraph = {
     id: 'vivado_schematic_root',
@@ -1843,7 +2229,7 @@ export async function runElkSchematicLayout(schematicGraph) {
       'elk.algorithm': 'layered',
       'elk.direction': 'RIGHT',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': isRtlMode && hasCondLabels ? '92' : (isRtlMode ? '78' : '68'),
+      'elk.layered.spacing.nodeNodeBetweenLayers': isRtlMode && hasLongCondLabels ? '132' : (isRtlMode && hasCondLabels ? '92' : (isRtlMode ? '78' : '68')),
       'elk.spacing.nodeNode': '28',
       'elk.spacing.edgeNode': '18',
       'elk.spacing.edgeEdge': '12',
@@ -2580,16 +2966,26 @@ function renderNodeSymbolSvg(node) {
     const r = Math.min(bw / 2, (h - 8) / 2);
     const outPin = node.eastPins?.[0];
     const widthNote = outPin && outPin.bits.length > 1 ? `${outPin.bits.length}b` : '';
+    const aluFill = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-bg, #fdf9c8)' : 'var(--vsch-alu-bg, #eef2ff)';
+    const aluStroke = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-fg, #222222)' : 'var(--vsch-alu-fg, #4338ca)';
+    const aluText = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-fg, #222222)' : 'var(--vsch-alu-fg, #3730a3)';
+    const typeLabel = meta.isRtlSymbol
+      ? `<text class="vsch-mux-type-label" x="${cx.toFixed(1)}" y="${(h + 11).toFixed(1)}" text-anchor="middle">${escapeXml(meta.badge)}</text>`
+      : '';
     bodySvg =
-      `<circle class="vsch-shape-main" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="var(--vsch-alu-bg, #eef2ff)" stroke="var(--vsch-alu-fg, #4338ca)" stroke-width="1.7"/>` +
-      `<text x="${cx}" y="${(cy + (widthNote ? 1 : 5)).toFixed(1)}" text-anchor="middle" font-size="${meta.glyph.length > 2 ? 12 : 15}" font-weight="800" fill="var(--vsch-alu-fg, #3730a3)">${escapeXml(meta.glyph)}</text>` +
-      (widthNote ? `<text x="${cx}" y="${(cy + 13).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="var(--vsch-inst-fg, #6366f1)">${escapeXml(widthNote)}</text>` : '');
+      `<circle class="vsch-shape-main" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="${aluFill}" stroke="${aluStroke}" stroke-width="1.7"/>` +
+      `<text x="${cx}" y="${(cy + (widthNote ? 1 : 5)).toFixed(1)}" text-anchor="middle" font-size="${meta.glyph.length > 2 ? 12 : 15}" font-weight="800" fill="${aluText}">${escapeXml(meta.glyph)}</text>` +
+      (widthNote ? `<text x="${cx}" y="${(cy + 13).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="${meta.isRtlSymbol ? aluText : 'var(--vsch-inst-fg, #6366f1)'}">${escapeXml(widthNote)}</text>` : '') +
+      typeLabel;
     showPinLabels = false;
   }
 
   // --- 3. IEEE Curved Logic Gates (`AND`, `NAND`, `OR`, `NOR`, `XOR`, `XNOR`, `NOT`, `INV`, `BUF`) ---
   else if (family === 'gate') {
     showPinLabels = false;
+    const gateFill = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-bg, #fdf9c8)' : 'var(--vsch-gate-bg, #eff6ff)';
+    const gateStroke = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-fg, #222222)' : 'var(--vsch-gate-fg, #1d4ed8)';
+    const gateText = meta.isRtlSymbol ? 'var(--vsch-rtl-mux-fg, #222222)' : 'var(--vsch-gate-fg, #1e40af)';
     const bubbleR = meta.invert ? 3.6 : 0;
     const gx1 = x1 - (meta.invert ? bubbleR * 2 : 0);
     const gbw = gx1 - x0;
@@ -2619,19 +3015,23 @@ function renderNodeSymbolSvg(node) {
         `C ${(gx1 - 6).toFixed(1)} ${(gym + gh * 0.24).toFixed(1)}, ${c1x.toFixed(1)} ${gy1}, ${bx} ${gy1} ` +
         `Q ${backDepth.toFixed(1)} ${gym}, ${bx} ${gy0} Z`;
       if (meta.shape === 'xor') {
-        extraXorArc = `<path d="M ${x0} ${gy0} Q ${(x0 + 9).toFixed(1)} ${gym}, ${x0} ${gy1}" fill="none" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6" stroke-linecap="round"/>`;
+        extraXorArc = `<path d="M ${x0} ${gy0} Q ${(x0 + 9).toFixed(1)} ${gym}, ${x0} ${gy1}" fill="none" stroke="${gateStroke}" stroke-width="1.6" stroke-linecap="round"/>`;
       }
     }
 
     const bubbleSvg = meta.invert
-      ? `<circle cx="${(gx1 + bubbleR).toFixed(1)}" cy="${gym}" r="${bubbleR}" fill="var(--vsch-gate-bg, #eff6ff)" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6"/>`
+      ? `<circle cx="${(gx1 + bubbleR).toFixed(1)}" cy="${gym}" r="${bubbleR}" fill="${gateFill}" stroke="${gateStroke}" stroke-width="1.6"/>`
+      : '';
+    const gateTypeLabel = meta.isRtlSymbol
+      ? `<text class="vsch-mux-type-label" x="${((x0 + x1) / 2).toFixed(1)}" y="${(h + 11).toFixed(1)}" text-anchor="middle">${escapeXml(meta.badge)}</text>`
       : '';
 
     bodySvg =
       extraXorArc +
-      `<path class="vsch-shape-main" d="${gatePath}" fill="var(--vsch-gate-bg, #eff6ff)" stroke="var(--vsch-gate-fg, #1d4ed8)" stroke-width="1.6" stroke-linejoin="round"/>` +
+      `<path class="vsch-shape-main" d="${gatePath}" fill="${gateFill}" stroke="${gateStroke}" stroke-width="1.6" stroke-linejoin="round"/>` +
       bubbleSvg +
-      `<text x="${((x0 + gx1) / 2 - (meta.shape === 'tri' ? 6 : 1)).toFixed(1)}" y="${(gym + 3.2).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--vsch-gate-fg, #1e40af)">${escapeXml(meta.label)}</text>`;
+      `<text x="${((x0 + gx1) / 2 - (meta.shape === 'tri' ? 6 : 1)).toFixed(1)}" y="${(gym + 3.2).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${gateText}">${escapeXml(meta.label)}</text>` +
+      gateTypeLabel;
   }
 
   // --- 4. Xilinx Buffers (`IBUF`, `OBUF`, `BUFG`) ---
@@ -2681,6 +3081,25 @@ function renderNodeSymbolSvg(node) {
       `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="var(--vsch-fd-bg, #e0f2fe)" stroke="var(--vsch-fd-fg, #0284c7)" stroke-width="1.7"/>` +
       `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 20 L ${x0} 20 Z" fill="var(--vsch-fd-hdr, #0369a1)"/>` +
       `<text x="${(x0 + bw / 2).toFixed(1)}" y="14.5" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}${escapeXml(widthSub)}</text>`;
+  }
+
+  // --- 6B. Vivado Elaborated RTL Register (`RTL_REG_ASYNC` / `RTL_REG_SYNC`) ---
+  else if (family === 'reg_rtl') {
+    const outPin = node.eastPins?.[0];
+    const isMultiBit = outPin && outPin.bits.length > 1;
+    const hasNorth = (node.northPins || []).length > 0;
+    const topY = hasNorth ? 9 : 2;
+    const bodyH = h - topY - 2;
+    const regFill = 'var(--vsch-rtl-mux-bg, #fdf9c8)';
+    const regStroke = 'var(--vsch-rtl-mux-fg, #222222)';
+    const stackSvg = isMultiBit
+      ? `<rect x="${x0 + 4}" y="${topY - 4}" width="${bw}" height="${bodyH}" rx="2" fill="${regFill}" stroke="${regStroke}" stroke-width="1.1" opacity="0.75"/>` +
+        `<rect x="${x0 + 2}" y="${topY - 2}" width="${bw}" height="${bodyH}" rx="2" fill="${regFill}" stroke="${regStroke}" stroke-width="1.2" opacity="0.88"/>`
+      : '';
+    bodySvg =
+      stackSvg +
+      `<rect class="vsch-shape-main" x="${x0}" y="${topY}" width="${bw}" height="${bodyH}" rx="2" fill="${regFill}" stroke="${regStroke}" stroke-width="1.6"/>` +
+      `<text class="vsch-mux-type-label" x="${(x0 + bw / 2).toFixed(1)}" y="${(h + 12).toFixed(1)}" text-anchor="middle">${escapeXml(meta.badge)}</text>`;
   }
 
   // --- 7. Xilinx Artix-7 `CARRY4` Vertical Carry-Chain Block ---
@@ -2751,14 +3170,26 @@ function renderNodeSymbolSvg(node) {
       );
     }
 
+    if (pin.side === 'NORTH') {
+      const topY = family === 'reg_rtl' ? 9 : 2;
+      return (
+        `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+          `<line class="vsch-pin-stub${busCls}" x1="${pin.x}" y1="0" x2="${pin.x}" y2="${topY}"/>` +
+          `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+          `<text class="vsch-pin-label" x="${pin.x}" y="${topY + 11}" text-anchor="middle">${escapeXml(pin.displayLabel)}</text>` +
+        `</g>`
+      );
+    }
+
     const isWest = pin.side === 'WEST';
     const sx1 = isWest ? 0 : x1;
     const sx2 = isWest ? x0 : w;
 
     let clockWedge = '';
     let labelX = isWest ? x0 + 4 : x1 - 4;
-    if (pin.isClock && isWest && (family === 'fd_xc7' || family === 'dff_rtl' || family === 'bram' || family === 'dsp')) {
-      clockWedge = `<polygon points="${x0},${pin.y - 4.5} ${x0 + 6.5},${pin.y} ${x0},${pin.y + 4.5}" fill="none" stroke="var(--vsch-fd-fg, #0284c7)" stroke-width="1.3"/>`;
+    if (pin.isClock && isWest && (family === 'fd_xc7' || family === 'dff_rtl' || family === 'reg_rtl' || family === 'bram' || family === 'dsp')) {
+      const wedgeStroke = family === 'reg_rtl' ? 'var(--vsch-rtl-mux-fg, #222222)' : 'var(--vsch-fd-fg, #0284c7)';
+      clockWedge = `<polygon points="${x0},${pin.y - 4.5} ${x0 + 6.5},${pin.y} ${x0},${pin.y + 4.5}" fill="none" stroke="${wedgeStroke}" stroke-width="1.3"/>`;
       labelX = x0 + 8.5;
     }
 
@@ -2781,10 +3212,14 @@ function renderNodeSymbolSvg(node) {
     ? `${node.name} (${node.type})\n${node.lutInfo.initLiteral} — ${node.lutInfo.classification}\n${node.lutInfo.sopExpression}`
     : `${node.name} (${node.type})`;
 
+  const hasNorthPins = (node.northPins || []).length > 0;
+  const finalInstX = hasNorthPins ? x0 : instLabelX;
+  const finalInstAnchor = hasNorthPins ? 'start' : 'middle';
+
   return (
     `<g class="vsch-node vsch-node-cell" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}">` +
       `<title>${escapeXml(titleTip)}</title>` +
-      `<text class="vsch-inst-label" x="${instLabelX.toFixed(1)}" y="-3.5" text-anchor="middle">${escapeXml(node.shortName)}</text>` +
+      `<text class="vsch-inst-label" x="${finalInstX.toFixed(1)}" y="-3.5" text-anchor="${finalInstAnchor}">${escapeXml(node.shortName)}</text>` +
       bodySvg +
       pinEls.join('') +
     `</g>`

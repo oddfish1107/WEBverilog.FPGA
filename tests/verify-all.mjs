@@ -468,6 +468,27 @@ endmodule`,
   assert.ok(implUart.clockInteraction?.clocks?.length >= 2, 'Expected primary + derived clock in Clock Interaction Matrix');
 });
 
+// 12. Vivado >90% Elaborated RTL Parity (Lab 2 PMUX -> RTL_MUX, RTL_REG_ASYNC, RTL_ADD, RTL_EQ) (v2025.2.8)
+await test('12. Lab 2 Elaborated RTL Schematic (4-in RTL_MUX, RTL_REG_ASYNC CLR, RTL_ADD, RTL_EQ, 0 PMUX)', async () => {
+  const lab2 = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_led_multi_freq');
+  const designFiles = lab2.files.filter((f) => f.type === 'verilog');
+  const xdcText = lab2.files.find((f) => f.type === 'xdc')?.content || '';
+  const synth = await runFullSynthesis(designFiles, xdcText, {
+    topModule: lab2.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(synth.ok, true);
+  const graph = buildSchematicGraph(synth.rtlJson, { mode: 'rtl', topModule: lab2.topModule });
+  const layout = await runElkSchematicLayout(graph);
+  const svg = renderSchematicSceneSvg(layout);
+  assert.ok(svg.includes('RTL_MUX'), 'Expected folded 4-input RTL_MUX');
+  assert.ok(svg.includes('RTL_REG_ASYNC'), 'Expected RTL_REG_ASYNC with CLR');
+  assert.ok(svg.includes('RTL_ADD') && svg.includes('RTL_EQ'), 'Expected RTL_ADD and RTL_EQ symbols');
+  assert.equal(svg.includes('$pmux'), false, 'Must fold $pmux into RTL_MUX');
+  assert.equal(svg.includes("104'h"), false, 'Must unpack concatenated 104-bit PMUX constant');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

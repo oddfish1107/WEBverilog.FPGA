@@ -2770,13 +2770,8 @@ module Divisible_by_N(
     output reg Out
     );
 
-    always@(*)begin
-        if(In % 4 == 4'd0) begin
-            Out = 1'b1;
-        end
-        else begin
-            Out = 1'b0;
-        end
+    always @(*) begin
+        Out = (In % 4'd4 == 4'd0) ? 1'b1 : 1'b0;
     end
 endmodule
 `
@@ -2875,7 +2870,7 @@ endmodule
     name: 'voicebridge_led_multi_freq',
     title: '8. Voicebridge Lab 2: 4-Speed LED Blink (1/2/4/8 Hz + 2-FF Sync)',
     description:
-      'Voicebridge Lab 2 on Digilent Basys 3 (xc7a35tcpg236-1): 4-speed LED blinker (1 Hz, 2 Hz, 4 Hz, 8 Hz via 50M/25M/12.5M/6.25M half-period thresholds) with a 2-FF input synchronizer on In[1:0] (SW1:SW0), synchronous reset on SW4 (W15), and LD0 output (U16). Enable Smart Prescaler Turbo for live visualization.',
+      'Voicebridge Lab 2 on Digilent Basys 3 (xc7a35tcpg236-1): 4-speed LED blinker (1 Hz, 2 Hz, 4 Hz, 8 Hz via 50M/25M/12.5M/6.25M half-period thresholds) with a 2-FF input synchronizer on In[1:0] (SW1:SW0), asynchronous reset on SW4 (W15), and LD0 output (U16). Enable Smart Prescaler Turbo for live visualization.',
     topModule: 'led_blink_multi_freq',
     simTop: 'tb_led_blink_multi_freq',
     recommendedTurbo: true,
@@ -2886,7 +2881,7 @@ endmodule
         content: `// ============================================================================
 // Voicebridge Lab 2 - 4-Speed LED Blink (1 / 2 / 4 / 8 Hz) + 2-FF Synchronizer
 //   clk   : 100 MHz Basys 3 oscillator (W5)
-//   reset : Active-high synchronous reset (SW4 / W15)
+//   reset : Active-high asynchronous reset (SW4 / W15)
 //   In    : Speed select (SW1:SW0 / V16, V17)
 //             2'd0 -> 1 Hz (50,000,000 clk half-period)
 //             2'd1 -> 2 Hz (25,000,000 clk half-period)
@@ -2919,15 +2914,15 @@ module led_blink_multi_freq #(
 
     always @(*) begin
         case (In_buffer[1])
-            2'd0:    count_limit = BASE_HALF_PERIOD;       // 1 Hz (50_000_000)
-            2'd1:    count_limit = BASE_HALF_PERIOD >> 1;  // 2 Hz (25_000_000)
-            2'd2:    count_limit = BASE_HALF_PERIOD >> 2;  // 4 Hz (12_500_000)
-            2'd3:    count_limit = BASE_HALF_PERIOD >> 3;  // 8 Hz ( 6_250_000)
-            default: count_limit = BASE_HALF_PERIOD;
+            2'd0:    count_limit = BASE_HALF_PERIOD - 1;        // 1 Hz (49_999_999)
+            2'd1:    count_limit = (BASE_HALF_PERIOD >> 1) - 1; // 2 Hz (24_999_999)
+            2'd2:    count_limit = (BASE_HALF_PERIOD >> 2) - 1; // 4 Hz (12_499_999)
+            2'd3:    count_limit = (BASE_HALF_PERIOD >> 3) - 1; // 8 Hz ( 6_249_999)
+            default: count_limit = BASE_HALF_PERIOD - 1;
         endcase
     end
 
-    always @(posedge clk) begin
+    always @(posedge clk or posedge reset) begin
         if (reset) begin
             count        <= 26'd0;
             Out          <= 1'b0;
@@ -2937,7 +2932,9 @@ module led_blink_multi_freq #(
             In_buffer[0] <= In;
             In_buffer[1] <= In_buffer[0];
 
-            if (count >= (count_limit - 26'd1)) begin
+            if (In_buffer[1] != In_buffer[0]) begin
+                count <= 26'd0;
+            end else if (count == count_limit) begin
                 count <= 26'd0;
                 Out   <= ~Out;
             end else begin
@@ -2958,7 +2955,7 @@ endmodule
 set_property -dict {PACKAGE_PIN W5 IOSTANDARD LVCMOS33} [get_ports clk]
 create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
 
-# Active-High Synchronous Reset (SW4)
+# Active-High Asynchronous Reset (SW4)
 set_property -dict {PACKAGE_PIN W15 IOSTANDARD LVCMOS33} [get_ports reset]
 
 # Frequency Select Switches (SW0, SW1)
@@ -3023,14 +3020,14 @@ module tb_led_blink_multi_freq;
         toggles_m3  = 0;
         active_mode = 2'd0;
 
-        // 1. Verify synchronous reset holds Out = 0
+        // 1. Verify asynchronous reset holds Out = 0
         repeat (3) @(posedge clk);
         #1;
         if (Out !== 1'b0) begin
             $display("FAIL [RESET]: expected Out=0 during reset, got %b", Out);
             err_cnt = err_cnt + 1;
         end else begin
-            $display("PASS [RESET]: Out held LOW during synchronous reset.");
+            $display("PASS [RESET]: Out held LOW during asynchronous reset.");
         end
 
         // 2. Mode 0 (1x speed, half-period = 16 clks): observe 64 clks -> 4 toggles
@@ -3178,13 +3175,14 @@ module clk_mod #(
     input  wire resetn,
     output reg  clk_out
 );
+    localparam [9:0] HALF_LIMIT = HALF_CYCLE_N - 1;
     reg [9:0] count;
 
     always @(posedge clk_in or negedge resetn) begin
         if (!resetn) begin
             count   <= 10'd0;
             clk_out <= 1'b0;
-        end else if (count >= (HALF_CYCLE_N - 1)) begin
+        end else if (count == HALF_LIMIT) begin
             count   <= 10'd0;
             clk_out <= ~clk_out;
         end else begin

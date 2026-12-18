@@ -4,6 +4,23 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.8 - 2026-12-18 (Elaborated RTL Schematic >90% Giong Vivado Desktop, Bo Ao Cam Micro-USB Chay Ngay Khong Can Nut Power & Chuan Hoa 10 Du An Mau)
+
+### Tinh nang & Sua loi lon
+- **Nang cap Elaborated RTL Schematic giong >90% Vivado Desktop (`public/js/ui/schematic-viewer.js`):**
+  - **Gop `$pmux` + bo giai ma `$eq` / `$logic_not` thanh 1 khoi `RTL_MUX` nhieu ngo vao (`I0..I3`, `S[1:0]`):** Tu dong tach chuoi hang gop `104'h...` cua Yosys thanh tung nhanh rieng biet kem nhan `V=X"2FAF07F", S=2'b00` chuan Vivado.
+  - **Gop `$dff` / `$adff` / `$sdff` + `$mux` Reset/Enable thanh `RTL_REG_ASYNC` va `RTL_REG_SYNC`:** Co day du chan `C` (tam giac xung clock), `CLR` / `SR` phia tren, `CE`, `D`, `Q`, hieu ung xep lop cho thanh ghi nhieu bit va ten chuan (`count_reg[25:0]`, `Out_reg`, `In_buffer_reg[0][1:0]`).
+  - **Chuan hoa toan tu RTL:** `$add` -> `RTL_ADD` (`+`), `$sub` -> `RTL_SUB` (`-`), `$eq` -> `RTL_EQ` (`=`), `$ne` -> `RTL_NEQ`, `$logic_not`/`$not` -> `RTL_INV` (tam giac dao), `$and`/`$or`/`$xor` -> `RTL_AND`/`RTL_OR`/`RTL_XOR`.
+- **Virtual Basys 3 chuan bo that — xoa bo hoan toan nut Power & cong tac `SW16` (`basys3-board-ui.js`, `basys3-board.css`, `app-main.js`):**
+  - Xoa nut `1. Plug Micro-USB` / `2. Turn POWER ON` thua tren thanh cong cu Hardware Manager va xoa cong tac `POWER SW16` tren mat bo PCB.
+  - Cam cap **Micro-USB (`J4 PROG / UART`)** la cap nguon ngay lap tuc (`LD20 POWER` sang do, nhan `xc7a35t_0`), bam **Program Device** de nap `.bit` (`LD19 DONE` sang xanh), rut cap la tat nguon va xoa SRAM ngay tuc thi.
+  - Dong bo ky hieu silkscreen theo anh bo Basys 3 that (`J4 PROG / UART`, `RX / TX`, `LD20 POWER`, `LD19 DONE`, `PROG`, `CLK100MHz (W5)`).
+- **Sua mau #8 (`voicebridge_led_multi_freq`) dung 100% code PDF & toi uu 10 du an mau (`demo-projects.js`):**
+  - Chuyen mau #8 ve Async Reset `always @(posedge clk or posedge reset)`, tru `- 1` ngay trong `count_limit` va so sanh `count == count_limit` (loai bo bo tru 26-bit thua).
+  - Chuan hoa kich thuoc hang so o Bai 1 (`4'd4`, `1'b1 : 1'b0`) va Bai 3 (`HALF_LIMIT`).
+
+---
+
 ## v2025.2.7 - 2026-12-18 (Khớp 100% Số Cell & Tên Instance Của Vivado 2025.2 Trong Implemented / Synthesized Schematic)
 
 ### Sửa lỗi & Cải tiến

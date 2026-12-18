@@ -2408,7 +2408,7 @@ class VivadoWebStudioApp {
     const implStatusEl = $('summary-impl-status');
     if (implStatusEl) {
       if (this.bitstreamReady && this.pendingBitstream) {
-        implStatusEl.innerHTML = '<span class="status-warn">▲ Bitstream Ready (Connect USB + Power Basys 3)</span>';
+        implStatusEl.innerHTML = '<span class="status-warn">▲ Bitstream Ready (Plug Micro-USB J4)</span>';
       } else if (this.bitstreamReady) {
         implStatusEl.innerHTML = '<span class="status-ok">✓ write_bitstream Complete (Virtual Basys 3 Ready)</span>';
       } else if (this.implComplete) {
@@ -3289,8 +3289,8 @@ class VivadoWebStudioApp {
   }
 
   _notifyConnectBasys3Board() {
-    const hint = 'Bitstream ready — Plug Micro-USB cable (J1) and flip POWER (SW16) ON on the Virtual Basys 3 board, then click Program Device.';
-    this._updateTopStatusBadge('Connect Basys 3 (USB + Power)', 'warn');
+    const hint = 'Bitstream ready — Plug Micro-USB cable (J4) on the Virtual Basys 3 board, then click Program Device.';
+    this._updateTopStatusBadge('Plug Micro-USB (J4)', 'warn');
     this._setStatusHint(hint, 'warn');
     this.tclConsole?.print(`INFO: [Hardware] ${hint}`, 'info');
   }
@@ -3321,37 +3321,35 @@ class VivadoWebStudioApp {
       : typeof connState?.connected === 'boolean'
         ? connState.connected
         : this._isVirtualBoardPoweredAndConnected();
-    const usbOn = connState?.usbConnected ?? connState?.usb;
-    const pwrOn = connState?.powerOn ?? connState?.power;
 
     if (ready) {
       if (this.bitstreamReady && this.jitSim && (this.pendingBitstream || !this.virtualBoard?.bitfileLoaded)) {
         this._updateTopStatusBadge('Basys 3 Ready to Program', 'ok');
         this._setStatusHint(
-          `Basys 3 Connected & Powered (xc7a35t_0 detected) — Click Program Device to load "${this.project?.topModule || 'top'}.bit".`,
+          `Basys 3 Connected (xc7a35t_0 detected) — Click Program Device to load "${this.project?.topModule || 'top'}.bit".`,
           'ok'
         );
         this.tclConsole?.print(
-          `INFO: [Hardware] Target xc7a35t_0 connected (Micro-USB J1 + POWER SW16 ON). Click Program Device to program "${this.project?.topModule || 'top'}.bit".`,
+          `INFO: [Hardware] Target xc7a35t_0 connected (Micro-USB J4). Click Program Device to program "${this.project?.topModule || 'top'}.bit".`,
           'info'
         );
       } else if (!this.bitstreamReady) {
-        this._setStatusHint('Virtual Basys 3 connected (USB + POWER ON) — Click Generate Bitstream or Program Device.', 'ok');
+        this._setStatusHint('Virtual Basys 3 connected (Micro-USB J4) — Click Generate Bitstream or Program Device.', 'ok');
       }
       return;
     }
 
-    // Disconnected or powered off
+    // Disconnected
     if (this.virtualBoard?.running) {
       this.virtualBoard.pause?.();
     }
     if (this.bitstreamReady) {
       this.pendingBitstream = true;
-      let detail = 'Plug Micro-USB cable (J1) and flip POWER (SW16) ON';
-      if (usbOn === true && pwrOn === false) detail = 'Micro-USB plugged — flip POWER (SW16) ON';
-      else if (usbOn === false && pwrOn === true) detail = 'POWER is ON — plug Micro-USB cable (J1)';
-      this._updateTopStatusBadge('Connect Basys 3 (USB + Power)', 'warn');
-      this._setStatusHint(`Bitstream ready — ${detail} on the Virtual Basys 3 board, then click Program Device.`, 'warn');
+      this._updateTopStatusBadge('Plug Micro-USB (J4)', 'warn');
+      this._setStatusHint(
+        'Bitstream ready — Plug Micro-USB cable (J4) on the Virtual Basys 3 board, then click Program Device.',
+        'warn'
+      );
       this._renderProjectSummary();
     }
   }

@@ -81,7 +81,6 @@ const STAGE_INTERACTIVE_SELECTOR = [
   '.vb3-zoom-controls',
   '.vb3-sw-housing',
   '.vb3-tactile-body',
-  '.vb3-pwr-switch',
   '.vb3-micro-usb',
   '.vb3-usb-cable-assembly',
   '.vb3-prog-btn',
@@ -163,9 +162,9 @@ export class VirtualBasys3Board {
     this.synthesisResult = null;
     this.peripherals = { vga: null, uart: null, pmod: null };
 
-    // Realistic 3-state hardware connection state (unplugged & powered OFF by default)
+    // Plug-and-play hardware connection state (Micro-USB unplugged & powered OFF by default)
     this.usbConnected = false;
-    this.powerSwitchOn = false;
+    this.powerSwitchOn = true;
     this.powerOn = false;
     this.bitfileLoaded = false;
     this.pendingBitfile = null;
@@ -301,8 +300,8 @@ export class VirtualBasys3Board {
   }
 
   /**
-   * Plug or unplug the top-left Micro-USB (PROG / UART J1) cable.
-   * Unplugging while powered immediately cuts board power and clears volatile Artix-7 SRAM.
+   * Plug or unplug the top-left Micro-USB (J4 PROG / UART) cable.
+   * Plugging immediately powers the board and enumerates JTAG; unplugging cuts power and clears volatile Artix-7 SRAM.
    */
   setUsbConnected(connected) {
     const nextUsb = Boolean(connected);
@@ -311,7 +310,7 @@ export class VirtualBasys3Board {
     const prevBitfile = this.bitfileLoaded;
 
     this.usbConnected = nextUsb;
-    const nextPowered = Boolean(this.usbConnected && this.powerSwitchOn);
+    const nextPowered = Boolean(this.usbConnected);
     this.powerOn = nextPowered;
 
     if (prevPowered && !nextPowered) {
@@ -322,24 +321,17 @@ export class VirtualBasys3Board {
       this.pendingBitfile = null;
       this._clearVisualOutputs();
       this._log(
-        'Micro-USB (J1) disconnected — board power lost, Artix-7 SRAM bitstream cleared.',
+        'Micro-USB (J4) disconnected — board power lost, Artix-7 SRAM bitstream cleared.',
         'warn'
       );
     } else if (!prevUsb && nextUsb) {
-      if (nextPowered) {
-        this._syncInputsToSim();
-        this._log(
-          'Micro-USB (J1) connected with POWER (SW16) ON — JTAG target enumerated: localhost:3121 / xc7a35t_0.',
-          'info'
-        );
-      } else {
-        this._log(
-          'Micro-USB (J1) connected — flip POWER switch (SW16) ON to power Artix-7 xc7a35t_0.',
-          'info'
-        );
-      }
+      this._syncInputsToSim();
+      this._log(
+        'Micro-USB (J4) connected — board powered ON, JTAG target enumerated: localhost:3121 / xc7a35t_0.',
+        'info'
+      );
     } else if (prevUsb && !nextUsb) {
-      this._log('Micro-USB (J1) disconnected.', 'info');
+      this._log('Micro-USB (J4) disconnected.', 'info');
     }
 
     this._syncHardwareConnectionDom();
@@ -355,57 +347,15 @@ export class VirtualBasys3Board {
   }
 
   /**
-   * Flip the physical Basys 3 master POWER slide switch (SW16) ON or OFF.
-   * Turning POWER OFF while running immediately pauses the clock and clears volatile Artix-7 SRAM.
+   * Backwards-compatible no-op: Basys 3 board power is controlled directly by Micro-USB (J4) plug-and-play.
    */
-  setPowerSwitch(on) {
-    const nextSwitch = Boolean(on);
-    const prevSwitch = this.powerSwitchOn;
-    const prevPowered = this.isPoweredAndConnected();
-    const prevBitfile = this.bitfileLoaded;
-
-    this.powerSwitchOn = nextSwitch;
-    const nextPowered = Boolean(this.usbConnected && this.powerSwitchOn);
-    this.powerOn = nextPowered;
-
-    if (prevPowered && !nextPowered) {
-      if (this.running) {
-        this.pause();
-      }
-      this.bitfileLoaded = false;
-      this.pendingBitfile = null;
-      this._clearVisualOutputs();
-      this._log(
-        'POWER switch (SW16) turned OFF — board powered down, Artix-7 SRAM bitstream cleared.',
-        'warn'
-      );
-    } else if (!prevSwitch && nextSwitch) {
-      if (nextPowered) {
-        this._syncInputsToSim();
-        this._log(
-          'POWER switch (SW16) turned ON — rails active, JTAG target enumerated: localhost:3121 / xc7a35t_0.',
-          'info'
-        );
-      } else {
-        this._log(
-          'POWER switch (SW16) set to ON — plug Micro-USB (J1) cable to supply 5V USB power.',
-          'warn'
-        );
-      }
-    } else if (prevSwitch && !nextSwitch) {
-      this._log('POWER switch (SW16) turned OFF.', 'info');
-    }
-
-    this._syncHardwareConnectionDom();
-    if (prevSwitch !== nextSwitch || prevPowered !== nextPowered || prevBitfile !== this.bitfileLoaded) {
-      this._emitConnectionChange();
-    }
-    this._emitStateChange();
-    return this.powerSwitchOn;
+  setPowerSwitch(_on) {
+    this.powerSwitchOn = true;
+    return Boolean(this.usbConnected);
   }
 
   isPoweredAndConnected() {
-    return Boolean(this.usbConnected && this.powerSwitchOn);
+    return Boolean(this.usbConnected);
   }
 
   getHardwareConnectionState() {
@@ -455,9 +405,7 @@ export class VirtualBasys3Board {
       this._clearVisualOutputs();
       this._syncHardwareConnectionDom();
       this._log(
-        !this.usbConnected
-          ? `Cannot program xc7a35t_0: Micro-USB (J1) is disconnected. Bitstream "${this.designName || 'design'}.bit" staged.`
-          : `Cannot program xc7a35t_0: POWER switch (SW16) is OFF. Bitstream "${this.designName || 'design'}.bit" staged.`,
+        `Cannot program xc7a35t_0: Micro-USB (J4) is disconnected. Bitstream "${this.designName || 'design'}.bit" staged.`,
         'warn'
       );
       this._emitConnectionChange();
@@ -482,15 +430,13 @@ export class VirtualBasys3Board {
 
   /**
    * Start 60 FPS continuous simulation loop (100 MHz target clock).
-   * Respects physical Micro-USB (J1) cable and POWER (SW16) switch — returns false if offline.
+   * Respects physical Micro-USB (J4) cable — returns false if disconnected.
    */
   start() {
     if (this._destroyed) return false;
     if (!this.isPoweredAndConnected()) {
       this._log(
-        !this.usbConnected
-          ? 'Cannot start clock: Plug Micro-USB (J1) cable and turn POWER (SW16) ON first.'
-          : 'Cannot start clock: Flip POWER switch (SW16) ON first.',
+        'Cannot start clock: Plug Micro-USB (J4) cable first.',
         'warn'
       );
       this._syncHardwareConnectionDom();
@@ -574,7 +520,7 @@ export class VirtualBasys3Board {
     this._log(
       this.isPoweredAndConnected()
         ? 'Global Set/Reset (GSR) asserted on xc7a35t_0.'
-        : 'Board is currently unpowered — GSR skipped until Micro-USB (J1) and POWER (SW16) are active.',
+        : 'Board is currently unpowered — GSR skipped until Micro-USB (J4) is connected.',
       this.isPoweredAndConnected() ? 'info' : 'warn'
     );
     this._emitStateChange();
@@ -591,9 +537,7 @@ export class VirtualBasys3Board {
     }
     if (!this.isPoweredAndConnected()) {
       this._log(
-        !this.usbConnected
-          ? 'Cannot step clock: Plug Micro-USB (J1) cable and turn POWER (SW16) ON first.'
-          : 'Cannot step clock: Flip POWER switch (SW16) ON first.',
+        'Cannot step clock: Plug Micro-USB (J4) cable first.',
         'warn'
       );
       return null;
@@ -978,7 +922,7 @@ export class VirtualBasys3Board {
     const doneDot = document.createElement('span');
     doneDot.className = 'vb3-done-dot';
     const targetText = document.createElement('span');
-    targetText.textContent = 'Target Disconnected (Plug Micro-USB J1)';
+    targetText.textContent = 'Target Disconnected (Plug Micro-USB J4)';
     const doneTag = document.createElement('span');
     doneTag.className = 'vb3-done-tag';
     doneTag.textContent = 'DONE';
@@ -992,7 +936,7 @@ export class VirtualBasys3Board {
     const usbToggleBtn = document.createElement('button');
     usbToggleBtn.type = 'button';
     usbToggleBtn.className = 'vb3-btn vb3-btn-usb';
-    usbToggleBtn.title = 'Plug or unplug the Micro-USB cable at PROG / UART (J1)';
+    usbToggleBtn.title = 'Plug or unplug the Micro-USB cable at PROG / UART (J4)';
     usbToggleBtn.innerHTML = `
       <svg class="vb3-usb-btn-icon" viewBox="0 0 18 14" width="15" height="12" aria-hidden="true">
         <rect x="1" y="3.5" width="7" height="7" rx="1.4" fill="currentColor" opacity="0.9"/>
@@ -1003,14 +947,6 @@ export class VirtualBasys3Board {
     `;
     this.dom.usbToggleBtn = usbToggleBtn;
     this.dom.usbToggleLabel = usbToggleBtn.querySelector('.vb3-usb-btn-label');
-
-    // Guided 3-state Hardware Bring-up Callout Button (1. Plug Micro-USB -> 2. Turn POWER ON -> Ready)
-    const hwCalloutBtn = document.createElement('button');
-    hwCalloutBtn.type = 'button';
-    hwCalloutBtn.className = 'vb3-hw-callout is-step-usb';
-    hwCalloutBtn.textContent = '1. Plug Micro-USB';
-    hwCalloutBtn.title = 'Step 1: Plug Micro-USB cable into PROG / UART (J1)';
-    this.dom.hwCalloutBtn = hwCalloutBtn;
 
     // Transport buttons: Run/Pause, Step +1, Step +1,000, Reset (GSR)
     const transportGroup = document.createElement('div');
@@ -1115,7 +1051,6 @@ export class VirtualBasys3Board {
     topRow.append(
       targetPill,
       usbToggleBtn,
-      hwCalloutBtn,
       this._makeDivider(),
       transportGroup,
       speedSelect,
@@ -1275,25 +1210,12 @@ export class VirtualBasys3Board {
     const row = document.createElement('div');
     row.className = 'vb3-top-connectors';
 
-    // Top-Left: POWER red toggle switch + PWR red LED + Micro-USB PROG/UART port
+    // Top-Left: LD20 POWER red LED + Micro-USB J4 PROG / UART port
     const topLeft = document.createElement('div');
     topLeft.className = 'vb3-top-left';
 
     const pwrCluster = document.createElement('div');
     pwrCluster.className = 'vb3-power-cluster';
-
-    const pwrSwitch = document.createElement('div');
-    pwrSwitch.className = 'vb3-pwr-switch';
-    pwrSwitch.tabIndex = 0;
-    pwrSwitch.setAttribute('role', 'switch');
-    pwrSwitch.setAttribute('aria-checked', 'false');
-    pwrSwitch.setAttribute('aria-label', 'Basys 3 Master Power Switch SW16');
-    pwrSwitch.title = 'Basys 3 Master Power Switch (SW16) — Click to flip POWER ON/OFF';
-    pwrSwitch.innerHTML = `
-      <div class="vb3-pwr-track"><div class="vb3-pwr-knob"></div></div>
-      <span class="vb3-silk-tiny">POWER SW16</span>
-    `;
-    this.dom.pwrSwitch = pwrSwitch;
 
     const pwrLedWrap = document.createElement('div');
     pwrLedWrap.className = 'vb3-smd-indicator';
@@ -1301,13 +1223,13 @@ export class VirtualBasys3Board {
     pwrPip.className = 'vb3-smd-pip';
     const pwrText = document.createElement('span');
     pwrText.className = 'vb3-silk-tiny';
-    pwrText.textContent = 'PWR';
+    pwrText.textContent = 'LD20 POWER';
     pwrLedWrap.append(pwrPip, pwrText);
     this.dom.pcbPwrPip = pwrPip;
 
-    pwrCluster.append(pwrSwitch, pwrLedWrap);
+    pwrCluster.append(pwrLedWrap);
 
-    // Interactive Micro-USB PROG / UART J1 Port + Plug/Cable Assembly
+    // Interactive Micro-USB J4 PROG / UART Port + Plug/Cable Assembly
     const usbBox = document.createElement('div');
     usbBox.className = 'vb3-micro-usb';
     this.dom.usbBox = usbBox;
@@ -1316,8 +1238,8 @@ export class VirtualBasys3Board {
     usbCableAssembly.type = 'button';
     usbCableAssembly.className = 'vb3-usb-cable-assembly';
     usbCableAssembly.setAttribute('aria-pressed', 'false');
-    usbCableAssembly.setAttribute('aria-label', 'Micro-USB Cable PROG UART J1');
-    usbCableAssembly.title = 'Click to Plug Micro-USB Cable (PROG/UART J1)';
+    usbCableAssembly.setAttribute('aria-label', 'Micro-USB Cable J4 PROG UART');
+    usbCableAssembly.title = 'Click to Plug Micro-USB Cable (J4 PROG / UART)';
     usbCableAssembly.innerHTML = `
       <svg class="vb3-usb-cable-svg" viewBox="0 0 68 72" width="68" height="72" aria-hidden="true">
         <defs>
@@ -1367,7 +1289,7 @@ export class VirtualBasys3Board {
         <rect x="28.5" y="61" width="3" height="2.6" rx="0.5" fill="#414b59"/>
         <rect x="36.5" y="61" width="3" height="2.6" rx="0.5" fill="#414b59"/>
       </svg>
-      <span class="vb3-usb-cable-tag">PLUG J1</span>
+      <span class="vb3-usb-cable-tag">PLUG J4</span>
     `;
     this.dom.usbCableAssembly = usbCableAssembly;
 
@@ -1378,22 +1300,42 @@ export class VirtualBasys3Board {
 
     const usbShell = document.createElement('div');
     usbShell.className = 'vb3-usb-shell';
-    usbShell.title = 'Click to Plug Micro-USB Cable (PROG/UART J1)';
+    usbShell.title = 'Click to Plug Micro-USB Cable (J4 PROG / UART)';
     usbShell.innerHTML = '<div class="vb3-usb-slot"></div>';
     this.dom.usbShell = usbShell;
 
     const usbLabel = document.createElement('span');
     usbLabel.className = 'vb3-silk-tiny';
-    usbLabel.textContent = 'J1 PROG / UART';
+    usbLabel.textContent = 'J4 PROG / UART';
 
     const uartPins = document.createElement('div');
     uartPins.className = 'vb3-uart-pins-row';
+
+    const rxWrap = document.createElement('span');
+    rxWrap.className = 'vb3-uart-led-item';
+    const rxPip = document.createElement('span');
+    rxPip.className = 'vb3-smd-pip';
+    rxPip.title = 'UART RX Activity';
+    this.dom.uartRxPip = rxPip;
+    const rxLbl = document.createElement('span');
+    rxLbl.className = 'vb3-silk-tiny';
+    rxLbl.textContent = 'RX';
+    rxWrap.append(rxPip, rxLbl);
+
+    const txWrap = document.createElement('span');
+    txWrap.className = 'vb3-uart-led-item';
     const txPip = document.createElement('span');
     txPip.className = 'vb3-smd-pip';
-    txPip.title = 'UART TX/RX Serial Activity';
+    txPip.title = 'UART TX Activity';
     this.dom.uartActivityPip = txPip;
+    const txLbl = document.createElement('span');
+    txLbl.className = 'vb3-silk-tiny';
+    txLbl.textContent = 'TX';
+    txWrap.append(txPip, txLbl);
+
     uartPins.append(
-      txPip,
+      rxWrap,
+      txWrap,
       this._makePinBadge('A18', 'RsTx', 'TX:A18'),
       this._makePinBadge('B18', 'RsRx', 'RX:B18')
     );
@@ -1481,7 +1423,7 @@ export class VirtualBasys3Board {
     this.dom.pcbDonePip = donePip;
     const doneText = document.createElement('span');
     doneText.className = 'vb3-silk-tiny';
-    doneText.textContent = 'DONE';
+    doneText.textContent = 'LD19 DONE';
     doneWrap.append(donePip, doneText);
 
     cfgCluster.append(progWrap, doneWrap);
@@ -1529,7 +1471,7 @@ export class VirtualBasys3Board {
     const xtal = document.createElement('div');
     xtal.className = 'vb3-xtal-can';
     const xtalText = document.createElement('span');
-    xtalText.textContent = '100.000 MHz';
+    xtalText.textContent = 'CLK100MHz (W5)';
     xtal.append(xtalText, this._makePinBadge('W5', 'clk', 'CLK:W5'));
     leftAux.append(ftdiChip, xtal);
 
@@ -1900,17 +1842,9 @@ export class VirtualBasys3Board {
   }
 
   _bindEvents() {
-    // 1. Control Ribbon transport, USB connection, guided bring-up & options
+    // 1. Control Ribbon transport, USB connection & options
     this._on(this.dom.usbToggleBtn, 'click', () => {
       this.setUsbConnected(!this.usbConnected);
-    });
-
-    this._on(this.dom.hwCalloutBtn, 'click', () => {
-      if (!this.usbConnected) {
-        this.setUsbConnected(true);
-      } else if (!this.powerSwitchOn) {
-        this.setPowerSwitch(true);
-      }
     });
 
     this._on(this.dom.runBtn, 'click', () => {
@@ -1962,18 +1896,7 @@ export class VirtualBasys3Board {
     });
     this._on(this.dom.hexInput, 'change', commitHexInput);
 
-    // 2. PCB Master Power Switch (SW16) & Interactive Micro-USB Cable (J1)
-    this._on(this.dom.pwrSwitch, 'click', () => {
-      this.setPowerSwitch(!this.powerSwitchOn);
-    });
-    this._on(this.dom.pwrSwitch, 'keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        this.setPowerSwitch(!this.powerSwitchOn);
-      }
-    });
-
+    // 2. Interactive Micro-USB Cable (J4)
     const toggleUsbFromBoard = (e) => {
       e.stopPropagation();
       this.setUsbConnected(!this.usbConnected);
@@ -3115,10 +3038,7 @@ export class VirtualBasys3Board {
 
   _getTargetLabel() {
     if (!this.usbConnected) {
-      return 'Target Disconnected (Plug Micro-USB J1)';
-    }
-    if (!this.powerSwitchOn) {
-      return 'USB Connected (J1) — Flip POWER (SW16) ON';
+      return 'Target Disconnected (Plug Micro-USB J4)';
     }
     if (this.bitfileLoaded) {
       const suffix = this.designName ? ` [${this.designName}.bit]` : '';
@@ -3131,13 +3051,13 @@ export class VirtualBasys3Board {
     const isPowered = this.isPoweredAndConnected();
     this.powerOn = isPowered;
 
-    // Micro-USB Cable + J1 Port DOM
+    // Micro-USB Cable + J4 Port DOM
     if (this.dom.usbBox) {
       this.dom.usbBox.classList.toggle('is-usb-connected', this.usbConnected);
     }
     const cableTooltip = this.usbConnected
-      ? 'Micro-USB Connected (J1) — Click to Unplug'
-      : 'Click to Plug Micro-USB Cable (PROG/UART J1)';
+      ? 'Micro-USB Connected (J4) — Click to Unplug'
+      : 'Click to Plug Micro-USB Cable (J4 PROG / UART)';
     if (this.dom.usbCableAssembly) {
       this.dom.usbCableAssembly.classList.toggle('is-connected', this.usbConnected);
       this.dom.usbCableAssembly.setAttribute('aria-pressed', this.usbConnected ? 'true' : 'false');
@@ -3147,12 +3067,7 @@ export class VirtualBasys3Board {
       this.dom.usbShell.title = cableTooltip;
     }
 
-    // Master POWER Switch (SW16) & Red PWR LED
-    if (this.dom.pwrSwitch) {
-      this.dom.pwrSwitch.classList.toggle('is-on', this.powerSwitchOn);
-      this.dom.pwrSwitch.classList.toggle('needs-power-on', this.usbConnected && !this.powerSwitchOn);
-      this.dom.pwrSwitch.setAttribute('aria-checked', this.powerSwitchOn ? 'true' : 'false');
-    }
+    // LD20 POWER Red LED & Board Power State
     this.dom.pcbPwrPip?.classList.toggle('pwr-on', isPowered);
     this.dom.pcb?.classList.toggle('is-powered-off', !isPowered);
 
@@ -3163,28 +3078,6 @@ export class VirtualBasys3Board {
     }
     if (this.dom.usbToggleLabel) {
       this.dom.usbToggleLabel.textContent = this.usbConnected ? 'Unplug Micro-USB' : 'Plug Micro-USB';
-    }
-
-    // Guided 3-state hardware bring-up callout button
-    if (this.dom.hwCalloutBtn) {
-      const btn = this.dom.hwCalloutBtn;
-      btn.classList.remove('is-step-usb', 'is-step-power', 'is-ready');
-      if (!this.usbConnected) {
-        btn.classList.add('is-step-usb');
-        btn.textContent = '1. Plug Micro-USB';
-        btn.title = 'Step 1: Plug Micro-USB cable into PROG / UART (J1)';
-        btn.disabled = false;
-      } else if (!this.powerSwitchOn) {
-        btn.classList.add('is-step-power');
-        btn.textContent = '2. Turn POWER ON';
-        btn.title = 'Step 2: Flip Basys 3 POWER switch (SW16) ON';
-        btn.disabled = false;
-      } else {
-        btn.classList.add('is-ready');
-        btn.textContent = 'Connected: xc7a35t_0 (Ready)';
-        btn.title = 'Hardware target xc7a35t_0 is powered and connected via JTAG';
-        btn.disabled = true;
-      }
     }
 
     this._updateRibbonStatus();
@@ -3289,7 +3182,6 @@ export class VirtualBasys3Board {
 
     if (this.dom.targetPill) {
       this.dom.targetPill.classList.toggle('is-disconnected', !this.usbConnected);
-      this.dom.targetPill.classList.toggle('is-usb-only', this.usbConnected && !this.powerSwitchOn);
       this.dom.targetPill.classList.toggle('is-connected', isPowered && !doneLit);
       this.dom.targetPill.classList.toggle('is-programmed', doneLit);
     }
