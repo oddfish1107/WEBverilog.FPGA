@@ -2091,7 +2091,8 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
 
   let bestRegToReg = null;
   let bestAnyPath = null;
-  const perClockWorst = new Map(); // clockName -> { worstTotalNs, endpoints, failingEndpoints, worstPath }
+  const perClockWorst = new Map(); // clockName -> { worstTotalNs, endpoints, failingEndpoints, worstPath, paths }
+  const unconstrainedMap = new Map(); // `${sp}->${nxt}` -> pathRecord
 
   const recordClockEndpoint = (clkName, totalNs, periodNs, pathObj) => {
     if (!perClockWorst.has(clkName)) {
@@ -2101,16 +2102,32 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
         worstTotalNs: 0,
         endpoints: 0,
         failingEndpoints: 0,
-        worstPath: null
+        worstPath: null,
+        paths: []
       });
     }
     const rec = perClockWorst.get(clkName);
     rec.endpoints++;
-    const slack = periodNs - totalNs;
+    const slack = Number((periodNs - totalNs).toFixed(3));
     if (slack < 0) rec.failingEndpoints++;
     if (totalNs > rec.worstTotalNs) {
       rec.worstTotalNs = totalNs;
       rec.worstPath = pathObj;
+    }
+    if (rec.paths.length < 24) {
+      rec.paths.push({
+        source: pathObj.startCell.portName || pathObj.startCell.cellName,
+        destination: pathObj.endCell.portName || pathObj.endCell.cellName,
+        sourceClock: clkName,
+        destClock: clkName,
+        slackNs: slack,
+        delayNs: totalNs,
+        logicDelayNs: pathObj.logicDelayNs,
+        routeDelayNs: pathObj.routeDelayNs,
+        requirementNs: periodNs,
+        levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
+        hops: pathObj.hops
+      });
     }
   };
 
@@ -2172,10 +2189,34 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
           };
 
           if (spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock) {
-            const pNs = domainsMap.get(spClk)?.periodNs || 10.0;
-            recordClockEndpoint(spClk, totalNs, pNs, pathObj);
+            const domInfo = domainsMap.get(spClk);
+            const pNs = domInfo?.periodNs || 10.0;
+            if (domInfo?.constrained) {
+              recordClockEndpoint(spClk, totalNs, pNs, pathObj);
+            }
             if (!bestRegToReg || totalNs > bestRegToReg.totalPathNs) {
               bestRegToReg = pathObj;
+            }
+          }
+          // Record unconstrained combinational / unclocked I/O or reg paths
+          const isConstrainedRegPath = Boolean(
+            spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock && domainsMap.get(spClk)?.constrained
+          );
+          if (!isConstrainedRegPath) {
+            const uKey = `${sp.portName || sp.cellName}-->${nxt.portName || nxt.cellName}`;
+            const prevU = unconstrainedMap.get(uKey);
+            if (!prevU || totalNs > prevU.delayNs) {
+              unconstrainedMap.set(uKey, {
+                source: sp.portName || sp.cellName,
+                destination: nxt.portName || nxt.cellName,
+                sourceClock: spClk || 'NONE',
+                destClock: pathObj.dstClock || 'NONE',
+                delayNs: totalNs,
+                logicDelayNs: totalLogic,
+                routeDelayNs: totalRoute,
+                levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
+                hops: pathObj.hops
+              });
             }
           }
           if (!bestAnyPath || totalNs > bestAnyPath.totalPathNs) {
@@ -2263,34 +2304,101 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     r.isCritical = criticalNetIds.has(r.netId);
   }
 
-  const wns = Number((activeClockPeriodNs - totalPathNs).toFixed(3));
-  const whs = Number((0.142 + Math.min(0.12, routeDelayNs * 0.08)).toFixed(3));
-  const ths = 0.0;
+  // Determine whether user-specified clock constraints exist
+  const xdcClocks = Array.isArray(parsedXdc?.clocks) ? parsedXdc.clocks : [];
+  const constrainedDomains = [...domainsMap.values()].filter((d) => d.constrained);
+  const ffCells = cells.filter((c) => c.category === 'FF' || c.category === 'LATCH');
+  const latchCells = cells.filter((c) => c.category === 'LATCH');
+  const bufgCells = cells.filter((c) => c.category === 'BUFG');
+  const inputIobs = cells.filter((c) => c.category === 'IOB' && c.direction !== 'output');
+  const outputIobs = cells.filter((c) => c.category === 'IOB' && c.direction === 'output');
+  const hasClockConstraints = xdcClocks.length > 0 || constrainedDomains.length > 0;
+
+  const formatHops = (hops) => {
+    let cumH = 0;
+    return (hops || []).map((h, i) => {
+      const pl = placementByCell.get(h.cell.cellName);
+      const incrTotal = Number((h.logicNs + h.routeNs).toFixed(3));
+      cumH = Number((cumH + incrTotal).toFixed(3));
+      return {
+        step: i + 1,
+        cellName: h.cell.cellName,
+        cellType: h.cell.cellType,
+        loc: pl?.loc || 'SLICE_X0Y0',
+        bel: pl?.bel || h.cell.cellType,
+        clockRegion: pl?.clockRegion || 'X0Y0',
+        netName: h.netName || '(startpoint)',
+        incrLogicNs: Number(h.logicNs.toFixed(3)),
+        routeDelayNs: Number(h.routeNs.toFixed(3)),
+        incrTotalNs: incrTotal,
+        cumulativeNs: cumH
+      };
+    });
+  };
 
   // Build intra-clock summary rows & populate diagonal of Clock Interaction Matrix
   const intraClockPaths = [];
   let totalTns = 0;
+  let totalIntraEndpoints = 0;
+  let totalIntraFailing = 0;
+  const minPulseWidthNs = 0.5; // Artix-7 -1 FDRE/FDCE minimum clock pulse width (DS181)
+  const rawWhs = Number((0.172 + Math.min(0.14, routeDelayNs * 0.08)).toFixed(3));
+
   for (const dom of domainsMap.values()) {
     const rec = perClockWorst.get(dom.name);
     const worstNs = rec ? rec.worstTotalNs : 0;
-    const clkWns = rec && rec.endpoints > 0 ? Number((dom.periodNs - worstNs).toFixed(3)) : null;
+    const clkWns = dom.constrained && rec && rec.endpoints > 0
+      ? Number((dom.periodNs - worstNs).toFixed(3))
+      : dom.constrained
+        ? Number((dom.periodNs - totalPathNs).toFixed(3))
+        : null;
     const clkTns =
       clkWns !== null && clkWns < 0
-        ? Number((clkWns * Math.max(1, rec.failingEndpoints)).toFixed(3))
+        ? Number((clkWns * Math.max(1, rec?.failingEndpoints || 1)).toFixed(3))
         : 0.0;
     totalTns += clkTns;
+    const epCount = rec ? rec.endpoints : dom.loadFfCount;
+    const failCount = rec ? rec.failingEndpoints : (clkWns !== null && clkWns < 0 ? 1 : 0);
+    if (dom.constrained) {
+      totalIntraEndpoints += epCount;
+      totalIntraFailing += failCount;
+    }
+    const clkWpws = dom.constrained ? Number((dom.periodNs / 2 - minPulseWidthNs).toFixed(3)) : null;
     const clkFmax = worstNs > 0 ? Number((1000 / worstNs).toFixed(2)) : Number((1000 / dom.periodNs).toFixed(2));
+    const sortedPaths = (rec?.paths || [])
+      .slice()
+      .sort((a, b) => a.slackNs - b.slackNs)
+      .slice(0, 12)
+      .map((p, idx) => ({
+        name: `Path ${idx + 1}`,
+        source: p.source,
+        destination: p.destination,
+        sourceClock: p.sourceClock,
+        destClock: p.destClock,
+        slackNs: p.slackNs,
+        delayNs: p.delayNs,
+        logicDelayNs: p.logicDelayNs,
+        routeDelayNs: p.routeDelayNs,
+        requirementNs: p.requirementNs,
+        levels: p.levels,
+        steps: formatHops(p.hops)
+      }));
+
     intraClockPaths.push({
       clock: dom.name,
       periodNs: dom.periodNs,
       frequencyMhz: dom.frequencyMhz,
+      constrained: dom.constrained,
       wns: clkWns,
       tns: clkTns,
-      whs,
-      ths: 0.0,
+      whs: dom.constrained ? rawWhs : null,
+      ths: dom.constrained ? 0.0 : null,
+      wpws: clkWpws,
+      tpws: clkWpws !== null ? (clkWpws < 0 ? clkWpws : 0.0) : null,
       fmaxMhz: clkFmax,
-      endpoints: rec ? rec.endpoints : 0,
-      failingEndpoints: rec ? rec.failingEndpoints : 0
+      endpoints: epCount,
+      failingEndpoints: failCount,
+      setupPaths: sortedPaths
     });
   }
 
@@ -2304,27 +2412,237 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     }
   }
 
-  const tns = wns < 0 ? Number((totalTns < 0 ? totalTns : wns).toFixed(3)) : 0.0;
+  // Setup / Hold / Pulse Width summary matching AMD Vivado Desktop
+  let wns;
+  let tns;
+  let setupFailingEndpoints;
+  let setupTotalEndpoints;
+  let whs;
+  let ths;
+  let holdFailingEndpoints;
+  let holdTotalEndpoints;
+  let wpws;
+  let tpws;
+  let pulseWidthFailingEndpoints;
+  let pulseWidthTotalEndpoints;
+  let met;
+  let timingStatusText;
+
+  if (hasClockConstraints) {
+    wns = Number((activeClockPeriodNs - totalPathNs).toFixed(3));
+    tns = wns < 0 ? Number((totalTns < 0 ? totalTns : wns).toFixed(3)) : 0.0;
+    setupTotalEndpoints = Math.max(1, totalIntraEndpoints || ffCells.length || outputIobs.length);
+    setupFailingEndpoints = wns < 0 ? Math.max(1, totalIntraFailing) : 0;
+
+    whs = rawWhs;
+    ths = whs < 0 ? Number(whs.toFixed(3)) : 0.0;
+    holdFailingEndpoints = whs < 0 ? 1 : 0;
+    holdTotalEndpoints = setupTotalEndpoints;
+
+    wpws = Number((activeClockPeriodNs / 2 - minPulseWidthNs).toFixed(3));
+    tpws = wpws < 0 ? Number(wpws.toFixed(3)) : 0.0;
+    pulseWidthFailingEndpoints = wpws < 0 ? 1 : 0;
+    pulseWidthTotalEndpoints = Math.max(1, ffCells.length + bufgCells.length + Math.max(1, xdcClocks.length));
+
+    met = wns >= 0 && whs >= 0 && wpws >= 0;
+    timingStatusText = met
+      ? 'All user specified timing constraints are met.'
+      : 'Timing constraints are NOT met.';
+  } else {
+    // Pure Combinational / Unconstrained Design — exact Vivado Desktop semantics
+    wns = Infinity;
+    tns = 0.0;
+    setupFailingEndpoints = 0;
+    setupTotalEndpoints = Math.max(1, outputIobs.length);
+
+    whs = Infinity;
+    ths = 0.0;
+    holdFailingEndpoints = 0;
+    holdTotalEndpoints = Math.max(1, outputIobs.length);
+
+    wpws = null;
+    tpws = null;
+    pulseWidthFailingEndpoints = null;
+    pulseWidthTotalEndpoints = null;
+
+    met = true;
+    timingStatusText = 'There are no user specified timing constraints.';
+  }
+
+  // Build Vivado check_timing structured categories
+  const { clockNetworks, exceptions } = clockAnalysis;
+  const clockPortNames = new Set(
+    [...xdcClocks.map((c) => c.port), ...clockNetworks.allClocks.map((c) => c.portName)].filter(Boolean)
+  );
+  const unclockedFfItems = [];
+  for (const ff of ffCells) {
+    const domName = clockDomainByFf.get(ff.cellName);
+    const dom = domName ? domainsMap.get(domName) : null;
+    if (!dom || !dom.constrained) {
+      unclockedFfItems.push(`${ff.cellName}/C`);
+    }
+  }
+  const noInputDelayItems = hasClockConstraints && !exceptions.hasInputDelay
+    ? inputIobs.map((c) => c.portName || c.cellName).filter((nm) => !clockPortNames.has(nm))
+    : [];
+  const noOutputDelayItems = hasClockConstraints && !exceptions.hasOutputDelay
+    ? outputIobs.map((c) => c.portName || c.cellName)
+    : [];
+  const unconstrainedGenClks = clockNetworks.generatedClocks
+    .filter((c) => !c.constrained)
+    .map((c) => c.name);
+  const latchItems = latchCells.map((c) => c.cellName);
+
+  const checkTiming = [
+    {
+      id: 'no_clock',
+      label: 'no_clock',
+      count: unclockedFfItems.length,
+      severity: unclockedFfItems.length > 0 ? 'HIGH' : 'LOW',
+      description: 'Register/latch pins with no clock driven by root clock pin',
+      items: unclockedFfItems.slice(0, 64)
+    },
+    {
+      id: 'constant_clock',
+      label: 'constant_clock',
+      count: 0,
+      severity: 'LOW',
+      description: 'Register/latch pins with constant_clock',
+      items: []
+    },
+    {
+      id: 'pulse_width_clock',
+      label: 'pulse_width_clock',
+      count: 0,
+      severity: 'LOW',
+      description: 'Register/latch pins with no pulse_width_clock',
+      items: []
+    },
+    {
+      id: 'unconstrained_internal_endpoints',
+      label: 'unconstrained_internal_endpoints',
+      count: unclockedFfItems.length,
+      severity: unclockedFfItems.length > 0 ? 'HIGH' : 'LOW',
+      description: 'Maximum number of unconstrained internal endpoints',
+      items: unclockedFfItems.slice(0, 64)
+    },
+    {
+      id: 'no_input_delay',
+      label: 'no_input_delay',
+      count: noInputDelayItems.length,
+      severity: noInputDelayItems.length > 0 ? 'MEDIUM' : 'LOW',
+      description: 'Input ports without set_input_delay constraint',
+      items: noInputDelayItems.slice(0, 64)
+    },
+    {
+      id: 'no_output_delay',
+      label: 'no_output_delay',
+      count: noOutputDelayItems.length,
+      severity: noOutputDelayItems.length > 0 ? 'MEDIUM' : 'LOW',
+      description: 'Output ports without set_output_delay constraint',
+      items: noOutputDelayItems.slice(0, 64)
+    },
+    {
+      id: 'multiple_clock',
+      label: 'multiple_clock',
+      count: 0,
+      severity: 'LOW',
+      description: 'Register/latch pins with multiple clocks',
+      items: []
+    },
+    {
+      id: 'generated_clocks',
+      label: 'generated_clocks',
+      count: unconstrainedGenClks.length,
+      severity: unconstrainedGenClks.length > 0 ? 'MEDIUM' : 'LOW',
+      description: 'Generated clocks without explicit create_generated_clock',
+      items: unconstrainedGenClks.slice(0, 32)
+    },
+    {
+      id: 'loops',
+      label: 'loops',
+      count: 0,
+      severity: 'LOW',
+      description: 'Combinational timing loops detected',
+      items: []
+    },
+    {
+      id: 'partial_input_delay',
+      label: 'partial_input_delay',
+      count: 0,
+      severity: 'LOW',
+      description: 'Input ports with only min or max delay specified',
+      items: []
+    },
+    {
+      id: 'partial_output_delay',
+      label: 'partial_output_delay',
+      count: 0,
+      severity: 'LOW',
+      description: 'Output ports with only min or max delay specified',
+      items: []
+    },
+    {
+      id: 'latch_loops',
+      label: 'latch_loops',
+      count: latchItems.length,
+      severity: latchItems.length > 0 ? 'HIGH' : 'LOW',
+      description: 'Transparent latches or latch loops in combinational paths',
+      items: latchItems.slice(0, 32)
+    }
+  ];
+
+  const unconstrainedPaths = [...unconstrainedMap.values()]
+    .sort((a, b) => b.delayNs - a.delayNs)
+    .slice(0, 24)
+    .map((p, idx) => ({
+      name: `Path ${idx + 1}`,
+      group: 'NONE to NONE',
+      source: p.source,
+      destination: p.destination,
+      sourceClock: p.sourceClock,
+      destClock: p.destClock,
+      delayNs: p.delayNs,
+      logicDelayNs: p.logicDelayNs,
+      routeDelayNs: p.routeDelayNs,
+      levels: p.levels,
+      steps: formatHops(p.hops)
+    }));
+
   const fmaxMhz = totalPathNs > 0 ? Number((1000 / Math.max(0.8, totalPathNs)).toFixed(2)) : 500.0;
   const logicLevels = chosenPath
     ? chosenPath.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length
     : 0;
 
   return {
+    hasClockConstraints,
+    timingStatusText,
     clockPeriodNs: activeClockPeriodNs,
     targetClockMhz: Number((1000 / activeClockPeriodNs).toFixed(3)),
     wns,
     tns,
+    setupFailingEndpoints,
+    setupTotalEndpoints,
     whs,
     ths,
+    holdFailingEndpoints,
+    holdTotalEndpoints,
+    wpws,
+    tpws,
+    pulseWidthFailingEndpoints,
+    pulseWidthTotalEndpoints,
+    totalEndpoints: setupTotalEndpoints,
+    failingEndpoints: setupFailingEndpoints,
     fmaxMhz,
     logicDelayNs,
     routeDelayNs,
     totalPathNs,
     logicLevels,
-    met: wns >= 0 && whs >= 0,
+    met,
     pathType: chosenPath?.isRegToReg ? 'Register-to-Register' : 'Combinational I/O',
     intraClockPaths,
+    checkTiming,
+    unconstrainedPaths,
     criticalPath,
     criticalCellNames: [...criticalCellNames],
     criticalNetIds: [...criticalNetIds]
@@ -2693,12 +3011,13 @@ function buildImplementationLog({ optData, placeData, routes, timing, clockAnaly
   lines.push(`route_design completed successfully.`);
   lines.push(``);
 
+  const fmtLogSlack = (v) => (v === null || v === undefined ? 'NA' : Number.isFinite(v) ? v.toFixed(3) : 'inf');
   lines.push(`Command: report_timing_summary`);
   lines.push(`  Design Timing Summary (${timing.pathType}):`);
-  lines.push(`  WNS(ns): ${timing.wns.toFixed(3)} | TNS(ns): ${timing.tns.toFixed(3)} | WHS(ns): ${timing.whs.toFixed(3)} | THS(ns): ${timing.ths.toFixed(3)}`);
+  lines.push(`  WNS(ns): ${fmtLogSlack(timing.wns)} | TNS(ns): ${fmtLogSlack(timing.tns)} | WHS(ns): ${fmtLogSlack(timing.whs)} | THS(ns): ${fmtLogSlack(timing.ths)} | WPWS(ns): ${fmtLogSlack(timing.wpws)} | TPWS(ns): ${fmtLogSlack(timing.tpws)}`);
   lines.push(`  Target Clock: ${timing.targetClockMhz} MHz (${timing.clockPeriodNs} ns) | Est. Fmax: ${timing.fmaxMhz} MHz`);
   lines.push(`  Critical Path: ${timing.totalPathNs.toFixed(3)} ns (Logic: ${timing.logicDelayNs.toFixed(3)} ns, Route: ${timing.routeDelayNs.toFixed(3)} ns, Levels: ${timing.logicLevels})`);
-  lines.push(`  Status: ${timing.met ? 'ALL TIMING CONSTRAINTS MET' : 'TIMING CONSTRAINTS NOT MET'}`);
+  lines.push(`  Status: ${timing.timingStatusText || (timing.met ? 'All user specified timing constraints are met.' : 'Timing constraints are NOT met.')}`);
   lines.push(``);
 
   lines.push(`Command: report_clock_interaction`);

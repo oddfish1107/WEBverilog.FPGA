@@ -58,9 +58,12 @@ import {
   openTimingConstraintsEditorModal,
   renderDataflowView,
   renderAnalysisReportView,
+  renderVivadoTimingDockPanel,
 } from './design-analysis-tools.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
+const RUN_CACHE_STORAGE_PREFIX = 'webverilog_run_cache_v1_';
+const CLOSABLE_DOCK_IDS = ['dock-drc', 'dock-methodology', 'dock-power', 'dock-timing'];
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
 const UI_LAYOUT_STORAGE_KEY = 'webverilog_fpga_ui_layout_v1';
 const DEFAULT_UI_LAYOUT = {
@@ -239,6 +242,11 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this._projectRunCache = new Map();
+    this.runOutOfDate = false;
+    this.timingSnapshots = [];
+    this.activeTimingSnapshotId = null;
+    this._timingSnapshotSeq = 1;
     this.lastFocusedPaneEl = null;
     this.messages = [];
     this.bannerMode = 'project';
@@ -399,8 +407,26 @@ class VivadoWebStudioApp {
         }
       },
       onDeleteProject: async (id) => {
+        this._projectRunCache.delete(id);
+        try { localStorage.removeItem(RUN_CACHE_STORAGE_PREFIX + id); } catch { /* ignore */ }
         await this.projectStore.deleteProject(id);
         this._refreshStartPageProjects();
+      },
+      onClearRecentList: async () => {
+        if (typeof this.projectStore.clearRecentProjects === 'function') {
+          await this.projectStore.clearRecentProjects();
+        } else {
+          const all = this.projectStore.listProjects() || [];
+          for (const p of all) {
+            if (p?.id) {
+              this._projectRunCache.delete(p.id);
+              try { localStorage.removeItem(RUN_CACHE_STORAGE_PREFIX + p.id); } catch { /* ignore */ }
+              await this.projectStore.deleteProject(p.id);
+            }
+          }
+        }
+        this._refreshStartPageProjects();
+        this.tclConsole?.print('INFO: [StartPage] Cleared Recent Projects list.', 'info');
       },
       onExportProjectZip: async (id) => {
         const exp = this.projectStore.exportProjectZip(id);
@@ -473,14 +499,234 @@ class VivadoWebStudioApp {
 
   closeCurrentProject() {
     this.virtualBoard?.pause?.();
+    this._saveProjectRunCache();
     if (this.project && this.projectStore.getProject(this.project.id)) {
       this.saveProjectToStorage();
     }
     this.showStartPage();
   }
 
+  _computeProjectSourceHash(proj) {
+    if (!proj) return '';
+    const relevant = (proj.files || [])
+      .filter((f) => {
+        const cat = getFileCategory(f);
+        return cat === 'verilog' || cat === 'xdc';
+      })
+      .slice()
+      .sort((a, b) => String(a.path || '').localeCompare(String(b.path || '')));
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    const feed = (str) => {
+      const s = String(str ?? '');
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= (c + i);
+        h2 = Math.imul(h2, 0x85ebca6b);
+      }
+    };
+    feed(`top:${proj.topModule || ''}|`);
+    for (const f of relevant) {
+      feed(`file:${f.path || ''}\0${f.content || ''}\0`);
+    }
+    return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+  }
+
+  _buildSerializableRunCacheEntry(entry, { includeNetlists = true } = {}) {
+    const s = entry.synthesisResult;
+    const ir = entry.implResult;
+    const synthLight = s
+      ? {
+          ok: Boolean(s.ok),
+          engine: s.engine,
+          durationMs: s.durationMs,
+          topModule: s.topModule,
+          topPorts: s.topPorts,
+          utilization: s.utilization,
+          timing: s.timing,
+          power: s.power,
+          rtlJson: includeNetlists ? s.rtlJson : undefined,
+          xc7Json: includeNetlists ? s.xc7Json : undefined,
+          messages: Array.isArray(s.messages) ? s.messages.slice(0, 250) : [],
+          synthMessages: Array.isArray(s.synthMessages) ? s.synthMessages.slice(0, 250) : [],
+          log: typeof s.log === 'string' ? s.log.slice(0, 32768) : '',
+        }
+      : null;
+    const implLight = ir
+      ? {
+          ok: Boolean(ir.ok),
+          topModule: ir.topModule,
+          utilization: ir.utilization,
+          timing: ir.timing,
+          power: ir.power,
+          placements: ir.placements,
+          routes: ir.routes,
+          cellPlacementsByName: ir.cellPlacementsByName,
+          criticalPath: ir.criticalPath,
+          warnings: Array.isArray(ir.warnings) ? ir.warnings.slice(0, 200) : [],
+          clockRegions: ir.clockRegions,
+          dieSummary: ir.dieSummary,
+        }
+      : null;
+    const snapsLight = Array.isArray(entry.timingSnapshots)
+      ? entry.timingSnapshots.map((sn) => ({
+          id: sn.id,
+          title: sn.title,
+          saved: Boolean(sn.saved),
+          stage: sn.stage,
+          xdcText: sn.xdcText || '',
+          topModule: sn.topModule || '',
+          parsedXdc: sn.parsedXdc || null,
+          createdAt: sn.createdAt || new Date().toISOString(),
+        }))
+      : [];
+    return {
+      sourceHash: entry.sourceHash,
+      synthesisResult: synthLight,
+      implResult: implLight,
+      implComplete: Boolean(entry.implComplete),
+      bitstreamReady: Boolean(entry.bitstreamReady),
+      messages: Array.isArray(entry.messages) ? entry.messages.slice(0, 300) : [],
+      timingSnapshots: snapsLight,
+      activeTimingSnapshotId: entry.activeTimingSnapshotId || null,
+      savedAt: entry.savedAt || Date.now(),
+    };
+  }
+
+  _saveProjectRunCache(proj = this.project) {
+    if (!proj?.id) return;
+    if (!this.synthesisResult && !this.implResult && (!this.timingSnapshots || this.timingSnapshots.length === 0)) {
+      return;
+    }
+    const sourceHash = this._computeProjectSourceHash(proj);
+    const fullEntry = {
+      sourceHash,
+      synthesisResult: this.synthesisResult,
+      implResult: this.implResult,
+      implComplete: Boolean(this.implComplete),
+      bitstreamReady: Boolean(this.bitstreamReady),
+      messages: Array.isArray(this.messages) ? this.messages.slice() : [],
+      timingSnapshots: Array.isArray(this.timingSnapshots) ? this.timingSnapshots.slice() : [],
+      activeTimingSnapshotId: this.activeTimingSnapshotId || null,
+      savedAt: Date.now(),
+    };
+    this._projectRunCache.set(proj.id, fullEntry);
+
+    try {
+      const storageKey = RUN_CACHE_STORAGE_PREFIX + proj.id;
+      let payload = JSON.stringify(this._buildSerializableRunCacheEntry(fullEntry, { includeNetlists: true }));
+      if (payload.length > 2 * 1024 * 1024) {
+        payload = JSON.stringify(this._buildSerializableRunCacheEntry(fullEntry, { includeNetlists: false }));
+      }
+      if (payload.length <= 2 * 1024 * 1024) {
+        localStorage.setItem(storageKey, payload);
+      }
+    } catch {
+      /* Ignore localStorage quota exceeded — in-memory _projectRunCache remains authoritative */
+    }
+  }
+
+  _loadProjectRunCache(proj = this.project) {
+    if (!proj?.id) return null;
+    const expectedHash = this._computeProjectSourceHash(proj);
+    const mem = this._projectRunCache.get(proj.id);
+    if (mem && mem.sourceHash === expectedHash) {
+      return mem;
+    }
+    try {
+      const raw = localStorage.getItem(RUN_CACHE_STORAGE_PREFIX + proj.id);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.sourceHash === expectedHash) {
+          this._projectRunCache.set(proj.id, parsed);
+          return parsed;
+        }
+      }
+    } catch {
+      /* Ignore corrupted localStorage cache */
+    }
+    return null;
+  }
+
+  _restoreProjectRunCache(proj = this.project) {
+    const cached = this._loadProjectRunCache(proj);
+    if (!cached) return false;
+
+    this.synthesisResult = cached.synthesisResult || null;
+    this.implResult = cached.implResult || null;
+    this.implComplete = Boolean(cached.implComplete && this.implResult?.ok);
+    this.bitstreamReady = Boolean(cached.bitstreamReady && this.implComplete);
+    this.runOutOfDate = false;
+    this.messages = Array.isArray(cached.messages) ? cached.messages.slice() : [];
+    this.timingSnapshots = Array.isArray(cached.timingSnapshots)
+      ? cached.timingSnapshots.map((sn) => ({
+          ...sn,
+          project: this.project,
+          synthesisResult: sn.synthesisResult || this.synthesisResult,
+          implResult: sn.stage === 'impl' ? (sn.implResult || this.implResult) : (sn.implResult || null),
+        }))
+      : [];
+    this.activeTimingSnapshotId = cached.activeTimingSnapshotId || (this.timingSnapshots[0]?.id ?? null);
+
+    if (this.synthesisResult?.ok) {
+      this.schematicViewer?.setNetlists?.({
+        rtlJson: this.synthesisResult.rtlJson,
+        xc7Json: this.synthesisResult.xc7Json,
+        topModule: this.synthesisResult.topModule || this.project.topModule,
+        defaultMode: this.implComplete ? 'impl' : 'xc7',
+      });
+    }
+    if (this.implComplete && this.implResult) {
+      this.schematicViewer?.setImplPlacements?.(this.implResult.cellPlacementsByName || {}, { autoRenderIfActive: false });
+      this.deviceViewer?.setImplementationResult?.(this.implResult);
+    } else {
+      this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
+      this.deviceViewer?.setImplementationResult?.(null);
+    }
+
+    const rptMount = $('reports-mount');
+    if (rptMount && this.synthesisResult) {
+      renderReportsPanel(rptMount, this.synthesisResult);
+    }
+
+    if (this.timingSnapshots.length > 0) {
+      this.openClosableDockTab('dock-timing', { activate: false });
+      this._renderTimingDockPanel();
+    }
+
+    if (this.bitstreamReady) {
+      this._updateTopStatusBadge('Bitstream Ready', 'ok');
+    } else if (this.implComplete) {
+      this._updateTopStatusBadge('Implementation Complete', 'ok');
+    } else if (this.synthesisResult?.ok) {
+      this._updateTopStatusBadge('Synthesis Complete', 'ok');
+    } else {
+      this._updateTopStatusBadge('Ready', 'neutral');
+    }
+
+    this.tclConsole?.print(
+      `INFO: [Project] Restored saved synth_1 / impl_1 run results for "${this.project.name}".`,
+      'info'
+    );
+    return true;
+  }
+
+  _markRunsOutOfDate() {
+    if (!this.synthesisResult && !this.implComplete) return;
+    if (!this.runOutOfDate) {
+      this.runOutOfDate = true;
+      this._renderDesignRunsTable();
+      this._updateTopStatusBadge('Runs Out-of-Date', 'warn');
+    }
+  }
+
   openWorkspaceProject(projRecord) {
     if (!projRecord) return;
+    if (this.project && this.project.id !== projRecord.id) {
+      this._saveProjectRunCache(this.project);
+    }
     this.project = {
       ...projRecord,
       files: (projRecord.files || []).map((f) => ({
@@ -502,8 +748,13 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this.runOutOfDate = false;
     this.messages = [];
+    this.timingSnapshots = [];
+    this.activeTimingSnapshotId = null;
+    this._resetClosableDockTabs();
     this.deviceViewer?.setImplementationResult?.(null);
+    this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -523,10 +774,13 @@ class VivadoWebStudioApp {
 
     this.hideStartPage();
     this._refreshStaticAnalysis();
+    const restored = this._restoreProjectRunCache(this.project);
     this._renderAllProjectViews();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
-    this._updateTopStatusBadge('Ready', 'neutral');
+    if (!restored) {
+      this._updateTopStatusBadge('Ready', 'neutral');
+    }
     this.activateWorkspacePanel('panel-summary');
     this._updateContextBanner('project');
     this._setStatusHint(`Opened project "${this.project.name}" (${this.project.files.length} files).`);
@@ -1009,6 +1263,7 @@ class VivadoWebStudioApp {
         onModeChange: (mode) => {
           this._updateContextBanner(mode === 'impl' ? 'implemented' : mode === 'xc7' ? 'synthesized' : 'elaborated');
         },
+        onRequestImplPlacements: () => (this.implComplete ? (this.implResult?.cellPlacementsByName || {}) : null),
       });
     }
 
@@ -1221,6 +1476,10 @@ class VivadoWebStudioApp {
       if (file) {
         file.content = ta.value;
         file.dirty = true;
+        const cat = getFileCategory(file);
+        if (cat === 'verilog' || cat === 'xdc') {
+          this._markRunsOutOfDate();
+        }
         this._renderEditorTabs();
         this._updateLineNumbers();
         this._scheduleLightweightAnalysis();
@@ -1299,6 +1558,9 @@ class VivadoWebStudioApp {
 
   loadProjectById(demoId, { tryLocalStorage = false } = {}) {
     const demo = getDemoProjectById(demoId) || DEMO_PROJECTS[0];
+    if (this.project && this.project.id !== demo.id) {
+      this._saveProjectRunCache(this.project);
+    }
     let loaded = null;
 
     if (tryLocalStorage) {
@@ -1331,8 +1593,13 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this.runOutOfDate = false;
     this.messages = [];
+    this.timingSnapshots = [];
+    this.activeTimingSnapshotId = null;
+    this._resetClosableDockTabs();
     this.deviceViewer?.setImplementationResult?.(null);
+    this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -1347,10 +1614,13 @@ class VivadoWebStudioApp {
     this.selectedSourcePath = this.activeFilePath;
 
     this._refreshStaticAnalysis();
+    const restored = this._restoreProjectRunCache(this.project);
     this._renderAllProjectViews();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
-    this._updateTopStatusBadge('Ready', 'neutral');
+    if (!restored) {
+      this._updateTopStatusBadge('Ready', 'neutral');
+    }
     this._updateContextBanner('project');
 
     this.tclConsole?.print(
@@ -1407,6 +1677,7 @@ class VivadoWebStudioApp {
       this.editorTextarea.value = newText;
       this._updateLineNumbers();
     }
+    this._markRunsOutOfDate();
     this._renderSourcesTree();
     this._renderEditorTabs();
   }
@@ -2478,17 +2749,18 @@ class VivadoWebStudioApp {
     const it = ir?.timing || t;
     const ip = ir?.power || p;
 
+    const oodSuffix = this.runOutOfDate ? ' (Out-of-date)' : '';
     const synthStatus = !s
       ? 'Not started'
       : s.ok
-        ? 'synth_design Complete!'
+        ? `synth_design Complete!${oodSuffix}`
         : 'synth_design Failed';
     const synthIcon = s?.ok ? '<span class="run-check">✓</span>' : s && !s.ok ? '<span style="color:var(--viv-red-err);font-weight:700;margin-right:4px;">✖</span>' : '';
 
     const implStatus = this.bitstreamReady
-      ? 'write_bitstream Complete!'
+      ? `write_bitstream Complete!${oodSuffix}`
       : this.implComplete
-        ? 'route_design Complete!'
+        ? `route_design Complete!${oodSuffix}`
         : 'Not started';
     const implIcon = this.implComplete ? '<span class="run-check">✓</span>' : '';
 
@@ -2981,9 +3253,12 @@ class VivadoWebStudioApp {
       res.synthMessages = stagedSynthMsgs;
 
       this.synthesisResult = res;
+      this.implResult = null;
       this.implComplete = false;
       this.bitstreamReady = false;
       this.pendingBitstream = false;
+      this.runOutOfDate = false;
+      this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
       this._appendCompilerLog(res.log || '', true);
 
       this._setMessages(stagedSynthMsgs);
@@ -3025,6 +3300,7 @@ class VivadoWebStudioApp {
           );
         }
         this._setStatusHint(`Synthesis Complete — LUTs: ${u.lut || 0}, FFs: ${u.ff || 0}, Est. Fmax: ${fmtNum(t.fmaxMhz, 1)} MHz.`, 'ok');
+        this._saveProjectRunCache();
       } else {
         this._updateTopStatusBadge('Synthesis Failed ✖', 'err');
         this.activateDockPanel('dock-messages');
@@ -3089,6 +3365,8 @@ class VivadoWebStudioApp {
 
     this.implResult = implRes;
     this.implComplete = Boolean(implRes?.ok);
+    this.runOutOfDate = false;
+    this.schematicViewer?.setImplPlacements?.(implRes?.cellPlacementsByName || {}, { autoRenderIfActive: true });
 
     if (implRes?.log) {
       const implLogText = Array.isArray(implRes.log) ? implRes.log.join('\n') : String(implRes.log);
@@ -3120,14 +3398,28 @@ class VivadoWebStudioApp {
     this.deviceViewer?.setImplementationResult?.(implRes);
     this._updateTopStatusBadge('Implementation Complete', 'ok');
     this._renderAllProjectViews();
+    const wnsDisp = Number.isFinite(implRes?.timing?.wns)
+      ? `${fmtNum(implRes.timing.wns, 3)} ns`
+      : 'inf';
     this._setStatusHint(
-      `Implementation Complete (WNS: ${fmtNum(implRes?.timing?.wns, 3)} ns, Placed: ${implRes?.placements?.length || 0} sites, Routed: ${implRes?.routes?.length || 0} nets). Open Device or Schematic under Open Implemented Design.`,
+      `Implementation Complete (WNS: ${wnsDisp}, Placed: ${implRes?.placements?.length || 0} sites, Routed: ${implRes?.routes?.length || 0} nets). Open Device or Schematic under Open Implemented Design.`,
       'ok'
     );
     this.tclConsole?.print(
-      `INFO: [Impl] impl_1 Complete (opt_design -> place_design -> route_design) — ${implRes?.placements?.length || 0} placed sites, ${implRes?.routes?.length || 0} routed nets, WNS = ${fmtNum(implRes?.timing?.wns, 3)} ns, Power = ${fmtNum(implRes?.power?.totalW, 3)} W.`,
+      `INFO: [Impl] impl_1 Complete (opt_design -> place_design -> route_design) — ${implRes?.placements?.length || 0} placed sites, ${implRes?.routes?.length || 0} routed nets, WNS = ${wnsDisp}, Power = ${fmtNum(implRes?.power?.totalW, 3)} W.`,
       'info'
     );
+
+    if (this.implComplete) {
+      await this.runTimingSummary({
+        stage: 'impl',
+        saved: true,
+        title: 'Timing Summary - impl_1 (saved)',
+        activateDock: true,
+      });
+    } else {
+      this._saveProjectRunCache();
+    }
 
     if (openDeviceView) {
       this.activateWorkspacePanel('panel-device');
@@ -3212,6 +3504,55 @@ class VivadoWebStudioApp {
       return;
     }
 
+    if (sub === 'timing') {
+      await this.runTimingSummary({
+        stage,
+        saved: false,
+        activateDock: true,
+      });
+      // Keep the workspace Analysis tab updated too if it is currently active
+      if (this.activeWorkspacePanel === 'panel-analysis') {
+        const analysisMount = $('analysis-view-mount');
+        if (analysisMount) {
+          renderAnalysisReportView(analysisMount, 'timing', {
+            stage,
+            topModule: this.synthesisResult?.topModule || this.project.topModule,
+            synthResult: this.synthesisResult,
+            implResult: isImpl ? this.implResult : null,
+            xdcText,
+            parsedXdc,
+            drcList: drc,
+            onShowCriticalPathInDevice: async () => {
+              if (!this.implComplete) await this.runImplementationFlow({ openDeviceView: false });
+              this.activateWorkspacePanel('panel-device');
+              this._updateContextBanner('implemented');
+              this.deviceViewer?.highlightCriticalPath?.(true);
+              requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+            },
+            onJumpToFile: (filePath, line) => {
+              if (filePath) this.openFileInEditor(filePath, line || 1);
+            },
+            onOpenConstraintsWizard: () => this.openDesignToolFlow(stage, 'constraints-wizard'),
+            onOpenTimingEditor: () => this.openDesignToolFlow(stage, 'timing-constraints'),
+            onAutoAssignPins: () => {
+              const assigned = autoAssignBasys3Pins(this._getTopPorts());
+              const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+              applyNewXdc(xdc);
+              this.openDesignToolFlow(stage, 'drc');
+            },
+          });
+        }
+      }
+      return;
+    }
+
+    if (sub === 'drc' || sub === 'methodology' || sub === 'power') {
+      this._openReportInBottomDock(sub, stage, { xdcText, parsedXdc, drc, applyNewXdc });
+      if (this.activeWorkspacePanel !== 'panel-analysis') {
+        return;
+      }
+    }
+
     const analysisMount = $('analysis-view-mount');
     if (!analysisMount) return;
     this.activateWorkspacePanel('panel-analysis');
@@ -3276,6 +3617,192 @@ class VivadoWebStudioApp {
         const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
         applyNewXdc(xdc);
         this.openDesignToolFlow(stage, 'drc');
+      },
+    });
+  }
+
+  openClosableDockTab(dockId, { activate = true } = {}) {
+    const tabBtn = document.querySelector(`#bottom-dock-tabs .dock-tab[data-dock="${dockId}"]`);
+    const panel = $(dockId);
+    if (tabBtn) tabBtn.hidden = false;
+    if (panel) panel.hidden = false;
+    if (activate) {
+      if (this.uiLayout?.hiddenDock) {
+        this.togglePaneVisibility('dock');
+      }
+      this.activateDockPanel(dockId);
+    }
+  }
+
+  closeClosableDockTab(dockId) {
+    const tabBtn = document.querySelector(`#bottom-dock-tabs .dock-tab[data-dock="${dockId}"]`);
+    const panel = $(dockId);
+    if (tabBtn) {
+      tabBtn.hidden = true;
+      tabBtn.classList.remove('active');
+      tabBtn.setAttribute('aria-selected', 'false');
+    }
+    if (panel) {
+      panel.hidden = true;
+      panel.classList.remove('active');
+    }
+    if (this.activeDockPanel === dockId) {
+      this.activateDockPanel('dock-runs');
+    }
+  }
+
+  _resetClosableDockTabs() {
+    for (const id of CLOSABLE_DOCK_IDS) {
+      this.closeClosableDockTab(id);
+    }
+  }
+
+  _openReportInBottomDock(kind, stage, { xdcText, parsedXdc, drc, applyNewXdc } = {}) {
+    const dockMap = {
+      drc: { dockId: 'dock-drc', mountId: 'dock-drc-mount' },
+      methodology: { dockId: 'dock-methodology', mountId: 'dock-methodology-mount' },
+      power: { dockId: 'dock-power', mountId: 'dock-power-mount' },
+    };
+    const info = dockMap[kind];
+    if (!info) return;
+    const mount = $(info.mountId);
+    if (!mount) return;
+    const isImpl = stage === 'impl';
+    const effXdcText = xdcText ?? this._getProjectXdcText();
+    const drcInfo = parsedXdc && drc ? { parsed: parsedXdc, drc } : this._refreshPinPlannerAndDrc();
+    const effApplyXdc = applyNewXdc || ((nextXdc) => {
+      this._setProjectXdcText(nextXdc);
+      this._refreshPinPlannerAndDrc();
+      this.saveProjectToStorage();
+      if (this.implComplete) {
+        this.runImplementationFlow({ openDeviceView: false });
+      }
+    });
+
+    this.openClosableDockTab(info.dockId, { activate: true });
+    renderAnalysisReportView(mount, kind, {
+      stage,
+      topModule: this.synthesisResult?.topModule || this.project?.topModule,
+      synthResult: this.synthesisResult,
+      implResult: isImpl ? this.implResult : null,
+      xdcText: effXdcText,
+      parsedXdc: drcInfo.parsed,
+      drcList: drcInfo.drc,
+      onShowCriticalPathInDevice: async () => {
+        if (!this.implComplete) await this.runImplementationFlow({ openDeviceView: false });
+        this.activateWorkspacePanel('panel-device');
+        this._updateContextBanner('implemented');
+        this.deviceViewer?.highlightCriticalPath?.(true);
+        requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+      },
+      onJumpToFile: (filePath, line) => {
+        if (filePath) this.openFileInEditor(filePath, line || 1);
+      },
+      onOpenConstraintsWizard: () => this.openDesignToolFlow(stage, 'constraints-wizard'),
+      onOpenTimingEditor: () => this.openDesignToolFlow(stage, 'timing-constraints'),
+      onAutoAssignPins: () => {
+        const assigned = autoAssignBasys3Pins(this._getTopPorts());
+        const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+        effApplyXdc(xdc);
+        this._openReportInBottomDock('drc', stage);
+      },
+    });
+  }
+
+  async runTimingSummary({ stage = this.implComplete ? 'impl' : 'synth', saved = false, title = null, activateDock = true } = {}) {
+    if (!this.project) return null;
+    if (stage === 'impl' && (!this.implComplete || !this.implResult)) {
+      const ok = await this.runImplementationFlow({ openDeviceView: false });
+      if (!ok) return null;
+    } else if (!this.synthesisResult?.ok) {
+      const synth = await this.runSynthesisFlow({ switchToSchematic: false });
+      if (!synth?.ok) return null;
+    }
+
+    const xdcText = this._getProjectXdcText();
+    const { parsed: parsedXdc } = this._refreshPinPlannerAndDrc();
+    const topModule = this.synthesisResult?.topModule || this.project.topModule || 'top';
+
+    const snapTitle = title || (saved
+      ? `Timing Summary - ${stage === 'impl' ? 'impl_1' : 'synth_1'} (saved)`
+      : `Timing Summary - timing_${this._timingSnapshotSeq++}`);
+
+    const snapshot = {
+      id: saved ? `saved_${stage}` : `timing_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: snapTitle,
+      saved: Boolean(saved),
+      stage,
+      synthesisResult: this.synthesisResult,
+      implResult: stage === 'impl' ? this.implResult : null,
+      project: this.project,
+      xdcText,
+      topModule,
+      parsedXdc,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (saved) {
+      const existingIdx = this.timingSnapshots.findIndex((s) => s.id === snapshot.id || (s.saved && s.stage === stage));
+      if (existingIdx >= 0) {
+        this.timingSnapshots[existingIdx] = snapshot;
+      } else {
+        this.timingSnapshots.unshift(snapshot);
+      }
+    } else {
+      this.timingSnapshots.push(snapshot);
+    }
+
+    this.activeTimingSnapshotId = snapshot.id;
+    this.openClosableDockTab('dock-timing', { activate: activateDock });
+    this._renderTimingDockPanel();
+    this._saveProjectRunCache();
+    return snapshot;
+  }
+
+  _renderTimingDockPanel() {
+    const mountEl = $('dock-timing-mount');
+    if (!mountEl) return;
+    renderVivadoTimingDockPanel(mountEl, {
+      snapshots: this.timingSnapshots,
+      activeSnapshotId: this.activeTimingSnapshotId,
+      onSelectSnapshot: (snapId) => {
+        this.activeTimingSnapshotId = snapId;
+        this._renderTimingDockPanel();
+      },
+      onCloseSnapshot: (snapId) => {
+        this.timingSnapshots = this.timingSnapshots.filter((s) => s.id !== snapId);
+        if (this.timingSnapshots.length === 0) {
+          this.activeTimingSnapshotId = null;
+          this.closeClosableDockTab('dock-timing');
+        } else {
+          if (this.activeTimingSnapshotId === snapId) {
+            this.activeTimingSnapshotId = this.timingSnapshots[this.timingSnapshots.length - 1].id;
+          }
+          this._renderTimingDockPanel();
+        }
+        this._saveProjectRunCache();
+      },
+      onRerunTiming: () => {
+        this.runTimingSummary({
+          stage: this.implComplete ? 'impl' : 'synth',
+          saved: false,
+          activateDock: true,
+        });
+      },
+      onHighlightPath: async (pathInfo) => {
+        if (!this.implComplete) {
+          const ok = await this.runImplementationFlow({ openDeviceView: false });
+          if (!ok) return;
+        }
+        this.activateWorkspacePanel('panel-device');
+        this._updateContextBanner('implemented');
+        this.deviceViewer?.highlightCriticalPath?.(true, pathInfo);
+        requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+      },
+      onSaveReport: (reportText, filename) => {
+        const fname = filename || `${this.project?.topModule || 'design'}_timing_summary.rpt`;
+        downloadTextFile(fname, String(reportText || ''), 'text/plain;charset=utf-8');
+        this._setStatusHint(`Saved timing report: ${fname}`);
       },
     });
   }
@@ -4059,6 +4586,12 @@ class VivadoWebStudioApp {
 
   activateDockPanel(dockId) {
     this.activeDockPanel = dockId;
+    if (CLOSABLE_DOCK_IDS.includes(dockId)) {
+      const tabBtn = document.querySelector(`#bottom-dock-tabs .dock-tab[data-dock="${dockId}"]`);
+      const panel = $(dockId);
+      if (tabBtn) tabBtn.hidden = false;
+      if (panel) panel.hidden = false;
+    }
     document.querySelectorAll('#bottom-dock-tabs .dock-tab').forEach((btn) => {
       const target = btn.getAttribute('data-dock') || btn.getAttribute('data-panel') || btn.getAttribute('data-tab');
       const isMatch = target === dockId;
@@ -4117,12 +4650,15 @@ class VivadoWebStudioApp {
       case 'open-io-planning': return this.activateWorkspacePanel('panel-io-planning');
       case 'focus-tcl': return this.activateDockPanel('dock-tcl');
       case 'report-utilization':
-      case 'report-timing':
-      case 'report-drc':
-      case 'report-power':
         this.activateDockPanel('dock-reports');
         if (this.synthesisResult) renderReportsPanel($('reports-mount'), this.synthesisResult);
         return;
+      case 'report-timing':
+        return this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'timing');
+      case 'report-drc':
+        return this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'drc');
+      case 'report-power':
+        return this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'power');
       case 'show-summary': return this.activateWorkspacePanel('panel-summary');
       case 'show-editor': return this.activateWorkspacePanel('panel-editor');
       case 'show-schematic': return this.openSchematicFlow('rtl');
@@ -4361,7 +4897,14 @@ class VivadoWebStudioApp {
 
   _bindBottomDockTabs() {
     document.querySelectorAll('#bottom-dock-tabs .dock-tab').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        const closeEl = e.target?.closest?.('.dock-tab-close');
+        if (closeEl) {
+          e.stopPropagation();
+          const closeId = closeEl.getAttribute('data-close-dock') || btn.getAttribute('data-dock');
+          if (closeId) this.closeClosableDockTab(closeId);
+          return;
+        }
         const target = btn.getAttribute('data-dock') || btn.getAttribute('data-panel') || btn.getAttribute('data-tab');
         if (target) this.activateDockPanel(target);
       });

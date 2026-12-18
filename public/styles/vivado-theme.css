@@ -2018,6 +2018,55 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   font-weight: 700;
 }
 
+.dock-tab[hidden] {
+  display: none !important;
+}
+
+.dock-tab-closable {
+  padding-right: 6px;
+  gap: 5px;
+}
+
+.dock-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--viv-text-muted);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.dock-tab-close:hover {
+  background: var(--viv-red-bg);
+  color: var(--viv-red-err);
+}
+
+.dock-report-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+#dock-timing,
+#dock-timing-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .bottom-dock-panels {
   flex: 1 1 auto;
   min-height: 0;

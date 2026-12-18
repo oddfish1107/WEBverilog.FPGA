@@ -530,6 +530,40 @@ export class VivadoContextMenu {
     }
   }
 
+  _isStartPageActive(target) {
+    if (
+      target?.closest?.(
+        '.vsp-root, .vsp-context-menu, .vsp-modal-backdrop, #vivado-start-page, #start-page-mount, #start-page-overlay'
+      )
+    ) {
+      return true;
+    }
+    if (typeof document !== 'undefined') {
+      if (
+        document.getElementById('vivado-app')?.classList.contains('is-start-page') ||
+        document.body?.classList.contains('vsp-start-page-open')
+      ) {
+        return true;
+      }
+      const startPageEl =
+        document.getElementById('vivado-start-page') ||
+        document.getElementById('start-page-mount') ||
+        document.getElementById('start-page-overlay');
+      if (
+        startPageEl &&
+        !startPageEl.hidden &&
+        !startPageEl.hasAttribute('hidden') &&
+        !startPageEl.classList.contains('vsp-hidden') &&
+        !startPageEl.classList.contains('hidden')
+      ) {
+        return true;
+      }
+    }
+    const state = this._getState();
+    if (state?.inStartPage) return true;
+    return false;
+  }
+
   _handleContextMenu(e) {
     if (this.destroyed) return;
 
@@ -548,6 +582,12 @@ export class VivadoContextMenu {
     const target =
       e.target instanceof Element ? e.target : e.target?.parentElement || null;
     if (!target) return;
+
+    // Never show Project Manager context menu when Start Page is active/visible
+    if (this._isStartPageActive(target)) {
+      this.hide();
+      return;
+    }
 
     // Preserve native/hardware right-click targets:
     // 1) Basys 3 pushbuttons (right-click sticky latch)

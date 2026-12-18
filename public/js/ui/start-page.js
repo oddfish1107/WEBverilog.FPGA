@@ -484,17 +484,27 @@ export class VivadoStartPage {
       }
     });
 
-    // Right-click context menu on Recent Projects
+    // Right-click context menu on Start Page (project row menu or minimal Clear List menu)
     this._rootEl.addEventListener('contextmenu', (ev) => {
-      const recentRow = ev.target.closest('[data-vsp-project-id]');
-      if (!recentRow) return;
+      // Allow Shift + Alt + Right-Click for browser DevTools
+      if (ev.shiftKey && ev.altKey) {
+        this._closeContextMenu();
+        return;
+      }
       ev.preventDefault();
       ev.stopPropagation();
-      const projId = recentRow.getAttribute('data-vsp-project-id');
-      const project = this._projects.find((p) => String(p.id || p.name) === String(projId));
-      if (project) {
-        this._openContextMenu(ev.clientX, ev.clientY, project);
+
+      const recentRow = ev.target.closest('[data-vsp-project-id]');
+      if (recentRow) {
+        const projId = recentRow.getAttribute('data-vsp-project-id');
+        const project = this._projects.find((p) => String(p.id || p.name) === String(projId));
+        if (project) {
+          this._openContextMenu(ev.clientX, ev.clientY, project);
+          return;
+        }
       }
+
+      this._openStartPageContextMenu(ev.clientX, ev.clientY);
     });
 
     // Recent Projects live search
@@ -771,6 +781,11 @@ export class VivadoStartPage {
     menu.style.left = `${Math.max(6, left)}px`;
     menu.style.top = `${Math.max(6, top)}px`;
 
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
     menu.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const item = ev.target.closest('[data-ctx]');
@@ -787,6 +802,67 @@ export class VivadoStartPage {
         this.callbacks.onExportProjectZip?.(id);
       } else if (cmd === 'delete') {
         this._openDeleteConfirmModal(project);
+      }
+    });
+
+    this._contextMenuEl = menu;
+  }
+
+  _openStartPageContextMenu(clientX, clientY) {
+    this._closeContextMenu();
+    const isEmpty = !Array.isArray(this._projects) || this._projects.length === 0;
+    const menu = document.createElement('div');
+    menu.className = 'vsp-context-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Start Page Context Menu');
+    menu.innerHTML = `
+      <button
+        type="button"
+        class="vsp-context-item${isEmpty ? ' is-disabled' : ''}"
+        data-ctx="clear-list"
+        ${isEmpty ? 'disabled aria-disabled="true" style="opacity:0.45;cursor:default;pointer-events:none;"' : ''}
+      >Clear List</button>
+    `;
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(6, left)}px`;
+    menu.style.top = `${Math.max(6, top)}px`;
+
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
+    menu.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const item = ev.target.closest('[data-ctx]');
+      if (!item || item.disabled || item.getAttribute('aria-disabled') === 'true') return;
+      const cmd = item.getAttribute('data-ctx');
+      this._closeContextMenu();
+      if (cmd === 'clear-list') {
+        if (typeof this.callbacks.onClearRecentList === 'function') {
+          const res = this.callbacks.onClearRecentList();
+          if (res && typeof res.then === 'function') {
+            res
+              .then(() => {
+                if (typeof this.callbacks.getProjects === 'function') {
+                  this.refreshRecentProjects(this.callbacks.getProjects() || [], this._storageMeta);
+                } else {
+                  this.refreshRecentProjects([], this._storageMeta);
+                }
+              })
+              .catch(() => {});
+          } else if (typeof this.callbacks.getProjects === 'function') {
+            this.refreshRecentProjects(this.callbacks.getProjects() || [], this._storageMeta);
+          } else if (res !== false) {
+            this.refreshRecentProjects([], this._storageMeta);
+          }
+        } else {
+          this.refreshRecentProjects([], this._storageMeta);
+        }
       }
     });
 

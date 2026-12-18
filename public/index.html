@@ -1433,7 +1433,55 @@
                 aria-controls="dock-runs"
                 aria-selected="true"
                 role="tab"
-              >Design Runs &times;</button>
+              >Design Runs</button>
+
+              <button
+                type="button"
+                class="dock-tab dock-tab-closable"
+                data-tab="dock-drc"
+                data-dock="dock-drc"
+                data-panel="dock-drc"
+                aria-controls="dock-drc"
+                aria-selected="false"
+                role="tab"
+                hidden
+              ><span>DRC</span><span class="dock-tab-close" data-close-dock="dock-drc" title="Close DRC tab" aria-label="Close DRC tab">&times;</span></button>
+
+              <button
+                type="button"
+                class="dock-tab dock-tab-closable"
+                data-tab="dock-methodology"
+                data-dock="dock-methodology"
+                data-panel="dock-methodology"
+                aria-controls="dock-methodology"
+                aria-selected="false"
+                role="tab"
+                hidden
+              ><span>Methodology</span><span class="dock-tab-close" data-close-dock="dock-methodology" title="Close Methodology tab" aria-label="Close Methodology tab">&times;</span></button>
+
+              <button
+                type="button"
+                class="dock-tab dock-tab-closable"
+                data-tab="dock-power"
+                data-dock="dock-power"
+                data-panel="dock-power"
+                aria-controls="dock-power"
+                aria-selected="false"
+                role="tab"
+                hidden
+              ><span>Power</span><span class="dock-tab-close" data-close-dock="dock-power" title="Close Power tab" aria-label="Close Power tab">&times;</span></button>
+
+              <button
+                type="button"
+                class="dock-tab dock-tab-closable"
+                data-tab="dock-timing"
+                data-dock="dock-timing"
+                data-panel="dock-timing"
+                aria-controls="dock-timing"
+                aria-selected="false"
+                role="tab"
+                hidden
+              ><span>Timing</span><span class="dock-tab-close" data-close-dock="dock-timing" title="Close Timing tab" aria-label="Close Timing tab">&times;</span></button>
             </div>
 
             <div class="pane-window-controls">
@@ -1564,6 +1612,26 @@
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            <!-- DOCK 6: DRC (#dock-drc) -->
+            <div id="dock-drc" class="dock-panel dock-report-panel" role="tabpanel" hidden>
+              <div id="dock-drc-mount" class="dock-report-mount"></div>
+            </div>
+
+            <!-- DOCK 7: METHODOLOGY (#dock-methodology) -->
+            <div id="dock-methodology" class="dock-panel dock-report-panel" role="tabpanel" hidden>
+              <div id="dock-methodology-mount" class="dock-report-mount"></div>
+            </div>
+
+            <!-- DOCK 8: POWER (#dock-power) -->
+            <div id="dock-power" class="dock-panel dock-report-panel" role="tabpanel" hidden>
+              <div id="dock-power-mount" class="dock-report-mount"></div>
+            </div>
+
+            <!-- DOCK 9: TIMING (#dock-timing) -->
+            <div id="dock-timing" class="dock-panel dock-timing-panel" role="tabpanel" hidden>
+              <div id="dock-timing-mount" class="dock-timing-mount"></div>
             </div>
 
           </div>

@@ -489,6 +489,58 @@ await test('12. Lab 2 Elaborated RTL Schematic (4-in RTL_MUX, RTL_REG_ASYNC CLR,
   assert.equal(svg.includes("104'h"), false, 'Must unpack concatenated 104-bit PMUX constant');
 });
 
+// 13. v2025.2.9 Vivado Timing STA (Setup/Hold/Pulse Width + inf/NA) & Check Timing (12 categories)
+await test('13. Vivado Timing Summary STA (Setup/Hold/Pulse Width WPWS + inf/NA Combinational + Check Timing)', async () => {
+  // 13a. Combinational design without clock -> inf / inf / NA
+  const div4 = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_div4');
+  const synthDiv4 = await runFullSynthesis(
+    div4.files.filter((f) => f.type === 'verilog'),
+    div4.files.find((f) => f.type === 'xdc')?.content || '',
+    { topModule: div4.topModule, forceLocalWasm: true, preferBackend: false }
+  );
+  assert.equal(synthDiv4.ok, true);
+  const implDiv4 = runArtix7Implementation({
+    xc7Json: synthDiv4.xc7Json,
+    rtlJson: synthDiv4.rtlJson,
+    topModule: div4.topModule,
+    topPorts: synthDiv4.topPorts,
+    xdcText: '',
+    parsedXdc: parseXdc('', synthDiv4.topPorts),
+    synthesisResult: synthDiv4,
+  });
+  assert.equal(implDiv4.timing.hasClockConstraints, false, 'Combinational design must report hasClockConstraints=false');
+  assert.equal(implDiv4.timing.wns, Infinity, 'Unconstrained combinational WNS must be Infinity (inf)');
+  assert.equal(implDiv4.timing.whs, Infinity, 'Unconstrained combinational WHS must be Infinity (inf)');
+  assert.equal(implDiv4.timing.wpws, null, 'Unconstrained combinational WPWS must be null (NA)');
+  assert.equal(implDiv4.timing.timingStatusText, 'There are no user specified timing constraints.');
+  assert.ok(Array.isArray(implDiv4.timing.checkTiming) && implDiv4.timing.checkTiming.length === 12, 'Expected 12 Vivado check_timing categories');
+
+  // 13b. Clocked design (100 MHz create_clock) -> finite WNS/WHS + WPWS = 4.500 ns
+  const lab2 = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_led_multi_freq');
+  const lab2Xdc = lab2.files.find((f) => f.type === 'xdc')?.content || '';
+  const synthLab2 = await runFullSynthesis(
+    lab2.files.filter((f) => f.type === 'verilog'),
+    lab2Xdc,
+    { topModule: lab2.topModule, forceLocalWasm: true, preferBackend: false }
+  );
+  assert.equal(synthLab2.ok, true);
+  const implLab2 = runArtix7Implementation({
+    xc7Json: synthLab2.xc7Json,
+    rtlJson: synthLab2.rtlJson,
+    topModule: lab2.topModule,
+    topPorts: synthLab2.topPorts,
+    xdcText: lab2Xdc,
+    parsedXdc: parseXdc(lab2Xdc, synthLab2.topPorts),
+    synthesisResult: synthLab2,
+  });
+  assert.equal(implLab2.timing.hasClockConstraints, true, 'Clocked Lab 2 must report hasClockConstraints=true');
+  assert.ok(Number.isFinite(implLab2.timing.wns) && implLab2.timing.wns > 0, 'Clocked Lab 2 WNS must be finite positive');
+  assert.ok(Number.isFinite(implLab2.timing.whs) && implLab2.timing.whs > 0, 'Clocked Lab 2 WHS must be finite positive');
+  assert.ok(Number.isFinite(implLab2.timing.wpws) && Math.abs(implLab2.timing.wpws - 4.5) < 0.01, '100 MHz Artix-7 WPWS must be ~4.500 ns');
+  assert.equal(implLab2.timing.tpws, 0, 'TPWS must be 0');
+  assert.equal(implLab2.timing.timingStatusText, 'All user specified timing constraints are met.');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

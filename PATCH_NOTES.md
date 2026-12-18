@@ -4,6 +4,26 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.9 - 2026-12-18 (Cua So Timing Bottom Dock Chuan Vivado 11 Muc + Pulse Width, Luu Ket Qua Synth/Impl Khi Close Project, Sua Post-Route Schematic & Context Menu Start Page)
+
+### Tinh nang & Sua loi lon
+- **Cua so Timing Bottom Dock chuan AMD Vivado 2025.2 (`index.html`, `vivado-theme.css`, `artix7-placer-router.js`, `design-analysis-tools.js`, `app-main.js`):**
+  - Bo sung cac tab bao cao co nut dong (`x`) ngay tren Bottom Dock (`DRC`, `Methodology`, `Power`, `Timing`) nam canh `Design Runs`.
+  - Xay dung day du cua so **Timing** voi thanh cong cu loc/Collapse/Expand/Rerun/Save `.rpt`, thanh **sub-tabs** phia duoi (`Timing Summary - impl_1 (saved)`, `Timing Summary - timing_1`), va **cay dieu huong 11 muc ben trai** (`General Information`, `Timer Settings`, `Design Timing Summary`, `Clock Summary`, `Methodology Summary`, `Check Timing` gom 12 nhom kiem tra, `Intra-Clock Paths`, `Inter-Clock Paths`, `Other Path Groups`, `User Ignored Paths`, `Unconstrained Paths`).
+  - Bo sung tinh toan va hien thi day du **3 cot Setup | Hold | Pulse Width** (`WPWS`, `TPWS`, `Number of Failing Endpoints`, `Total Number of Endpoints`):
+    - Mach co xung clock (`create_clock`): hien thi day du `WNS`, `WHS`, `WPWS` (`4.500 ns` o 100 MHz) va dong `"All user specified timing constraints are met."`.
+    - Mach to hop khong co clock (vi du Bai 1 `Divisible_by_4`): tu dong hien thi `WNS: inf`, `WHS: inf`, `Pulse Width: NA` va dong `"There are no user specified timing constraints."` dung chuan Vivado Desktop.
+- **Luu giu ket qua Synthesis (`synth_1`) va Implementation (`impl_1`) khi `Close Project` (`app-main.js`):**
+  - Luu snapshot ket qua `synth_1`, `impl_1`, Schematic, Device, Timing Snapshots theo `project.id` kem ma bam kiem tra ma nguon Verilog/XDC (trong bo nho va `localStorage`).
+  - Khi dong project va mo lai (neu code chua sua), he thong tu dong khoi phuc ngay trang thai `Implementation Complete` / `Synthesis Complete` ma khong phai chay lai tu dau.
+- **Sua loi tab `Implemented (Post-Route)` Schematic khong hien sau khi chay Implementation (`schematic-viewer.js`, `app-main.js`):**
+  - Dong bo tu dong `implPlacements` sang `VivadoSchematicViewer.setImplPlacements(...)` ngay khi `runImplementationFlow()` hoan tat va bo sung co che tu dong lay du lieu `onRequestImplPlacements` khi nguoi dung bam nut `Implemented (Post-Route)`.
+- **Chuan hoa menu chuot phai tai Start Page (`start-page.js`, `vivado-context-menu.js`, `app-main.js`):**
+  - Chan hoan toan menu Project Manager (`Run Synthesis`, `Run Implementation`, `Add Sources`...) khi chua mo project.
+  - Khi bam chuot phai ra vung trong tren Start Page / Recent Projects, chi hien thi duy nhat tuy chon **`Clear List`** giong Vivado Desktop.
+
+---
+
 ## v2025.2.8 - 2026-12-18 (Elaborated RTL Schematic >90% Giong Vivado Desktop, Bo Ao Cam Micro-USB Chay Ngay Khong Can Nut Power & Chuan Hoa 10 Du An Mau)
 
 ### Tinh nang & Sua loi lon

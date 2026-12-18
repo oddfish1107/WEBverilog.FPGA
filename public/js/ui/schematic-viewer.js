@@ -3654,12 +3654,15 @@ function injectViewerStyles() {
 export class VivadoSchematicViewer {
   /**
    * @param {HTMLElement|null} containerEl
-   * @param {{ onSelectObject?: Function, onModeChange?: Function }} [options]
+   * @param {{ onSelectObject?: Function, onModeChange?: Function, onRequestImplPlacements?: Function }} [options]
    */
-  constructor(containerEl, { onSelectObject, onModeChange } = {}) {
+  constructor(containerEl, { onSelectObject, onModeChange, onRequestImplPlacements } = {}) {
     this.containerEl = containerEl || null;
     this.onSelectObject = typeof onSelectObject === 'function' ? onSelectObject : null;
     this.onModeChange = typeof onModeChange === 'function' ? onModeChange : null;
+    this._onRequestImplPlacements =
+      typeof onRequestImplPlacements === 'function' ? onRequestImplPlacements : null;
+    this.onRequestImplPlacements = this._onRequestImplPlacements;
 
     this.mode = 'rtl';
     this.topModule = '';
@@ -3683,23 +3686,93 @@ export class VivadoSchematicViewer {
   }
 
   /**
-   * Optionally caches both Elaborated RTL and Artix-7 Synthesized netlists at once
-   * so the toolbar mode switcher toggles instantaneously.
+   * Pulls latest implementation placements from the host callback when not yet cached.
    */
-  async setNetlists({ rtlJson = null, xc7Json = null, implJson = null, implPlacements = null, topModule = '', defaultMode = null } = {}) {
-    if (rtlJson) this.cachedNetlists.rtl = rtlJson;
-    if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
-    if (implJson) this.cachedNetlists.impl = implJson;
-    if (implPlacements) this.implPlacements = implPlacements;
+  async _pullImplPlacementsIfNeeded() {
+    if (this.implPlacements !== null) return this.implPlacements;
+    if (typeof this._onRequestImplPlacements !== 'function') return null;
+    try {
+      const pulled = await this._onRequestImplPlacements();
+      if (pulled !== undefined && pulled !== null) {
+        if (
+          typeof pulled === 'object' &&
+          ('implPlacements' in pulled || 'xc7Json' in pulled || 'implJson' in pulled)
+        ) {
+          if (pulled.xc7Json) this.cachedNetlists.xc7 = pulled.xc7Json;
+          if (pulled.implJson) this.cachedNetlists.impl = pulled.implJson;
+          if (pulled.topModule) this.topModule = pulled.topModule;
+          if (pulled.implPlacements !== undefined) {
+            this.implPlacements = pulled.implPlacements;
+          }
+        } else if (typeof pulled === 'object') {
+          this.implPlacements = pulled;
+        }
+      }
+    } catch (_err) {
+      // Ignore host callback errors and keep current placement state
+    }
+    return this.implPlacements;
+  }
+
+  /**
+   * Stores Post-Route placement map (`cellName -> { loc, bel, clockRegion, pin }`)
+   * and immediately re-renders if the viewer is currently active in `'impl'` mode.
+   */
+  async setImplPlacements(implPlacements, { autoRenderIfActive = true } = {}) {
+    this.implPlacements = implPlacements !== undefined ? implPlacements : null;
+    const activeImplJson = this.cachedNetlists.impl || this.cachedNetlists.xc7;
+    if (autoRenderIfActive && this.mode === 'impl' && this.implPlacements !== null && activeImplJson) {
+      return this.renderNetlist(activeImplJson, {
+        mode: 'impl',
+        topModule: this.topModule,
+        implPlacements: this.implPlacements,
+      });
+    }
+    return null;
+  }
+
+  /**
+   * Optionally caches Elaborated RTL, Artix-7 Synthesized, and Implemented netlists/placements
+   * so the toolbar mode switcher toggles instantaneously. Partial updates preserve omitted fields.
+   */
+  async setNetlists(opts = {}) {
+    const {
+      rtlJson,
+      xc7Json,
+      implJson,
+      implPlacements,
+      topModule,
+      defaultMode = null,
+    } = opts || {};
+
+    if (rtlJson !== undefined && rtlJson !== null) this.cachedNetlists.rtl = rtlJson;
+    if (xc7Json !== undefined && xc7Json !== null) this.cachedNetlists.xc7 = xc7Json;
+    if (implJson !== undefined && implJson !== null) this.cachedNetlists.impl = implJson;
+    if (implPlacements !== undefined) this.implPlacements = implPlacements;
     if (topModule) this.topModule = topModule;
 
-    const targetMode = defaultMode || (this.cachedNetlists[this.mode] ? this.mode : (xc7Json ? 'xc7' : 'rtl'));
+    const hasImplNetlist = Boolean(this.cachedNetlists.impl || this.cachedNetlists.xc7);
+    const currentModeAvailable =
+      this.mode === 'impl'
+        ? hasImplNetlist && this.implPlacements !== null
+        : Boolean(this.cachedNetlists[this.mode]);
+
+    const targetMode =
+      defaultMode ||
+      (currentModeAvailable
+        ? this.mode
+        : (this.cachedNetlists.xc7 ? 'xc7' : 'rtl'));
+
+    if (targetMode === 'impl' && this.implPlacements === null) {
+      await this._pullImplPlacementsIfNeeded();
+    }
+
     const activeJson = targetMode === 'impl'
       ? (this.cachedNetlists.impl || this.cachedNetlists.xc7)
       : targetMode === 'xc7'
         ? this.cachedNetlists.xc7
         : this.cachedNetlists.rtl;
-    if (activeJson) {
+    if (activeJson && (targetMode !== 'impl' || this.implPlacements !== null)) {
       return this.renderNetlist(activeJson, {
         mode: targetMode,
         topModule: this.topModule,
@@ -3713,29 +3786,45 @@ export class VivadoSchematicViewer {
   /**
    * Renders a Yosys `write_json` netlist (`mode`: `'rtl' | 'xc7' | 'impl'`) with ELK orthogonal routing.
    */
-  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null, implPlacements = null } = {}) {
+  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null, implPlacements = undefined } = {}) {
     const normalizedMode = mode === 'impl' ? 'impl' : (mode === 'xc7' ? 'xc7' : 'rtl');
     this.mode = normalizedMode;
     if (topModule) this.topModule = topModule;
     if (rtlJson) this.cachedNetlists.rtl = rtlJson;
     if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
-    if (implPlacements) this.implPlacements = implPlacements;
+    if (implPlacements !== undefined && implPlacements !== null) {
+      this.implPlacements = implPlacements;
+    }
     if (yosysJson) this.cachedNetlists[normalizedMode] = yosysJson;
+
+    if (normalizedMode === 'impl' && this.implPlacements === null) {
+      await this._pullImplPlacementsIfNeeded();
+    }
 
     this._updateModeButtons();
 
-    if (!yosysJson) {
+    const effectiveJson =
+      yosysJson ||
+      (normalizedMode === 'impl'
+        ? (this.cachedNetlists.impl || this.cachedNetlists.xc7)
+        : this.cachedNetlists[normalizedMode]);
+
+    if (!effectiveJson) {
       this.currentLayout = null;
-      this._renderEmptyState('No Netlist Available for Selected Mode');
+      this._renderEmptyState(
+        normalizedMode === 'impl'
+          ? 'Implemented Post-Route netlist not loaded yet — click "Run Implementation" in Flow Navigator.'
+          : 'No Netlist Available for Selected Mode'
+      );
       return null;
     }
 
-    const graph = buildSchematicGraph(yosysJson, {
+    const graph = buildSchematicGraph(effectiveJson, {
       mode: normalizedMode,
       topModule: this.topModule,
       placementsByName: normalizedMode === 'impl' ? this.implPlacements : null,
     });
-    if (normalizedMode === 'impl' && this.implPlacements && graph?.nodes) {
+    if (normalizedMode === 'impl' && this.implPlacements !== null && graph?.nodes) {
       for (const node of graph.nodes) {
         const lookupKeys = [
           node.rawName,
@@ -4012,16 +4101,20 @@ export class VivadoSchematicViewer {
     this.mode = targetMode;
     this._updateModeButtons();
 
+    if (targetMode === 'impl' && this.implPlacements === null) {
+      await this._pullImplPlacementsIfNeeded();
+    }
+
     const targetJson = targetMode === 'impl'
       ? (this.cachedNetlists.impl || this.cachedNetlists.xc7)
       : this.cachedNetlists[targetMode];
-    if (targetJson && (targetMode !== 'impl' || this.implPlacements)) {
+    if (targetJson && (targetMode !== 'impl' || this.implPlacements !== null)) {
       await this.renderNetlist(targetJson, {
         mode: targetMode,
         topModule: this.topModule,
         implPlacements: this.implPlacements,
       });
-    } else if (prevMode !== targetMode) {
+    } else if (prevMode !== targetMode || !this.currentLayout) {
       this._renderEmptyState(
         targetMode === 'impl'
           ? 'Implemented Post-Route netlist not loaded yet — click "Run Implementation" in Flow Navigator.'

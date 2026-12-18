@@ -7,6 +7,7 @@
  *   2. openTimingConstraintsEditorModal(modalRoot, ctx, callbacks)
  *   3. renderDataflowView(mountEl, opts)
  *   4. renderAnalysisReportView(mountEl, reportKind, ctx)
+ *   5. renderVivadoTimingDockPanel(mountEl, options)
  *
  * Works cleanly for both `stage: 'synth'` and `stage: 'impl'`, with zero emojis
  * in UI labels and full Light + Dark (`[data-theme="dark"]`) high-contrast support.
@@ -2336,26 +2337,39 @@ export function renderDataflowView(
 
 function normalizeAnalysisMetrics(ctx = {}) {
   const stage = ctx.stage === 'impl' ? 'impl' : 'synth';
-  const topModule = ctx.topModule || ctx.implResult?.topModule || ctx.synthResult?.topModule || 'top';
-  const topPorts = normalizeTopPorts(ctx);
-  const parsedXdc = resolveParsedXdc(ctx, topPorts);
-  const srcUtil = (stage === 'impl' && ctx.implResult?.utilization) || ctx.synthResult?.utilization || {};
-  const srcTiming = (stage === 'impl' && ctx.implResult?.timing) || ctx.synthResult?.timing || {};
-  const srcPower = (stage === 'impl' && ctx.implResult?.power) || ctx.synthResult?.power || {};
+  const topModule = ctx.topModule || ctx.implResult?.topModule || ctx.synthResult?.topModule || ctx.synthesisResult?.topModule || 'top';
+  const synthRes = ctx.synthResult || ctx.synthesisResult || null;
+  const normalizedCtx = synthRes && !ctx.synthResult ? { ...ctx, synthResult: synthRes } : ctx;
+  const topPorts = normalizeTopPorts(normalizedCtx);
+  const expandedBits = expandTopPortBits(topPorts);
+  const parsedXdc = resolveParsedXdc(normalizedCtx, topPorts);
+  const xdcRules = parseTimingConstraintsFromXdc(normalizedCtx.xdcText || '').rules;
+  const srcUtil = (stage === 'impl' && normalizedCtx.implResult?.utilization) || synthRes?.utilization || {};
+  const srcTiming = (stage === 'impl' && normalizedCtx.implResult?.timing) || synthRes?.timing || {};
+  const srcPower = (stage === 'impl' && normalizedCtx.implResult?.power) || synthRes?.power || {};
 
   const lut = Number(srcUtil.lut ?? srcUtil.luts ?? 0) || 0;
   const ff = Number(srcUtil.ff ?? srcUtil.ffs ?? 0) || 0;
   const carry4 = Number(srcUtil.carry4 ?? 0) || 0;
-  const muxf7 = Number(srcUtil.muxf7 ?? 0) || 0;
-  const muxf8 = Number(srcUtil.muxf8 ?? 0) || 0;
-  const bram = Number(srcUtil.bram ?? 0) || 0;
+  const muxf7 = Number(srcUtil.muxf7 ?? srcUtil.f7Muxes ?? 0) || 0;
+  const muxf8 = Number(srcUtil.muxf8 ?? srcUtil.f8Muxes ?? 0) || 0;
+  const bram = Number(srcUtil.bram ?? srcUtil.bramTile ?? 0) || 0;
   const dsp = Number(srcUtil.dsp ?? 0) || 0;
-  const iob = Number(srcUtil.io ?? srcUtil.iob ?? expandTopPortBits(topPorts).length) || 0;
-  const bufg = Number(srcUtil.bufg ?? (ff > 0 ? 1 : 0)) || 0;
+  const iob = Number(srcUtil.io ?? srcUtil.iob ?? srcUtil.bondedIob ?? expandedBits.length) || 0;
+  const bufg = Number(srcUtil.bufg ?? srcUtil.bufgctrl ?? (ff > 0 ? 1 : 0)) || 0;
   const slices = Number(srcUtil.slices ?? (lut === 0 && ff === 0 ? 0 : Math.max(1, Math.ceil(Math.max(lut / 4, ff / 8))))) || 0;
   const latch = Number(srcUtil.latch ?? srcUtil.latches ?? 0) || 0;
 
-  const periodNs = Number(srcTiming.periodNs ?? srcTiming.clockPeriodNs ?? parsedXdc?.clocks?.[0]?.periodNs ?? 10.0);
+  const inputPortBits = expandedBits.filter((b) => String(b.dir || b.direction || 'input').toLowerCase() !== 'output');
+  const outputPortBits = expandedBits.filter((b) => String(b.dir || b.direction || 'input').toLowerCase() === 'output');
+
+  const xdcClocks = Array.isArray(parsedXdc?.clocks) ? parsedXdc.clocks : [];
+  const hasClockConstraints =
+    typeof srcTiming.hasClockConstraints === 'boolean'
+      ? srcTiming.hasClockConstraints
+      : xdcClocks.length > 0 || (xdcRules.create_clock?.length || 0) > 0;
+
+  const periodNs = Number(srcTiming.periodNs ?? srcTiming.clockPeriodNs ?? xdcClocks[0]?.periodNs ?? 10.0);
   const targetClockMhz = Number(srcTiming.targetClockMhz ?? srcTiming.targetMhz ?? Number((1000 / Math.max(0.1, periodNs)).toFixed(3)));
   const logicLevels = Number(srcTiming.logicLevels ?? srcTiming.logicDepth ?? (lut > 0 ? Math.max(1, Math.ceil(Math.log2(lut + 1))) : 0));
   const dataPathNs = Number(
@@ -2364,13 +2378,90 @@ function normalizeAnalysisMetrics(ctx = {}) {
     srcTiming.criticalPathNs ??
     (stage === 'impl' ? 0.52 + logicLevels * 0.44 : 0.46 + logicLevels * 0.39)
   );
-  const wns = Number(srcTiming.wns ?? Number((periodNs - dataPathNs).toFixed(3)));
-  const tns = Number(srcTiming.tns ?? (wns < 0 ? Number((wns * Math.max(1, Math.min(ff || 1, 16))).toFixed(3)) : 0.0));
-  const whs = Number(srcTiming.whs ?? (stage === 'impl' ? 0.132 : 0.145));
-  const ths = Number(srcTiming.ths ?? 0.0);
-  const fmaxMhz = Number(srcTiming.fmaxMhz ?? Number((1000 / Math.max(1.25, periodNs - wns)).toFixed(2)));
-  const totalEndpoints = Number(srcTiming.totalEndpoints ?? Math.max(1, ff + iob));
-  const failingEndpoints = Number(srcTiming.failingEndpoints ?? (wns < 0 ? Math.max(1, Math.min(ff || 1, 8)) : 0));
+  const logicDelayNs = Number(srcTiming.logicDelayNs ?? Number((dataPathNs * 0.48).toFixed(3)));
+  const routeDelayNs = Number(srcTiming.routeDelayNs ?? Number((dataPathNs * 0.52).toFixed(3)));
+
+  // Setup / Hold / Pulse Width metrics (clocked vs unconstrained combinational)
+  const minPulseWidthNs = 0.5;
+  let wns;
+  let tns;
+  let setupFailingEndpoints;
+  let setupTotalEndpoints;
+  let whs;
+  let ths;
+  let holdFailingEndpoints;
+  let holdTotalEndpoints;
+  let wpws;
+  let tpws;
+  let pulseWidthFailingEndpoints;
+  let pulseWidthTotalEndpoints;
+  let met;
+  let timingStatusText;
+
+  if (hasClockConstraints) {
+    wns = srcTiming.wns !== undefined && Number.isFinite(Number(srcTiming.wns))
+      ? Number(srcTiming.wns)
+      : Number((periodNs - dataPathNs).toFixed(3));
+    tns = srcTiming.tns !== undefined && Number.isFinite(Number(srcTiming.tns))
+      ? Number(srcTiming.tns)
+      : (wns < 0 ? Number((wns * Math.max(1, Math.min(ff || 1, 16))).toFixed(3)) : 0.0);
+    setupTotalEndpoints = Number(srcTiming.setupTotalEndpoints ?? srcTiming.totalEndpoints ?? Math.max(1, ff || outputPortBits.length || iob));
+    setupFailingEndpoints = Number(srcTiming.setupFailingEndpoints ?? srcTiming.failingEndpoints ?? (wns < 0 ? Math.max(1, Math.min(setupTotalEndpoints, 8)) : 0));
+
+    whs = srcTiming.whs !== undefined && Number.isFinite(Number(srcTiming.whs))
+      ? Number(srcTiming.whs)
+      : (stage === 'impl' ? 0.197 : 0.184);
+    ths = srcTiming.ths !== undefined && Number.isFinite(Number(srcTiming.ths))
+      ? Number(srcTiming.ths)
+      : (whs < 0 ? Number(whs.toFixed(3)) : 0.0);
+    holdFailingEndpoints = Number(srcTiming.holdFailingEndpoints ?? (whs < 0 ? 1 : 0));
+    holdTotalEndpoints = Number(srcTiming.holdTotalEndpoints ?? setupTotalEndpoints);
+
+    wpws = srcTiming.wpws !== undefined && srcTiming.wpws !== null && Number.isFinite(Number(srcTiming.wpws))
+      ? Number(srcTiming.wpws)
+      : Number((periodNs / 2 - minPulseWidthNs).toFixed(3));
+    tpws = srcTiming.tpws !== undefined && srcTiming.tpws !== null && Number.isFinite(Number(srcTiming.tpws))
+      ? Number(srcTiming.tpws)
+      : (wpws < 0 ? Number(wpws.toFixed(3)) : 0.0);
+    pulseWidthFailingEndpoints = srcTiming.pulseWidthFailingEndpoints !== undefined && srcTiming.pulseWidthFailingEndpoints !== null
+      ? Number(srcTiming.pulseWidthFailingEndpoints)
+      : (wpws < 0 ? 1 : 0);
+    pulseWidthTotalEndpoints = srcTiming.pulseWidthTotalEndpoints !== undefined && srcTiming.pulseWidthTotalEndpoints !== null
+      ? Number(srcTiming.pulseWidthTotalEndpoints)
+      : Math.max(1, ff + bufg + Math.max(1, xdcClocks.length));
+
+    met = wns >= 0 && whs >= 0 && wpws >= 0;
+    timingStatusText = srcTiming.timingStatusText || (
+      met ? 'All user specified timing constraints are met.' : 'Timing constraints are NOT met.'
+    );
+  } else {
+    wns = Infinity;
+    tns = 0.0;
+    setupFailingEndpoints = 0;
+    setupTotalEndpoints = Number(srcTiming.setupTotalEndpoints ?? Math.max(1, outputPortBits.length));
+
+    whs = Infinity;
+    ths = 0.0;
+    holdFailingEndpoints = 0;
+    holdTotalEndpoints = Number(srcTiming.holdTotalEndpoints ?? Math.max(1, outputPortBits.length));
+
+    wpws = null;
+    tpws = null;
+    pulseWidthFailingEndpoints = null;
+    pulseWidthTotalEndpoints = null;
+
+    met = true;
+    timingStatusText = srcTiming.timingStatusText || 'There are no user specified timing constraints.';
+  }
+
+  const fmaxMhz = Number(
+    srcTiming.fmaxMhz ??
+    (Number.isFinite(wns)
+      ? Number((1000 / Math.max(1.25, periodNs - wns)).toFixed(2))
+      : Number((1000 / Math.max(0.8, dataPathNs)).toFixed(2)))
+  );
+  const totalEndpoints = setupTotalEndpoints;
+  const failingEndpoints = setupFailingEndpoints;
 
   // Normalize Critical Path Steps
   const rawSteps = srcTiming.criticalPath || srcTiming.criticalPathSteps || [];
@@ -2378,20 +2469,24 @@ function normalizeAnalysisMetrics(ctx = {}) {
   if (Array.isArray(rawSteps) && rawSteps.length > 0) {
     let accNs = 0;
     criticalPath = rawSteps.map((h, i) => {
-      const incrNs = Number.isFinite(Number(h.incrNs))
-        ? Number(h.incrNs)
-        : Number.isFinite(Number(h.delayNs))
-          ? Number(h.delayNs)
-          : Number.isFinite(Number(h.delayPs))
-            ? Number(h.delayPs) / 1000
-            : 0.25;
-      accNs = Number.isFinite(Number(h.pathNs))
-        ? Number(h.pathNs)
-        : Number.isFinite(Number(h.accNs))
-          ? Number(h.accNs)
-          : Number.isFinite(Number(h.accPs))
-            ? Number(h.accPs) / 1000
-            : accNs + incrNs;
+      const incrNs = Number.isFinite(Number(h.incrTotalNs))
+        ? Number(h.incrTotalNs)
+        : Number.isFinite(Number(h.incrNs))
+          ? Number(h.incrNs)
+          : Number.isFinite(Number(h.delayNs))
+            ? Number(h.delayNs)
+            : Number.isFinite(Number(h.delayPs))
+              ? Number(h.delayPs) / 1000
+              : 0.25;
+      accNs = Number.isFinite(Number(h.cumulativeNs))
+        ? Number(h.cumulativeNs)
+        : Number.isFinite(Number(h.pathNs))
+          ? Number(h.pathNs)
+          : Number.isFinite(Number(h.accNs))
+            ? Number(h.accNs)
+            : Number.isFinite(Number(h.accPs))
+              ? Number(h.accPs) / 1000
+              : accNs + incrNs;
       const cellType = h.type || h.cellType || 'LUT6';
       const defaultLoc =
         stage === 'impl'
@@ -2401,9 +2496,12 @@ function normalizeAnalysisMetrics(ctx = {}) {
           : '';
       return {
         step: h.step ?? i + 1,
-        name: h.netOrCell || h.instance || h.name || h.cell || `${topModule}/node_${i}`,
+        name: h.cellName || h.netOrCell || h.instance || h.name || h.cell || `${topModule}/node_${i}`,
+        netName: h.netName || '',
         type: cellType,
         loc: h.loc || h.site || h.tile || defaultLoc,
+        incrLogicNs: Number.isFinite(Number(h.incrLogicNs)) ? Number(h.incrLogicNs) : Number((incrNs * 0.5).toFixed(3)),
+        routeDelayNs: Number.isFinite(Number(h.routeDelayNs)) ? Number(h.routeDelayNs) : Number((incrNs * 0.5).toFixed(3)),
         incrNs: Number(incrNs.toFixed(3)),
         pathNs: Number(accNs.toFixed(3)),
       };
@@ -2411,17 +2509,20 @@ function normalizeAnalysisMetrics(ctx = {}) {
   } else {
     let acc = 0;
     const hops = Math.max(1, logicLevels);
-    const tckq = 0.456;
-    const tsu = 0.095;
+    const tckq = ff > 0 ? 0.456 : 0.945;
+    const tsu = ff > 0 ? 0.095 : 2.58;
     const rem = Math.max(0.2, dataPathNs - tckq - tsu);
     const perHop = rem / hops;
 
     acc += tckq;
     criticalPath.push({
       step: 1,
-      name: `${topModule}/u_launch_reg/Q`,
+      name: ff > 0 ? `${topModule}/u_launch_reg/Q` : (inputPortBits[0]?.bitName || `${topModule}/in_0`),
+      netName: '(startpoint)',
       type: ff > 0 ? 'FDRE' : 'IBUF',
       loc: stage === 'impl' ? (ff > 0 ? 'SLICE_X14Y32' : 'IOB_X0Y18') : '',
+      incrLogicNs: Number(tckq.toFixed(3)),
+      routeDelayNs: 0,
       incrNs: Number(tckq.toFixed(3)),
       pathNs: Number(acc.toFixed(3)),
     });
@@ -2431,8 +2532,11 @@ function normalizeAnalysisMetrics(ctx = {}) {
       criticalPath.push({
         step: i + 2,
         name: `${topModule}/comb_stage_${i}_i_${i + 1}`,
+        netName: `net_stage_${i}`,
         type: isCarry ? 'CARRY4' : 'LUT6',
         loc: stage === 'impl' ? `SLICE_X${15 + i * 2}Y${32 + i * 3}` : '',
+        incrLogicNs: Number((perHop * 0.45).toFixed(3)),
+        routeDelayNs: Number((perHop * 0.55).toFixed(3)),
         incrNs: Number(perHop.toFixed(3)),
         pathNs: Number(acc.toFixed(3)),
       });
@@ -2440,13 +2544,115 @@ function normalizeAnalysisMetrics(ctx = {}) {
     acc += tsu;
     criticalPath.push({
       step: hops + 2,
-      name: `${topModule}/u_capture_reg/D`,
+      name: ff > 0 ? `${topModule}/u_capture_reg/D` : (outputPortBits[0]?.bitName || `${topModule}/out_0`),
+      netName: 'net_end',
       type: ff > 0 ? 'FDRE' : 'OBUF',
       loc: stage === 'impl' ? (ff > 0 ? `SLICE_X${18 + hops * 2}Y${34 + hops * 2}` : 'IOB_X0Y24') : '',
+      incrLogicNs: Number(tsu.toFixed(3)),
+      routeDelayNs: 0,
       incrNs: Number(tsu.toFixed(3)),
       pathNs: Number(acc.toFixed(3)),
     });
   }
+
+  // Check Timing categories (use implResult.timing.checkTiming if present, else derive)
+  const clockPortSet = new Set(xdcClocks.map((c) => c.port).filter(Boolean));
+  const checkTiming = Array.isArray(srcTiming.checkTiming) && srcTiming.checkTiming.length > 0
+    ? srcTiming.checkTiming
+    : [
+        {
+          id: 'no_clock',
+          label: 'no_clock',
+          count: !hasClockConstraints ? ff : 0,
+          severity: !hasClockConstraints && ff > 0 ? 'HIGH' : 'LOW',
+          description: 'Register/latch pins with no clock driven by root clock pin',
+          items: !hasClockConstraints && ff > 0 ? [`${topModule} (${ff} sequential register(s))`] : [],
+        },
+        { id: 'constant_clock', label: 'constant_clock', count: 0, severity: 'LOW', description: 'Register/latch pins with constant_clock', items: [] },
+        { id: 'pulse_width_clock', label: 'pulse_width_clock', count: 0, severity: 'LOW', description: 'Register/latch pins with no pulse_width_clock', items: [] },
+        {
+          id: 'unconstrained_internal_endpoints',
+          label: 'unconstrained_internal_endpoints',
+          count: !hasClockConstraints ? ff : 0,
+          severity: !hasClockConstraints && ff > 0 ? 'HIGH' : 'LOW',
+          description: 'Maximum number of unconstrained internal endpoints',
+          items: !hasClockConstraints && ff > 0 ? [`${topModule} (${ff} register pin(s))`] : [],
+        },
+        {
+          id: 'no_input_delay',
+          label: 'no_input_delay',
+          count: hasClockConstraints && xdcRules.set_input_delay.length === 0
+            ? inputPortBits.filter((b) => !clockPortSet.has(b.bitName) && !isClockLikeName(b.bitName)).length
+            : 0,
+          severity: hasClockConstraints && xdcRules.set_input_delay.length === 0 && inputPortBits.length > 0 ? 'MEDIUM' : 'LOW',
+          description: 'Input ports without set_input_delay constraint',
+          items: hasClockConstraints && xdcRules.set_input_delay.length === 0
+            ? inputPortBits.filter((b) => !clockPortSet.has(b.bitName) && !isClockLikeName(b.bitName)).map((b) => b.bitName)
+            : [],
+        },
+        {
+          id: 'no_output_delay',
+          label: 'no_output_delay',
+          count: hasClockConstraints && xdcRules.set_output_delay.length === 0 ? outputPortBits.length : 0,
+          severity: hasClockConstraints && xdcRules.set_output_delay.length === 0 && outputPortBits.length > 0 ? 'MEDIUM' : 'LOW',
+          description: 'Output ports without set_output_delay constraint',
+          items: hasClockConstraints && xdcRules.set_output_delay.length === 0 ? outputPortBits.map((b) => b.bitName) : [],
+        },
+        { id: 'multiple_clock', label: 'multiple_clock', count: 0, severity: 'LOW', description: 'Register/latch pins with multiple clocks', items: [] },
+        { id: 'generated_clocks', label: 'generated_clocks', count: 0, severity: 'LOW', description: 'Generated clocks without explicit create_generated_clock', items: [] },
+        { id: 'loops', label: 'loops', count: 0, severity: 'LOW', description: 'Combinational timing loops detected', items: [] },
+        { id: 'partial_input_delay', label: 'partial_input_delay', count: 0, severity: 'LOW', description: 'Input ports with only min or max delay specified', items: [] },
+        { id: 'partial_output_delay', label: 'partial_output_delay', count: 0, severity: 'LOW', description: 'Output ports with only min or max delay specified', items: [] },
+        {
+          id: 'latch_loops',
+          label: 'latch_loops',
+          count: latch,
+          severity: latch > 0 ? 'HIGH' : 'LOW',
+          description: 'Transparent latches or latch loops in combinational paths',
+          items: latch > 0 ? [`${topModule} (${latch} latch cell(s))`] : [],
+        },
+      ];
+
+  // Unconstrained paths (NONE to NONE)
+  const unconstrainedPaths = Array.isArray(srcTiming.unconstrainedPaths) && srcTiming.unconstrainedPaths.length > 0
+    ? srcTiming.unconstrainedPaths
+    : (!hasClockConstraints && (inputPortBits.length > 0 || outputPortBits.length > 0))
+      ? [
+          {
+            name: 'Path 1',
+            group: 'NONE to NONE',
+            source: criticalPath[0]?.name || inputPortBits[0]?.bitName || `${topModule}/in`,
+            destination: criticalPath[criticalPath.length - 1]?.name || outputPortBits[0]?.bitName || `${topModule}/out`,
+            sourceClock: 'NONE',
+            destClock: 'NONE',
+            delayNs: Number(dataPathNs.toFixed(3)),
+            logicDelayNs,
+            routeDelayNs,
+            levels: logicLevels,
+            steps: criticalPath,
+          },
+        ]
+      : [];
+
+  // User Ignored Paths (from XDC set_false_path)
+  const userIgnoredPaths = (xdcRules.set_false_path || []).map((fp, idx) => ({
+    name: `False Path ${idx + 1}`,
+    from: fp.from || '*',
+    through: fp.through || '--',
+    to: fp.to || '*',
+    exception: 'set_false_path',
+  }));
+
+  // Other Path Groups (from set_multicycle_path or default async)
+  const otherPathGroups = (xdcRules.set_multicycle_path || []).map((mc, idx) => ({
+    name: `Multicycle ${idx + 1}`,
+    group: `multicycle (${mc.cycles}x ${mc.type})`,
+    from: mc.from || '*',
+    to: mc.to || '*',
+    cycles: mc.cycles,
+  }));
+
+  const intraClockPaths = Array.isArray(srcTiming.intraClockPaths) ? srcTiming.intraClockPaths : [];
 
   // Power breakdown (split BRAM and DSP cleanly)
   const freqScale = Math.max(0.1, targetClockMhz / 100);
@@ -2465,9 +2671,9 @@ function normalizeAnalysisMetrics(ctx = {}) {
 
   // DRC list
   let drc =
-    (Array.isArray(ctx.drcList) && ctx.drcList.length > 0 ? ctx.drcList : null) ||
-    (stage === 'impl' && Array.isArray(ctx.implResult?.drc) ? ctx.implResult.drc : null) ||
-    (Array.isArray(ctx.synthResult?.drc) ? ctx.synthResult.drc : null);
+    (Array.isArray(normalizedCtx.drcList) && normalizedCtx.drcList.length > 0 ? normalizedCtx.drcList : null) ||
+    (stage === 'impl' && Array.isArray(normalizedCtx.implResult?.drc) ? normalizedCtx.implResult.drc : null) ||
+    (Array.isArray(synthRes?.drc) ? synthRes.drc : null);
   if (!drc) {
     try {
       drc = runVivadoDrc(topPorts, parsedXdc, { lut, ff, latch, bram, dsp });
@@ -2495,18 +2701,35 @@ function normalizeAnalysisMetrics(ctx = {}) {
       latch,
     },
     timing: {
+      hasClockConstraints,
+      timingStatusText,
       periodNs,
       targetClockMhz,
       logicLevels,
       dataPathNs,
+      logicDelayNs,
+      routeDelayNs,
       wns,
       tns,
+      setupFailingEndpoints,
+      setupTotalEndpoints,
       whs,
       ths,
+      holdFailingEndpoints,
+      holdTotalEndpoints,
+      wpws,
+      tpws,
+      pulseWidthFailingEndpoints,
+      pulseWidthTotalEndpoints,
       fmaxMhz,
       totalEndpoints,
       failingEndpoints,
-      met: wns >= 0 && whs >= 0,
+      met,
+      intraClockPaths,
+      checkTiming,
+      unconstrainedPaths,
+      userIgnoredPaths,
+      otherPathGroups,
       criticalPath,
     },
     power: {
@@ -2810,29 +3033,47 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
 
   /* ---- 1. REPORT TIMING SUMMARY ---- */
   if (normalizedKind === 'timing') {
+    ensureVivadoTimingDockStyles();
     const t = metrics.timing;
+    const fmtSlackNs = (v) => {
+      if (v === null || v === undefined) return 'NA';
+      if (v === Infinity || v === -Infinity) return 'inf';
+      return `${Number(v).toFixed(3)} ns`;
+    };
+    const fmtEp = (v) => (v === null || v === undefined ? 'NA' : String(v));
+    const slackCls = (v) => {
+      if (v === null || v === undefined || !Number.isFinite(v)) return 'is-muted';
+      return Number(v) < 0 ? 'is-fail' : 'is-link';
+    };
+
     const primaryList = clocks.primary.length > 0
       ? clocks.primary
-      : [{ name: 'sys_clk_pin', port: 'clk', periodNs: t.periodNs, frequencyMhz: t.targetClockMhz, fanout: metrics.utilization.ff }];
+      : t.hasClockConstraints
+        ? [{ name: 'sys_clk_pin', port: 'clk', periodNs: t.periodNs, frequencyMhz: t.targetClockMhz, fanout: metrics.utilization.ff }]
+        : [];
 
-    const intraRows = primaryList
-      .map((c) => {
-        const half = Number((c.periodNs / 2).toFixed(3));
-        return `
-          <tr>
-            <td class="vana-mono"><strong>${escapeHtml(c.name)}</strong></td>
-            <td class="vana-mono">{0.000 ${half.toFixed(3)}}</td>
-            <td class="vana-num">${fmtNum(c.periodNs, 3)}</td>
-            <td class="vana-num" style="color:${t.wns >= 0 ? 'var(--vda-ok)' : 'var(--vda-err)'};font-weight:700;">${t.wns >= 0 ? '+' : ''}${fmtNum(t.wns, 3)}</td>
-            <td class="vana-num">${fmtNum(t.tns, 3)}</td>
-            <td class="vana-num">${t.failingEndpoints} / ${t.totalEndpoints}</td>
-            <td class="vana-num" style="color:var(--vda-ok);">+${fmtNum(t.whs, 3)}</td>
-            <td class="vana-num">${fmtNum(t.ths, 3)}</td>
-            <td><span class="vana-badge ${t.met ? 'vana-badge-ok' : 'vana-badge-err'}">${t.met ? 'MET' : 'VIOLATED'}</span></td>
-          </tr>
-        `;
-      })
-      .join('');
+    const intraRows = primaryList.length > 0
+      ? primaryList
+          .map((c) => {
+            const half = Number((c.periodNs / 2).toFixed(3));
+            const wpwsStr = fmtSlackNs(t.wpws);
+            return `
+              <tr>
+                <td class="vana-mono"><strong>${escapeHtml(c.name)}</strong></td>
+                <td class="vana-mono">{0.000 ${half.toFixed(3)}}</td>
+                <td class="vana-num">${fmtNum(c.periodNs, 3)}</td>
+                <td class="vana-num" style="color:${Number.isFinite(t.wns) && t.wns < 0 ? 'var(--vda-err)' : 'var(--vda-ok)'};font-weight:700;">${fmtSlackNs(t.wns)}</td>
+                <td class="vana-num">${fmtSlackNs(t.tns)}</td>
+                <td class="vana-num">${t.setupFailingEndpoints} / ${t.setupTotalEndpoints}</td>
+                <td class="vana-num" style="color:var(--vda-ok);">${fmtSlackNs(t.whs)}</td>
+                <td class="vana-num">${fmtSlackNs(t.ths)}</td>
+                <td class="vana-num">${wpwsStr}</td>
+                <td><span class="vana-badge ${t.met ? 'vana-badge-ok' : 'vana-badge-err'}">${t.met ? 'MET' : 'VIOLATED'}</span></td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="10" style="padding:14px;text-align:center;color:var(--vda-text-muted);">No user-specified clock constraints (pure combinational / unconstrained design).</td></tr>`;
 
     const showLoc = isImpl || t.criticalPath.some((h) => Boolean(h.loc));
     const maxPath = Math.max(0.01, t.criticalPath[t.criticalPath.length - 1]?.pathNs || t.dataPathNs || 1);
@@ -2868,38 +3109,38 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
           `
         )}
         <div class="vana-scroll">
-          <div class="vana-kpi-grid">
-            <div class="vana-kpi ${t.wns >= 0 ? 'is-ok' : 'is-err'}">
-              <span class="vana-kpi-label">WNS (Setup)</span>
-              <span class="vana-kpi-val">${t.wns >= 0 ? '+' : ''}${fmtNum(t.wns, 3)} ns</span>
-              <span class="vana-kpi-sub">Target: ${fmtNum(t.periodNs, 2)} ns</span>
+          <section class="vana-section">
+            <div class="vana-section-hdr">
+              <h3 class="vana-section-title">Design Timing Summary</h3>
+              <span class="vana-section-sub">Target: ${BASYS3_PART.part} &middot; ${t.hasClockConstraints ? `Target Clock: ${fmtNum(t.targetClockMhz, 2)} MHz (${fmtNum(t.periodNs, 3)} ns) &middot; Est. Fmax: ${fmtNum(t.fmaxMhz, 2)} MHz` : 'Unconstrained Combinational'}</span>
             </div>
-            <div class="vana-kpi ${t.tns === 0 ? 'is-ok' : 'is-err'}">
-              <span class="vana-kpi-label">TNS</span>
-              <span class="vana-kpi-val">${fmtNum(t.tns, 3)} ns</span>
-              <span class="vana-kpi-sub">Failing: ${t.failingEndpoints}</span>
+            <div class="vtd-dts-card">
+              <div class="vtd-dts-grid">
+                <div class="vtd-dts-col">
+                  <div class="vtd-dts-col-hdr">Setup</div>
+                  <div class="vtd-dts-row"><span>Worst Negative Slack (WNS):</span><span class="vtd-dts-val ${slackCls(t.wns)}">${fmtSlackNs(t.wns)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Negative Slack (TNS):</span><span class="vtd-dts-val ${slackCls(t.tns)}">${fmtSlackNs(t.tns)}</span></div>
+                  <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.setupFailingEndpoints > 0 ? 'is-fail' : ''}">${fmtEp(t.setupFailingEndpoints)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${fmtEp(t.setupTotalEndpoints)}</span></div>
+                </div>
+                <div class="vtd-dts-col">
+                  <div class="vtd-dts-col-hdr">Hold</div>
+                  <div class="vtd-dts-row"><span>Worst Hold Slack (WHS):</span><span class="vtd-dts-val ${slackCls(t.whs)}">${fmtSlackNs(t.whs)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Hold Slack (THS):</span><span class="vtd-dts-val ${slackCls(t.ths)}">${fmtSlackNs(t.ths)}</span></div>
+                  <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.holdFailingEndpoints > 0 ? 'is-fail' : ''}">${fmtEp(t.holdFailingEndpoints)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${fmtEp(t.holdTotalEndpoints)}</span></div>
+                </div>
+                <div class="vtd-dts-col">
+                  <div class="vtd-dts-col-hdr">Pulse Width</div>
+                  <div class="vtd-dts-row"><span>Worst Pulse Width Slack (WPWS):</span><span class="vtd-dts-val ${slackCls(t.wpws)}">${fmtSlackNs(t.wpws)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Pulse Width Negative Slack (TPWS):</span><span class="vtd-dts-val ${slackCls(t.tpws)}">${fmtSlackNs(t.tpws)}</span></div>
+                  <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.pulseWidthFailingEndpoints > 0 ? 'is-fail' : ''}">${fmtEp(t.pulseWidthFailingEndpoints)}</span></div>
+                  <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${fmtEp(t.pulseWidthTotalEndpoints)}</span></div>
+                </div>
+              </div>
+              <div class="vtd-dts-status ${!t.hasClockConstraints ? 'is-neutral' : t.met ? 'is-met' : 'is-fail'}">${escapeHtml(t.timingStatusText)}</div>
             </div>
-            <div class="vana-kpi is-ok">
-              <span class="vana-kpi-label">WHS (Hold)</span>
-              <span class="vana-kpi-val">+${fmtNum(t.whs, 3)} ns</span>
-              <span class="vana-kpi-sub">THS: ${fmtNum(t.ths, 3)} ns</span>
-            </div>
-            <div class="vana-kpi is-info">
-              <span class="vana-kpi-label">Estimated Fmax</span>
-              <span class="vana-kpi-val">${fmtNum(t.fmaxMhz, 2)} MHz</span>
-              <span class="vana-kpi-sub">Logic Levels: ${t.logicLevels}</span>
-            </div>
-            <div class="vana-kpi">
-              <span class="vana-kpi-label">Total Endpoints</span>
-              <span class="vana-kpi-val">${t.totalEndpoints.toLocaleString()}</span>
-              <span class="vana-kpi-sub">Speed Grade -1</span>
-            </div>
-            <div class="vana-kpi ${t.met ? 'is-ok' : 'is-err'}">
-              <span class="vana-kpi-label">Timing Status</span>
-              <span class="vana-kpi-val">${t.met ? 'MET' : 'VIOLATED'}</span>
-              <span class="vana-kpi-sub">${t.met ? 'All constraints met' : 'Slack violation'}</span>
-            </div>
-          </div>
+          </section>
 
           <section class="vana-section">
             <div class="vana-section-hdr">
@@ -2913,11 +3154,12 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
                     <th>Clock</th>
                     <th>Waveform (ns)</th>
                     <th style="text-align:right;">Period (ns)</th>
-                    <th style="text-align:right;">WNS (ns)</th>
-                    <th style="text-align:right;">TNS (ns)</th>
+                    <th style="text-align:right;">WNS</th>
+                    <th style="text-align:right;">TNS</th>
                     <th style="text-align:right;">Failing / Total</th>
-                    <th style="text-align:right;">WHS (ns)</th>
-                    <th style="text-align:right;">THS (ns)</th>
+                    <th style="text-align:right;">WHS</th>
+                    <th style="text-align:right;">THS</th>
+                    <th style="text-align:right;">WPWS</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -2928,7 +3170,7 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
 
           <section class="vana-section">
             <div class="vana-section-hdr">
-              <h3 class="vana-section-title">Worst-Case Setup Critical Path (${t.criticalPath.length} Stages)</h3>
+              <h3 class="vana-section-title">${t.hasClockConstraints ? 'Worst-Case Setup Critical Path' : 'Worst-Case Combinational Path'} (${t.criticalPath.length} Stages)</h3>
               <span class="vana-section-sub">Total Data Path Delay: ${fmtNum(t.dataPathNs, 3)} ns</span>
             </div>
             <div class="vana-table-wrap">
@@ -3667,4 +3909,1360 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
       </div>
     </div>
   `;
+}
+
+/* ============================================================================
+ * 5. VIVADO 2025.2 BOTTOM DOCK TIMING WINDOW (report_timing_summary)
+ * ============================================================================ */
+
+function ensureVivadoTimingDockStyles() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById('vtd-vivado-timing-dock-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'vtd-vivado-timing-dock-styles';
+  style.textContent = `
+    .vtd-root {
+      --vtd-bg: var(--vda-bg, #ffffff);
+      --vtd-surface: var(--vda-surface, #f8fafc);
+      --vtd-surface-alt: var(--vda-surface-alt, #f1f5f9);
+      --vtd-border: var(--vda-border, #d4dae3);
+      --vtd-border-soft: #e5e9f0;
+      --vtd-text: var(--vda-text, #1e293b);
+      --vtd-text-sec: var(--vda-text-sec, #475569);
+      --vtd-text-muted: var(--vda-text-muted, #64748b);
+      --vtd-link: #1d4ed8;
+      --vtd-link-hover: #1e40af;
+      --vtd-ok: #15803d;
+      --vtd-fail: #dc2626;
+      --vtd-warn: #b45309;
+      --vtd-active-bg: #dbeafe;
+      --vtd-active-text: #1e3a8a;
+      --vtd-hover-bg: #eef2f7;
+      --vtd-tab-bg: #e9eef5;
+      --vtd-tab-active-bg: #ffffff;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      width: 100%;
+      min-height: 220px;
+      background: var(--vtd-bg);
+      color: var(--vtd-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      overflow: hidden;
+    }
+    [data-theme="dark"] .vtd-root,
+    [data-theme="dark"] .vtd-dts-card {
+      --vtd-bg: #151922;
+      --vtd-surface: #1b2130;
+      --vtd-surface-alt: #22293a;
+      --vtd-border: #334155;
+      --vtd-border-soft: #293445;
+      --vtd-text: #e2e8f0;
+      --vtd-text-sec: #cbd5e1;
+      --vtd-text-muted: #94a3b8;
+      --vtd-link: #60a5fa;
+      --vtd-link-hover: #93c5fd;
+      --vtd-ok: #4ade80;
+      --vtd-fail: #f87171;
+      --vtd-warn: #fbbf24;
+      --vtd-active-bg: #1e3a5f;
+      --vtd-active-text: #eff6ff;
+      --vtd-hover-bg: #243044;
+      --vtd-tab-bg: #11151d;
+      --vtd-tab-active-bg: #1e2636;
+    }
+
+    /* Shared 3-column Vivado Design Timing Summary card */
+    .vtd-dts-card {
+      background: var(--vtd-bg, #ffffff);
+      border: 1px solid var(--vtd-border, #d4dae3);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .vtd-dts-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(190px, 1fr));
+      border-bottom: 1px solid var(--vtd-border-soft, #e5e9f0);
+    }
+    @media (max-width: 780px) {
+      .vtd-dts-grid { grid-template-columns: 1fr; }
+    }
+    .vtd-dts-col {
+      padding: 10px 14px 12px;
+      border-right: 1px solid var(--vtd-border-soft, #e5e9f0);
+    }
+    .vtd-dts-col:last-child { border-right: none; }
+    .vtd-dts-col-hdr {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--vtd-text, #1e293b);
+      padding-bottom: 6px;
+      margin-bottom: 6px;
+      border-bottom: 1px solid var(--vtd-border-soft, #e5e9f0);
+    }
+    .vtd-dts-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      padding: 2.5px 0;
+      font-size: 11.5px;
+      color: var(--vtd-text-sec, #475569);
+    }
+    .vtd-dts-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 600;
+      color: var(--vtd-text, #1e293b);
+      white-space: nowrap;
+    }
+    .vtd-dts-val.is-link {
+      color: var(--vtd-link, #1d4ed8);
+    }
+    .vtd-dts-val.is-clickable {
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      text-decoration: underline;
+      font: inherit;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700;
+    }
+    .vtd-dts-val.is-clickable:hover {
+      color: var(--vtd-link-hover, #1e40af);
+    }
+    .vtd-dts-val.is-fail {
+      color: var(--vtd-fail, #dc2626);
+      font-weight: 700;
+    }
+    .vtd-dts-val.is-muted {
+      color: var(--vtd-text-muted, #64748b);
+    }
+    .vtd-dts-status {
+      padding: 9px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--vtd-surface, #f8fafc);
+    }
+    .vtd-dts-status.is-met { color: var(--vtd-text, #1e293b); }
+    .vtd-dts-status.is-fail { color: var(--vtd-fail, #dc2626); }
+    .vtd-dts-status.is-neutral { color: var(--vtd-text-sec, #475569); }
+
+    /* Top Mini-Toolbar */
+    .vtd-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      background: var(--vtd-surface);
+      border-bottom: 1px solid var(--vtd-border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .vtd-search {
+      height: 22px;
+      width: 175px;
+      padding: 0 7px;
+      font-size: 11.5px;
+      border: 1px solid var(--vtd-border);
+      border-radius: 3px;
+      background: var(--vtd-bg);
+      color: var(--vtd-text);
+      outline: none;
+    }
+    .vtd-search:focus { border-color: var(--vtd-link); }
+    .vtd-tbtn {
+      height: 22px;
+      padding: 0 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--vtd-border);
+      border-radius: 3px;
+      background: var(--vtd-bg);
+      color: var(--vtd-text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .vtd-tbtn:hover { background: var(--vtd-hover-bg); }
+    .vtd-tbtn.is-primary {
+      background: var(--vtd-link);
+      color: #ffffff;
+      border-color: var(--vtd-link);
+    }
+    .vtd-tbtn.is-primary:hover { filter: brightness(1.08); }
+    .vtd-toolbar-spacer { flex: 1; }
+    .vtd-info-badge {
+      font-size: 11px;
+      color: var(--vtd-text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 2px 7px;
+      border-radius: 3px;
+      background: var(--vtd-surface-alt);
+      border: 1px solid var(--vtd-border-soft);
+    }
+
+    /* Split Body */
+    .vtd-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .vtd-tree-pane {
+      width: 236px;
+      min-width: 185px;
+      max-width: 320px;
+      border-right: 1px solid var(--vtd-border);
+      background: var(--vtd-surface);
+      overflow-y: auto;
+      padding: 4px 0;
+      flex-shrink: 0;
+    }
+    .vtd-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      cursor: pointer;
+      user-select: none;
+      color: var(--vtd-text);
+      font-size: 11.5px;
+      line-height: 1.4;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .vtd-tree-row:hover { background: var(--vtd-hover-bg); }
+    .vtd-tree-row.is-active {
+      background: var(--vtd-active-bg);
+      color: var(--vtd-active-text);
+      font-weight: 700;
+    }
+    .vtd-tree-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      font-size: 9px;
+      color: var(--vtd-text-muted);
+      flex-shrink: 0;
+      border-radius: 2px;
+    }
+    .vtd-tree-arrow:hover { background: rgba(100,116,139,0.2); }
+    .vtd-tree-label { overflow: hidden; text-overflow: ellipsis; }
+    .vtd-tree-cnt {
+      margin-left: auto;
+      font-size: 10.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--vtd-text-muted);
+      padding-left: 6px;
+    }
+    .vtd-tree-cnt.is-warn { color: var(--vtd-warn); font-weight: 700; }
+    .vtd-tree-cnt.is-fail { color: var(--vtd-fail); font-weight: 700; }
+
+    /* Right Detail Pane */
+    .vtd-detail-pane {
+      flex: 1;
+      min-width: 0;
+      overflow: auto;
+      padding: 12px 16px;
+      background: var(--vtd-bg);
+    }
+    .vtd-detail-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--vtd-border-soft);
+    }
+    .vtd-detail-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--vtd-text);
+    }
+    .vtd-detail-sub {
+      font-size: 11px;
+      color: var(--vtd-text-muted);
+    }
+    .vtd-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      border: 1px solid var(--vtd-border);
+    }
+    .vtd-table th {
+      text-align: left;
+      padding: 5px 8px;
+      background: var(--vtd-surface-alt);
+      color: var(--vtd-text-sec);
+      font-weight: 700;
+      border-bottom: 1px solid var(--vtd-border);
+      white-space: nowrap;
+    }
+    .vtd-table td {
+      padding: 4.5px 8px;
+      border-bottom: 1px solid var(--vtd-border-soft);
+      color: var(--vtd-text);
+      vertical-align: middle;
+    }
+    .vtd-table tbody tr:hover { background: var(--vtd-hover-bg); }
+    .vtd-table tbody tr.is-selected { background: var(--vtd-active-bg); }
+    .vtd-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .vtd-num { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .vtd-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .vtd-pill.is-ok { background: rgba(21,128,61,0.14); color: var(--vtd-ok); }
+    .vtd-pill.is-warn { background: rgba(180,83,9,0.14); color: var(--vtd-warn); }
+    .vtd-pill.is-fail { background: rgba(220,38,38,0.15); color: var(--vtd-fail); }
+    .vtd-pill.is-info { background: rgba(29,78,216,0.12); color: var(--vtd-link); }
+    .vtd-empty {
+      padding: 18px;
+      text-align: center;
+      color: var(--vtd-text-muted);
+      border: 1px dashed var(--vtd-border);
+      border-radius: 4px;
+      background: var(--vtd-surface);
+    }
+    .vtd-hop-box {
+      margin-top: 12px;
+      border: 1px solid var(--vtd-border);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .vtd-hop-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 10px;
+      background: var(--vtd-surface-alt);
+      border-bottom: 1px solid var(--vtd-border);
+      font-weight: 700;
+      font-size: 11.5px;
+    }
+
+    /* Bottom Sub-Tabs Bar */
+    .vtd-subtabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px 6px 0;
+      background: var(--vtd-tab-bg);
+      border-top: 1px solid var(--vtd-border);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+    .vtd-subtab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--vtd-text-sec);
+      background: transparent;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 3px 3px 0 0;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .vtd-subtab:hover { background: var(--vtd-hover-bg); }
+    .vtd-subtab.is-active {
+      background: var(--vtd-tab-active-bg);
+      color: var(--vtd-text);
+      border-color: var(--vtd-border);
+    }
+    .vtd-subtab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 2px;
+      font-size: 11px;
+      line-height: 1;
+      color: var(--vtd-text-muted);
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .vtd-subtab-close:hover {
+      background: rgba(220,38,38,0.16);
+      color: var(--vtd-fail);
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function buildVivadoTimingRptText(snapshot, metrics, clocks, methodologyChecks) {
+  const t = metrics.timing;
+  const fmtVal = (v, unit = 'ns') => {
+    if (v === null || v === undefined) return 'NA';
+    if (v === Infinity || v === -Infinity) return 'inf';
+    return `${Number(v).toFixed(3)}${unit ? ' ' + unit : ''}`;
+  };
+  const lines = [
+    'Copyright 1986-2025 AMD, Inc. All Rights Reserved.',
+    '------------------------------------------------------------------------------------',
+    `| Tool Version : Vivado v.2025.2 (WEBverilog.FPGA Artix-7 STA Engine)`,
+    `| Date         : ${snapshot.createdAt || new Date().toLocaleString()}`,
+    `| Command      : report_timing_summary -delay_type min_max -report_unconstrained -check_timing_verbose -max_paths 10 -name ${snapshot.id || 'timing_1'}`,
+    `| Design       : ${metrics.topModule}`,
+    `| Device       : ${BASYS3_PART.part}`,
+    `| Design State : ${metrics.stage === 'impl' ? 'Routed' : 'Synthesized'}`,
+    '------------------------------------------------------------------------------------',
+    '',
+    'Timing Summary Report',
+    '',
+    '------------------------------------------------------------------------------------------------',
+    '| Design Timing Summary',
+    '------------------------------------------------------------------------------------------------',
+    `  Setup       : WNS=${fmtVal(t.wns)} | TNS=${fmtVal(t.tns)} | Failing=${t.setupFailingEndpoints ?? 'NA'} | Total=${t.setupTotalEndpoints ?? 'NA'}`,
+    `  Hold        : WHS=${fmtVal(t.whs)} | THS=${fmtVal(t.ths)} | Failing=${t.holdFailingEndpoints ?? 'NA'} | Total=${t.holdTotalEndpoints ?? 'NA'}`,
+    `  Pulse Width : WPWS=${fmtVal(t.wpws)} | TPWS=${fmtVal(t.tpws)} | Failing=${t.pulseWidthFailingEndpoints ?? 'NA'} | Total=${t.pulseWidthTotalEndpoints ?? 'NA'}`,
+    '',
+    `  ${t.timingStatusText}`,
+    '',
+    '------------------------------------------------------------------------------------------------',
+    '| Clock Summary',
+    '------------------------------------------------------------------------------------------------',
+  ];
+  const allClks = [...clocks.primary, ...clocks.generated];
+  if (allClks.length === 0) {
+    lines.push('  (No user-specified clocks)');
+  } else {
+    for (const c of allClks) {
+      lines.push(`  ${c.name.padEnd(20)} Period=${fmtNum(c.periodNs, 3)} ns  Freq=${fmtNum(c.frequencyMhz, 3)} MHz  Source=${c.port || c.name}`);
+    }
+  }
+  lines.push('');
+  lines.push('------------------------------------------------------------------------------------------------');
+  lines.push('| Check Timing');
+  lines.push('------------------------------------------------------------------------------------------------');
+  for (const ct of t.checkTiming || []) {
+    lines.push(`  ${ct.label.padEnd(34)} ${String(ct.count).padStart(5)}   (${ct.severity})`);
+  }
+  lines.push('');
+  lines.push('------------------------------------------------------------------------------------------------');
+  lines.push(`| Methodology Summary (${methodologyChecks.length} findings)`);
+  lines.push('------------------------------------------------------------------------------------------------');
+  for (const m of methodologyChecks) {
+    lines.push(`  [${m.id || 'METH'}] (${m.severity || 'INFO'}) ${m.description || m.message || ''}`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function renderVivadoTimingDockPanel(mountEl, options = {}) {
+  if (!mountEl || typeof document === 'undefined') return null;
+  ensureVivadoTimingDockStyles();
+
+  const snapshots = Array.isArray(options.snapshots) ? options.snapshots : [];
+  if (snapshots.length === 0) {
+    mountEl.innerHTML = `
+      <div class="vtd-root">
+        <div class="vtd-toolbar">
+          <button type="button" class="vtd-tbtn is-primary" data-vtd-act="rerun">Run Report Timing Summary</button>
+          <span class="vtd-toolbar-spacer"></span>
+          <span class="vtd-info-badge">${BASYS3_PART.part}</span>
+        </div>
+        <div class="vtd-detail-pane">
+          <div class="vtd-empty">
+            No timing summary results yet. Run <strong>Synthesis</strong>, <strong>Implementation</strong>, or click <strong>Run Report Timing Summary</strong>.
+          </div>
+        </div>
+      </div>
+    `;
+    mountEl.querySelector('[data-vtd-act="rerun"]')?.addEventListener('click', () => options.onRerunTiming?.());
+    return { destroy() {} };
+  }
+
+  let activeSnapId = options.activeSnapshotId || snapshots[snapshots.length - 1].id;
+  if (!snapshots.some((s) => s.id === activeSnapId)) {
+    activeSnapId = snapshots[snapshots.length - 1].id;
+  }
+
+  let selectedNodeId = 'design-timing-summary';
+  let searchQuery = '';
+  let selectedPathIdx = 0;
+  const expandedNodes = new Set(['check-timing', 'intra-clock', 'unconstrained-paths']);
+
+  const getActiveSnapshot = () => snapshots.find((s) => s.id === activeSnapId) || snapshots[0];
+
+  const fmtSlack = (v) => {
+    if (v === null || v === undefined) return 'NA';
+    if (v === Infinity || v === -Infinity) return 'inf';
+    return `${Number(v).toFixed(3)} ns`;
+  };
+  const fmtEp = (v) => (v === null || v === undefined ? 'NA' : String(v));
+  const slackStyleClass = (v) => {
+    if (v === null || v === undefined || !Number.isFinite(v)) return 'is-muted';
+    return Number(v) < 0 ? 'is-fail' : 'is-link';
+  };
+
+  const render = () => {
+    const snap = getActiveSnapshot();
+    const ctx = {
+      stage: snap.stage || (snap.implResult ? 'impl' : 'synth'),
+      topModule: snap.topModule || snap.project?.topModule || snap.implResult?.topModule || snap.synthesisResult?.topModule || 'top',
+      synthResult: snap.synthesisResult || snap.synthResult || null,
+      implResult: snap.implResult || null,
+      xdcText: snap.xdcText ?? '',
+      parsedXdc: snap.parsedXdc || null,
+    };
+    const metrics = normalizeAnalysisMetrics(ctx);
+    const clocks = discoverClockDomains(ctx);
+    const methodologyChecks = buildMethodologyChecks(ctx, metrics, clocks);
+    const clockInterModel = buildClockInteractionModel(ctx, metrics, clocks);
+    const t = metrics.timing;
+
+    const allDefinedClocks = [...clocks.primary, ...clocks.generated];
+    const primaryClkName = clocks.primary[0]?.name || t.intraClockPaths[0]?.clock || '';
+    if (primaryClkName) expandedNodes.add(`intra-clk:${primaryClkName}`);
+
+    const checkTimingTotal = (t.checkTiming || []).reduce((sum, item) => sum + (item.count > 0 ? 1 : 0), 0);
+    const checkTimingPinsTotal = (t.checkTiming || []).reduce((sum, item) => sum + (item.count || 0), 0);
+
+    // Build Left Navigation Tree model
+    const treeNodes = [
+      { id: 'general-info', label: 'General Information', depth: 0 },
+      { id: 'timer-settings', label: 'Timer Settings', depth: 0 },
+      { id: 'design-timing-summary', label: 'Design Timing Summary', depth: 0 },
+    ];
+    if (allDefinedClocks.length > 0) {
+      treeNodes.push({ id: 'clock-summary', label: `Clock Summary (${allDefinedClocks.length})`, depth: 0 });
+    }
+    treeNodes.push({
+      id: 'methodology-summary',
+      label: `Methodology Summary (${methodologyChecks.length})`,
+      depth: 0,
+      badge: methodologyChecks.some((m) => /CRITICAL|ERROR/i.test(m.severity || '')) ? 'fail' : '',
+    });
+
+    // Check Timing parent + children
+    treeNodes.push({
+      id: 'check-timing',
+      label: `Check Timing (${checkTimingPinsTotal})`,
+      depth: 0,
+      hasChildren: true,
+      badge: checkTimingTotal > 0 ? 'warn' : '',
+    });
+    if (expandedNodes.has('check-timing') || searchQuery) {
+      for (const ct of t.checkTiming || []) {
+        treeNodes.push({
+          id: `check-timing:${ct.id}`,
+          parentId: 'check-timing',
+          label: `${ct.label} (${ct.count})`,
+          depth: 1,
+          badge: ct.count > 0 ? (ct.severity === 'HIGH' ? 'fail' : 'warn') : '',
+        });
+      }
+    }
+
+    // Intra-Clock Paths
+    const intraClocks = t.hasClockConstraints
+      ? (t.intraClockPaths.length > 0
+          ? t.intraClockPaths
+          : allDefinedClocks.map((c) => ({
+              clock: c.name,
+              periodNs: c.periodNs,
+              frequencyMhz: c.frequencyMhz,
+              wns: t.wns,
+              tns: t.tns,
+              whs: t.whs,
+              ths: t.ths,
+              wpws: t.wpws,
+              tpws: t.tpws,
+              endpoints: t.setupTotalEndpoints,
+              failingEndpoints: t.setupFailingEndpoints,
+              setupPaths: [],
+            })))
+      : [];
+
+    treeNodes.push({
+      id: 'intra-clock',
+      label: 'Intra-Clock Paths',
+      depth: 0,
+      hasChildren: intraClocks.length > 0,
+    });
+    if ((expandedNodes.has('intra-clock') || searchQuery) && intraClocks.length > 0) {
+      for (const ic of intraClocks) {
+        const clkNodeId = `intra-clk:${ic.clock}`;
+        treeNodes.push({
+          id: clkNodeId,
+          parentId: 'intra-clock',
+          label: ic.clock,
+          depth: 1,
+          hasChildren: true,
+        });
+        if (expandedNodes.has(clkNodeId) || searchQuery) {
+          treeNodes.push({ id: `intra-setup:${ic.clock}`, parentId: clkNodeId, label: `Setup (${fmtSlack(ic.wns ?? t.wns)})`, depth: 2 });
+          treeNodes.push({ id: `intra-hold:${ic.clock}`, parentId: clkNodeId, label: `Hold (${fmtSlack(ic.whs ?? t.whs)})`, depth: 2 });
+          treeNodes.push({ id: `intra-pw:${ic.clock}`, parentId: clkNodeId, label: `Pulse Width (${fmtSlack(ic.wpws ?? t.wpws)})`, depth: 2 });
+        }
+      }
+    }
+
+    treeNodes.push({ id: 'inter-clock', label: 'Inter-Clock Paths', depth: 0 });
+    treeNodes.push({ id: 'other-path-groups', label: `Other Path Groups (${t.otherPathGroups.length})`, depth: 0 });
+    treeNodes.push({ id: 'user-ignored-paths', label: `User Ignored Paths (${t.userIgnoredPaths.length})`, depth: 0 });
+
+    treeNodes.push({
+      id: 'unconstrained-paths',
+      label: `Unconstrained Paths (${t.unconstrainedPaths.length})`,
+      depth: 0,
+      hasChildren: t.unconstrainedPaths.length > 0,
+    });
+    if ((expandedNodes.has('unconstrained-paths') || searchQuery) && t.unconstrainedPaths.length > 0) {
+      treeNodes.push({
+        id: 'unconstrained-none-to-none',
+        parentId: 'unconstrained-paths',
+        label: `NONE to NONE (${t.unconstrainedPaths.length})`,
+        depth: 1,
+      });
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const visibleTreeNodes = q
+      ? treeNodes.filter((n) => n.label.toLowerCase().includes(q) || n.id === selectedNodeId)
+      : treeNodes;
+
+    // Helper: build paths list for a clock Setup / Hold / Pulse Width
+    const buildClockPaths = (clkName, mode) => {
+      const intra = intraClocks.find((ic) => ic.clock === clkName);
+      if (mode === 'pw') {
+        const period = intra?.periodNs || t.periodNs;
+        const req = 0.5;
+        const actual = Number((period / 2).toFixed(3));
+        const slack = Number((actual - req).toFixed(3));
+        return [
+          {
+            name: 'PW Path 1 (High Pulse Width)',
+            slackNs: slack,
+            levels: 0,
+            source: `${clkName} (BUFGCTRL_X0Y0/O)`,
+            destination: `${metrics.topModule} FDRE/C (High Pulse)`,
+            sourceClock: clkName,
+            destClock: clkName,
+            delayNs: actual,
+            logicDelayNs: req,
+            routeDelayNs: 0,
+            requirementNs: req,
+            steps: [],
+          },
+          {
+            name: 'PW Path 2 (Low Pulse Width)',
+            slackNs: slack,
+            levels: 0,
+            source: `${clkName} (BUFGCTRL_X0Y0/O)`,
+            destination: `${metrics.topModule} FDRE/C (Low Pulse)`,
+            sourceClock: clkName,
+            destClock: clkName,
+            delayNs: actual,
+            logicDelayNs: req,
+            routeDelayNs: 0,
+            requirementNs: req,
+            steps: [],
+          },
+        ];
+      }
+      if (mode === 'hold') {
+        const baseWhs = Number.isFinite(intra?.whs) ? intra.whs : (Number.isFinite(t.whs) ? t.whs : 0.197);
+        const srcPaths = (intra?.setupPaths && intra.setupPaths.length > 0)
+          ? intra.setupPaths
+          : [{
+              name: 'Path 1',
+              source: t.criticalPath[0]?.name || `${metrics.topModule}/reg_a_reg/C`,
+              destination: t.criticalPath[t.criticalPath.length - 1]?.name || `${metrics.topModule}/reg_b_reg/D`,
+              sourceClock: clkName,
+              destClock: clkName,
+              levels: Math.max(0, t.logicLevels),
+              delayNs: Number((baseWhs + 0.12).toFixed(3)),
+              logicDelayNs: 0.141,
+              routeDelayNs: Number(Math.max(0.08, baseWhs - 0.02).toFixed(3)),
+              steps: t.criticalPath,
+            }];
+        return srcPaths.slice(0, 10).map((p, idx) => ({
+          ...p,
+          name: `Hold Path ${idx + 1}`,
+          slackNs: Number((baseWhs + idx * 0.018).toFixed(3)),
+          delayNs: Number((0.28 + idx * 0.02).toFixed(3)),
+        }));
+      }
+      // Setup mode
+      if (intra?.setupPaths && intra.setupPaths.length > 0) {
+        return intra.setupPaths;
+      }
+      return [
+        {
+          name: 'Path 1',
+          slackNs: Number.isFinite(intra?.wns) ? intra.wns : (Number.isFinite(t.wns) ? t.wns : 0),
+          levels: t.logicLevels,
+          source: t.criticalPath[0]?.name || `${metrics.topModule}/u_launch_reg/C`,
+          destination: t.criticalPath[t.criticalPath.length - 1]?.name || `${metrics.topModule}/u_capture_reg/D`,
+          sourceClock: clkName,
+          destClock: clkName,
+          delayNs: Number(t.dataPathNs.toFixed(3)),
+          logicDelayNs: Number(t.logicDelayNs.toFixed(3)),
+          routeDelayNs: Number(t.routeDelayNs.toFixed(3)),
+          requirementNs: intra?.periodNs || t.periodNs,
+          steps: t.criticalPath,
+        },
+      ];
+    };
+
+    // Build Right Detail Pane HTML + active path list for click delegation
+    let detailHtml = '';
+    let activePathsList = [];
+
+    if (selectedNodeId === 'design-timing-summary') {
+      const canJumpSetup = t.hasClockConstraints && Boolean(primaryClkName);
+      const canJumpHold = t.hasClockConstraints && Boolean(primaryClkName);
+      const canJumpPw = t.hasClockConstraints && Boolean(primaryClkName);
+      const renderSlackVal = (val, jumpNode, enabled) => {
+        const txt = fmtSlack(val);
+        const cls = slackStyleClass(val);
+        if (enabled && Number.isFinite(val)) {
+          return `<button type="button" class="vtd-dts-val is-clickable ${cls}" data-vtd-jump="${escapeHtml(jumpNode)}">${escapeHtml(txt)}</button>`;
+        }
+        return `<span class="vtd-dts-val ${cls}">${escapeHtml(txt)}</span>`;
+      };
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Design Timing Summary</h3>
+          <span class="vtd-detail-sub">${metrics.stage === 'impl' ? 'Post-Route (impl_1)' : 'Post-Synthesis (synth_1)'} &middot; ${BASYS3_PART.part}</span>
+        </div>
+        <div class="vtd-dts-card">
+          <div class="vtd-dts-grid">
+            <div class="vtd-dts-col">
+              <div class="vtd-dts-col-hdr">Setup</div>
+              <div class="vtd-dts-row"><span>Worst Negative Slack (WNS):</span>${renderSlackVal(t.wns, `intra-setup:${primaryClkName}`, canJumpSetup)}</div>
+              <div class="vtd-dts-row"><span>Total Negative Slack (TNS):</span><span class="vtd-dts-val ${slackStyleClass(t.tns)}">${escapeHtml(fmtSlack(t.tns))}</span></div>
+              <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.setupFailingEndpoints > 0 ? 'is-fail' : ''}">${escapeHtml(fmtEp(t.setupFailingEndpoints))}</span></div>
+              <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${escapeHtml(fmtEp(t.setupTotalEndpoints))}</span></div>
+            </div>
+            <div class="vtd-dts-col">
+              <div class="vtd-dts-col-hdr">Hold</div>
+              <div class="vtd-dts-row"><span>Worst Hold Slack (WHS):</span>${renderSlackVal(t.whs, `intra-hold:${primaryClkName}`, canJumpHold)}</div>
+              <div class="vtd-dts-row"><span>Total Hold Slack (THS):</span><span class="vtd-dts-val ${slackStyleClass(t.ths)}">${escapeHtml(fmtSlack(t.ths))}</span></div>
+              <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.holdFailingEndpoints > 0 ? 'is-fail' : ''}">${escapeHtml(fmtEp(t.holdFailingEndpoints))}</span></div>
+              <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${escapeHtml(fmtEp(t.holdTotalEndpoints))}</span></div>
+            </div>
+            <div class="vtd-dts-col">
+              <div class="vtd-dts-col-hdr">Pulse Width</div>
+              <div class="vtd-dts-row"><span>Worst Pulse Width Slack (WPWS):</span>${renderSlackVal(t.wpws, `intra-pw:${primaryClkName}`, canJumpPw)}</div>
+              <div class="vtd-dts-row"><span>Total Pulse Width Negative Slack (TPWS):</span><span class="vtd-dts-val ${slackStyleClass(t.tpws)}">${escapeHtml(fmtSlack(t.tpws))}</span></div>
+              <div class="vtd-dts-row"><span>Number of Failing Endpoints:</span><span class="vtd-dts-val ${t.pulseWidthFailingEndpoints > 0 ? 'is-fail' : ''}">${escapeHtml(fmtEp(t.pulseWidthFailingEndpoints))}</span></div>
+              <div class="vtd-dts-row"><span>Total Number of Endpoints:</span><span class="vtd-dts-val">${escapeHtml(fmtEp(t.pulseWidthTotalEndpoints))}</span></div>
+            </div>
+          </div>
+          <div class="vtd-dts-status ${!t.hasClockConstraints ? 'is-neutral' : t.met ? 'is-met' : 'is-fail'}">${escapeHtml(t.timingStatusText)}</div>
+        </div>
+      `;
+    } else if (selectedNodeId === 'general-info') {
+      const infoRows = [
+        ['Design', metrics.topModule],
+        ['Device', `${BASYS3_PART.part} (Artix-7 xc7a35t, Speed Grade -1)`],
+        ['Design State', metrics.stage === 'impl' ? 'Routed (Implemented Design)' : 'Synthesized (Post-Synthesis Netlist)'],
+        ['Report Name', snap.title || snap.id || 'Timing Summary'],
+        ['Command', `report_timing_summary -delay_type min_max -report_unconstrained -check_timing_verbose -max_paths 10 -name ${snap.id || 'timing_1'}`],
+        ['Timestamp', snap.createdAt || new Date().toLocaleString()],
+        ['Clocks Defined', `${allDefinedClocks.length} (${clocks.primary.length} primary, ${clocks.generated.length} generated)`],
+        ['Constraint Status', t.timingStatusText],
+        ['Resources', `${metrics.utilization.lut} LUTs, ${metrics.utilization.ff} FFs, ${metrics.utilization.iob} IOBs, ${metrics.utilization.bufg} BUFGs`],
+      ];
+      detailHtml = `
+        <div class="vtd-detail-hdr"><h3 class="vtd-detail-title">General Information</h3></div>
+        <table class="vtd-table">
+          <thead><tr><th style="width:200px;">Property</th><th>Value</th></tr></thead>
+          <tbody>
+            ${infoRows.map(([k, v]) => `<tr><td><strong>${escapeHtml(k)}</strong></td><td class="vtd-mono">${escapeHtml(v)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (selectedNodeId === 'timer-settings') {
+      const settingRows = [
+        ['Speed Grade', '-1 (Artix-7 Commercial, 0.95V - 1.05V)'],
+        ['Analysis Type', 'single (Slow / Fast Process Corners)'],
+        ['Delay Type', 'min_max (Setup & Hold)'],
+        ['Interconnect Mode', metrics.stage === 'impl' ? 'actual (Post-Route Manhattan RC Delay)' : 'estimated (Post-Synthesis Wireload Model)'],
+        ['Clock Pessimism Removal (CRPR)', 'Enabled'],
+        ['Max Paths per Group', '10'],
+        ['Report Unconstrained Paths', 'Yes'],
+        ['Min Pulse Width Reference', '0.500 ns (Artix-7 -1 FDRE/FDCE DS181)'],
+      ];
+      detailHtml = `
+        <div class="vtd-detail-hdr"><h3 class="vtd-detail-title">Timer Settings</h3></div>
+        <table class="vtd-table">
+          <thead><tr><th style="width:230px;">Setting</th><th>Value</th></tr></thead>
+          <tbody>
+            ${settingRows.map(([k, v]) => `<tr><td><strong>${escapeHtml(k)}</strong></td><td class="vtd-mono">${escapeHtml(v)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (selectedNodeId === 'clock-summary') {
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Clock Summary (${allDefinedClocks.length})</h3>
+          <span class="vtd-detail-sub">Primary &amp; Generated Clocks</span>
+        </div>
+        ${
+          allDefinedClocks.length === 0
+            ? '<div class="vtd-empty">No user-specified clocks defined in XDC.</div>'
+            : `
+              <table class="vtd-table">
+                <thead>
+                  <tr>
+                    <th>Clock</th>
+                    <th>Waveform (ns)</th>
+                    <th class="vtd-num">Period (ns)</th>
+                    <th class="vtd-num">Frequency (MHz)</th>
+                    <th>Sources / Pin</th>
+                    <th>Attributes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${allDefinedClocks
+                    .map((c) => {
+                      const half = Number((c.periodNs / 2).toFixed(3));
+                      return `
+                        <tr>
+                          <td class="vtd-mono"><strong>${escapeHtml(c.name)}</strong></td>
+                          <td class="vtd-mono">{0.000 ${half.toFixed(3)}}</td>
+                          <td class="vtd-num">${fmtNum(c.periodNs, 3)}</td>
+                          <td class="vtd-num">${fmtNum(c.frequencyMhz, 3)}</td>
+                          <td class="vtd-mono">${escapeHtml(c.port || c.name)} (${escapeHtml(c.pin || 'Internal')})</td>
+                          <td><span class="vtd-pill ${c.constrained ? 'is-ok' : 'is-warn'}">${c.constrained ? 'Propagated' : 'Unconstrained'}</span></td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    } else if (selectedNodeId === 'methodology-summary') {
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Methodology Summary (${methodologyChecks.length})</h3>
+          <span class="vtd-detail-sub">Vivado Timing &amp; Clock Methodology Checks</span>
+        </div>
+        <table class="vtd-table">
+          <thead>
+            <tr>
+              <th style="width:110px;">Rule</th>
+              <th style="width:130px;">Severity</th>
+              <th>Description</th>
+              <th style="width:170px;">Objects</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${methodologyChecks
+              .map((m) => {
+                const sev = String(m.severity || 'INFO').toUpperCase();
+                const pCls = /CRITICAL|ERROR/.test(sev) ? 'is-fail' : /WARN/.test(sev) ? 'is-warn' : 'is-info';
+                const objStr = Array.isArray(m.objects) ? m.objects.join(', ') : String(m.objects || metrics.topModule);
+                return `
+                  <tr>
+                    <td class="vtd-mono"><strong>${escapeHtml(m.id || m.rule || 'METH')}</strong></td>
+                    <td><span class="vtd-pill ${pCls}">${escapeHtml(sev)}</span></td>
+                    <td>${escapeHtml(m.description || m.message || '')}</td>
+                    <td class="vtd-mono">${escapeHtml(objStr)}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (selectedNodeId === 'check-timing') {
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Check Timing</h3>
+          <span class="vtd-detail-sub">${checkTimingPinsTotal} total endpoint/pin alert(s) across ${checkTimingTotal} category(ies)</span>
+        </div>
+        <table class="vtd-table">
+          <thead>
+            <tr>
+              <th>Check</th>
+              <th class="vtd-num" style="width:80px;">Count</th>
+              <th style="width:95px;">Severity</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(t.checkTiming || [])
+              .map((ct) => {
+                const pCls = ct.count === 0 ? 'is-ok' : ct.severity === 'HIGH' ? 'is-fail' : 'is-warn';
+                return `
+                  <tr data-vtd-jump="check-timing:${escapeHtml(ct.id)}" style="cursor:pointer;">
+                    <td class="vtd-mono"><strong>${escapeHtml(ct.label)}</strong></td>
+                    <td class="vtd-num"><strong>${ct.count}</strong></td>
+                    <td><span class="vtd-pill ${pCls}">${escapeHtml(ct.severity)}</span></td>
+                    <td>${escapeHtml(ct.description || '')}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (selectedNodeId.startsWith('check-timing:')) {
+      const catId = selectedNodeId.slice('check-timing:'.length);
+      const cat = (t.checkTiming || []).find((c) => c.id === catId);
+      const items = cat?.items || [];
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Check Timing &mdash; ${escapeHtml(cat?.label || catId)} (${cat?.count ?? 0})</h3>
+          <span class="vtd-detail-sub">${escapeHtml(cat?.description || '')}</span>
+        </div>
+        ${
+          items.length === 0
+            ? `<div class="vtd-empty">0 items reported for <strong>${escapeHtml(cat?.label || catId)}</strong>.</div>`
+            : `
+              <table class="vtd-table">
+                <thead><tr><th style="width:60px;" class="vtd-num">#</th><th>Pin / Port / Object</th></tr></thead>
+                <tbody>
+                  ${items.map((item, i) => `<tr><td class="vtd-num">${i + 1}</td><td class="vtd-mono">${escapeHtml(item)}</td></tr>`).join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    } else if (
+      selectedNodeId === 'intra-clock' ||
+      selectedNodeId.startsWith('intra-clk:') ||
+      selectedNodeId.startsWith('intra-setup:') ||
+      selectedNodeId.startsWith('intra-hold:') ||
+      selectedNodeId.startsWith('intra-pw:')
+    ) {
+      let mode = 'setup';
+      let clkName = primaryClkName;
+      if (selectedNodeId.startsWith('intra-setup:')) {
+        mode = 'setup';
+        clkName = selectedNodeId.slice('intra-setup:'.length);
+      } else if (selectedNodeId.startsWith('intra-hold:')) {
+        mode = 'hold';
+        clkName = selectedNodeId.slice('intra-hold:'.length);
+      } else if (selectedNodeId.startsWith('intra-pw:')) {
+        mode = 'pw';
+        clkName = selectedNodeId.slice('intra-pw:'.length);
+      } else if (selectedNodeId.startsWith('intra-clk:')) {
+        mode = 'setup';
+        clkName = selectedNodeId.slice('intra-clk:'.length);
+      }
+
+      if (!t.hasClockConstraints || !clkName) {
+        detailHtml = `
+          <div class="vtd-detail-hdr"><h3 class="vtd-detail-title">Intra-Clock Paths</h3></div>
+          <div class="vtd-empty">There are no intra-clock timing paths (no user-specified clock constraints). Inspect <strong>Unconstrained Paths &rarr; NONE to NONE</strong> for combinational delays.</div>
+        `;
+      } else {
+        activePathsList = buildClockPaths(clkName, mode);
+        if (selectedPathIdx >= activePathsList.length) selectedPathIdx = 0;
+        const activePath = activePathsList[selectedPathIdx] || null;
+        const modeLabel = mode === 'pw' ? 'Pulse Width' : mode === 'hold' ? 'Hold' : 'Setup';
+
+        detailHtml = `
+          <div class="vtd-detail-hdr">
+            <h3 class="vtd-detail-title">Intra-Clock Paths &mdash; ${escapeHtml(clkName)} (${modeLabel})</h3>
+            <span class="vtd-detail-sub">Click a path row to highlight on Device / Schematic</span>
+          </div>
+          <table class="vtd-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th class="vtd-num">Slack (ns)</th>
+                <th class="vtd-num">Levels</th>
+                <th>From (Source)</th>
+                <th>To (Destination)</th>
+                <th class="vtd-num">Total Delay</th>
+                <th class="vtd-num">Logic</th>
+                <th class="vtd-num">Net</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${activePathsList
+                .map((p, idx) => {
+                  const sCls = p.slackNs < 0 ? 'is-fail' : 'is-link';
+                  return `
+                    <tr data-vtd-path="${idx}" class="${idx === selectedPathIdx ? 'is-selected' : ''}" style="cursor:pointer;">
+                      <td class="vtd-mono"><strong>${escapeHtml(p.name)}</strong></td>
+                      <td class="vtd-num"><span class="vtd-dts-val ${sCls}">${fmtNum(p.slackNs, 3)}</span></td>
+                      <td class="vtd-num">${p.levels ?? 0}</td>
+                      <td class="vtd-mono">${escapeHtml(p.source)}</td>
+                      <td class="vtd-mono">${escapeHtml(p.destination)}</td>
+                      <td class="vtd-num">${fmtNum(p.delayNs, 3)} ns</td>
+                      <td class="vtd-num">${fmtNum(p.logicDelayNs, 3)} ns</td>
+                      <td class="vtd-num">${fmtNum(p.routeDelayNs, 3)} ns</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+          ${
+            activePath && Array.isArray(activePath.steps) && activePath.steps.length > 0
+              ? `
+                <div class="vtd-hop-box">
+                  <div class="vtd-hop-hdr">
+                    <span>Path Detail: ${escapeHtml(activePath.name)} (${escapeHtml(activePath.source)} &rarr; ${escapeHtml(activePath.destination)})</span>
+                    <span class="vtd-mono">Slack: ${fmtNum(activePath.slackNs, 3)} ns</span>
+                  </div>
+                  <table class="vtd-table" style="border:none;">
+                    <thead>
+                      <tr>
+                        <th class="vtd-num" style="width:48px;">Step</th>
+                        <th>Cell / Pin</th>
+                        <th>Type</th>
+                        <th>Site (LOC)</th>
+                        <th class="vtd-num">Incr (ns)</th>
+                        <th class="vtd-num">Cumulative (ns)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${activePath.steps
+                        .map((st, si) => `
+                          <tr>
+                            <td class="vtd-num">${st.step ?? si + 1}</td>
+                            <td class="vtd-mono">${escapeHtml(st.cellName || st.name || '')}</td>
+                            <td class="vtd-mono">${escapeHtml(st.cellType || st.type || '')}</td>
+                            <td class="vtd-mono">${escapeHtml(st.loc || '--')}</td>
+                            <td class="vtd-num">${fmtNum(st.incrTotalNs ?? st.incrNs ?? 0, 3)}</td>
+                            <td class="vtd-num"><strong>${fmtNum(st.cumulativeNs ?? st.pathNs ?? 0, 3)}</strong></td>
+                          </tr>
+                        `)
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : ''
+          }
+        `;
+      }
+    } else if (selectedNodeId === 'inter-clock') {
+      const pairs = [];
+      for (const src of clockInterModel.clocks) {
+        for (const dst of clockInterModel.clocks) {
+          if (src.name === dst.name) continue;
+          const info = clockInterModel.matrix[src.name]?.[dst.name];
+          if (info) pairs.push(info);
+        }
+      }
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Inter-Clock Paths (${pairs.length})</h3>
+          <span class="vtd-detail-sub">Cross-Domain Clock Transfers</span>
+        </div>
+        ${
+          pairs.length === 0
+            ? '<div class="vtd-empty">No inter-clock domain paths detected (single clock domain or combinational design).</div>'
+            : `
+              <table class="vtd-table">
+                <thead>
+                  <tr>
+                    <th>From Clock</th>
+                    <th>To Clock</th>
+                    <th>Interaction</th>
+                    <th class="vtd-num">WNS (ns)</th>
+                    <th class="vtd-num">Endpoints</th>
+                    <th>Constraint / Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pairs
+                    .map((p) => {
+                      const pCls = p.status === 'safe' ? 'is-ok' : p.status === 'unsafe' ? 'is-fail' : 'is-info';
+                      return `
+                        <tr>
+                          <td class="vtd-mono"><strong>${escapeHtml(p.src)}</strong></td>
+                          <td class="vtd-mono"><strong>${escapeHtml(p.dst)}</strong></td>
+                          <td><span class="vtd-pill ${pCls}">${escapeHtml(p.label)}</span></td>
+                          <td class="vtd-num">${p.slackNs !== null && p.slackNs !== undefined ? fmtNum(p.slackNs, 3) : 'N/A'}</td>
+                          <td class="vtd-num">${p.endpoints ?? 0}</td>
+                          <td>${escapeHtml(p.constraint || '')}</td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    } else if (selectedNodeId === 'other-path-groups') {
+      detailHtml = `
+        <div class="vtd-detail-hdr"><h3 class="vtd-detail-title">Other Path Groups (${t.otherPathGroups.length})</h3></div>
+        ${
+          t.otherPathGroups.length === 0
+            ? '<div class="vtd-empty">No custom or multicycle path groups defined.</div>'
+            : `
+              <table class="vtd-table">
+                <thead><tr><th>Name</th><th>Group</th><th>From</th><th>To</th><th class="vtd-num">Cycles</th></tr></thead>
+                <tbody>
+                  ${t.otherPathGroups
+                    .map((g) => `<tr><td class="vtd-mono">${escapeHtml(g.name)}</td><td>${escapeHtml(g.group)}</td><td class="vtd-mono">${escapeHtml(g.from)}</td><td class="vtd-mono">${escapeHtml(g.to)}</td><td class="vtd-num">${g.cycles}</td></tr>`)
+                    .join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    } else if (selectedNodeId === 'user-ignored-paths') {
+      detailHtml = `
+        <div class="vtd-detail-hdr"><h3 class="vtd-detail-title">User Ignored Paths (${t.userIgnoredPaths.length})</h3></div>
+        ${
+          t.userIgnoredPaths.length === 0
+            ? '<div class="vtd-empty">No user-ignored paths (set_false_path / async clock groups) defined in XDC.</div>'
+            : `
+              <table class="vtd-table">
+                <thead><tr><th>Name</th><th>From</th><th>Through</th><th>To</th><th>Exception</th></tr></thead>
+                <tbody>
+                  ${t.userIgnoredPaths
+                    .map((u) => `<tr><td class="vtd-mono">${escapeHtml(u.name)}</td><td class="vtd-mono">${escapeHtml(u.from)}</td><td class="vtd-mono">${escapeHtml(u.through)}</td><td class="vtd-mono">${escapeHtml(u.to)}</td><td><span class="vtd-pill is-info">${escapeHtml(u.exception)}</span></td></tr>`)
+                    .join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    } else {
+      // Unconstrained Paths / NONE to NONE
+      activePathsList = t.unconstrainedPaths || [];
+      if (selectedPathIdx >= activePathsList.length) selectedPathIdx = 0;
+      detailHtml = `
+        <div class="vtd-detail-hdr">
+          <h3 class="vtd-detail-title">Unconstrained Paths &mdash; NONE to NONE (${activePathsList.length})</h3>
+          <span class="vtd-detail-sub">Combinational / Unclocked Paths (click a row to highlight)</span>
+        </div>
+        ${
+          activePathsList.length === 0
+            ? '<div class="vtd-empty">No unconstrained combinational paths reported.</div>'
+            : `
+              <table class="vtd-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th class="vtd-num">Delay (ns)</th>
+                    <th class="vtd-num">Levels</th>
+                    <th>From (Source)</th>
+                    <th>To (Destination)</th>
+                    <th class="vtd-num">Logic</th>
+                    <th class="vtd-num">Net</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${activePathsList
+                    .map((p, idx) => `
+                      <tr data-vtd-path="${idx}" class="${idx === selectedPathIdx ? 'is-selected' : ''}" style="cursor:pointer;">
+                        <td class="vtd-mono"><strong>${escapeHtml(p.name || `Path ${idx + 1}`)}</strong></td>
+                        <td class="vtd-num"><strong>${fmtNum(p.delayNs, 3)}</strong></td>
+                        <td class="vtd-num">${p.levels ?? 0}</td>
+                        <td class="vtd-mono">${escapeHtml(p.source)}</td>
+                        <td class="vtd-mono">${escapeHtml(p.destination)}</td>
+                        <td class="vtd-num">${fmtNum(p.logicDelayNs, 3)}</td>
+                        <td class="vtd-num">${fmtNum(p.routeDelayNs, 3)}</td>
+                      </tr>
+                    `)
+                    .join('')}
+                </tbody>
+              </table>
+            `
+        }
+      `;
+    }
+
+    const treeHtml = visibleTreeNodes
+      .map((n) => {
+        const isExpanded = expandedNodes.has(n.id);
+        const padLeft = 8 + n.depth * 14;
+        const arrow = n.hasChildren
+          ? `<span class="vtd-tree-arrow" data-vtd-toggle="${escapeHtml(n.id)}">${isExpanded ? '&#9662;' : '&#9656;'}</span>`
+          : `<span class="vtd-tree-arrow"></span>`;
+        return `
+          <div class="vtd-tree-row ${selectedNodeId === n.id ? 'is-active' : ''}" data-vtd-node="${escapeHtml(n.id)}" style="padding-left:${padLeft}px;" title="${escapeHtml(n.label)}">
+            ${arrow}
+            <span class="vtd-tree-label">${escapeHtml(n.label)}</span>
+            ${n.badge ? `<span class="vtd-tree-cnt is-${n.badge}">&bull;</span>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    const subTabsHtml = snapshots
+      .map((s) => {
+        const isActive = s.id === activeSnapId;
+        const label = s.title || `Timing Summary - ${s.id}${s.saved ? ' (saved)' : ''}`;
+        return `
+          <div class="vtd-subtab ${isActive ? 'is-active' : ''}" data-vtd-snap="${escapeHtml(s.id)}">
+            <span>${escapeHtml(label)}</span>
+            <button type="button" class="vtd-subtab-close" data-vtd-close-snap="${escapeHtml(s.id)}" title="Close Timing Report">&times;</button>
+          </div>
+        `;
+      })
+      .join('');
+
+    mountEl.innerHTML = `
+      <div class="vtd-root">
+        <div class="vtd-toolbar">
+          <input type="text" class="vtd-search" data-vtd-search placeholder="Filter timing sections..." value="${escapeHtml(searchQuery)}" />
+          <button type="button" class="vtd-tbtn" data-vtd-act="collapse-all" title="Collapse All Tree Nodes">Collapse All</button>
+          <button type="button" class="vtd-tbtn" data-vtd-act="expand-all" title="Expand All Tree Nodes">Expand All</button>
+          <button type="button" class="vtd-tbtn is-primary" data-vtd-act="rerun" title="Run report_timing_summary">Rerun</button>
+          <button type="button" class="vtd-tbtn" data-vtd-act="save-rpt" title="Save Vivado Timing Report (.rpt)">Save .rpt</button>
+          <span class="vtd-toolbar-spacer"></span>
+          <span class="vtd-info-badge">${BASYS3_PART.part} &middot; ${metrics.stage === 'impl' ? 'impl_1' : 'synth_1'} &middot; ${allDefinedClocks.length} clk</span>
+        </div>
+        <div class="vtd-body">
+          <div class="vtd-tree-pane">${treeHtml}</div>
+          <div class="vtd-detail-pane">${detailHtml}</div>
+        </div>
+        <div class="vtd-subtabs">${subTabsHtml}</div>
+      </div>
+    `;
+
+    // Bind Search
+    const searchInput = mountEl.querySelector('[data-vtd-search]');
+    if (searchInput) {
+      searchInput.addEventListener('input', (ev) => {
+        searchQuery = ev.target.value || '';
+        render();
+        const nextInput = mountEl.querySelector('[data-vtd-search]');
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(searchQuery.length, searchQuery.length);
+        }
+      });
+    }
+
+    // Bind Toolbar Actions
+    mountEl.querySelector('[data-vtd-act="collapse-all"]')?.addEventListener('click', () => {
+      expandedNodes.clear();
+      render();
+    });
+    mountEl.querySelector('[data-vtd-act="expand-all"]')?.addEventListener('click', () => {
+      expandedNodes.add('check-timing');
+      expandedNodes.add('intra-clock');
+      expandedNodes.add('unconstrained-paths');
+      for (const ic of intraClocks) expandedNodes.add(`intra-clk:${ic.clock}`);
+      render();
+    });
+    mountEl.querySelector('[data-vtd-act="rerun"]')?.addEventListener('click', () => {
+      options.onRerunTiming?.();
+    });
+    mountEl.querySelector('[data-vtd-act="save-rpt"]')?.addEventListener('click', () => {
+      const rptText = buildVivadoTimingRptText(snap, metrics, clocks, methodologyChecks);
+      const safeName = `${metrics.topModule}_${snap.stage || 'impl'}_timing_summary.rpt`;
+      if (typeof options.onSaveReport === 'function') {
+        options.onSaveReport(rptText, safeName);
+      } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        const blob = new Blob([rptText], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    });
+
+    // Bind Tree Expand/Collapse & Selection
+    mountEl.querySelectorAll('[data-vtd-toggle]').forEach((arrowEl) => {
+      arrowEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const id = arrowEl.getAttribute('data-vtd-toggle');
+        if (!id) return;
+        if (expandedNodes.has(id)) expandedNodes.delete(id);
+        else expandedNodes.add(id);
+        render();
+      });
+    });
+    mountEl.querySelectorAll('[data-vtd-node]').forEach((rowEl) => {
+      rowEl.addEventListener('click', () => {
+        const id = rowEl.getAttribute('data-vtd-node');
+        if (!id) return;
+        selectedNodeId = id;
+        selectedPathIdx = 0;
+        if (id === 'check-timing' || id === 'intra-clock' || id === 'unconstrained-paths' || id.startsWith('intra-clk:')) {
+          expandedNodes.add(id);
+        }
+        render();
+      });
+    });
+
+    // Bind Jump Links (clickable blue/red slack values & check-timing rows)
+    mountEl.querySelectorAll('[data-vtd-jump]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const target = el.getAttribute('data-vtd-jump');
+        if (!target) return;
+        selectedNodeId = target;
+        selectedPathIdx = 0;
+        if (target.startsWith('intra-')) {
+          expandedNodes.add('intra-clock');
+          const cName = target.split(':').slice(1).join(':');
+          if (cName) expandedNodes.add(`intra-clk:${cName}`);
+        } else if (target.startsWith('check-timing:')) {
+          expandedNodes.add('check-timing');
+        }
+        render();
+      });
+    });
+
+    // Bind Path Rows -> Highlight callback
+    mountEl.querySelectorAll('[data-vtd-path]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const idx = Number(tr.getAttribute('data-vtd-path'));
+        if (!Number.isFinite(idx) || !activePathsList[idx]) return;
+        selectedPathIdx = idx;
+        options.onHighlightPath?.(activePathsList[idx]);
+        render();
+      });
+    });
+
+    // Bind Bottom Sub-Tabs
+    mountEl.querySelectorAll('[data-vtd-snap]').forEach((tabEl) => {
+      tabEl.addEventListener('click', () => {
+        const id = tabEl.getAttribute('data-vtd-snap');
+        if (!id || id === activeSnapId) return;
+        activeSnapId = id;
+        selectedPathIdx = 0;
+        options.onSelectSnapshot?.(id);
+        render();
+      });
+    });
+    mountEl.querySelectorAll('[data-vtd-close-snap]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const id = btn.getAttribute('data-vtd-close-snap');
+        if (!id) return;
+        options.onCloseSnapshot?.(id);
+      });
+    });
+  };
+
+  render();
+  return {
+    selectNode(nodeId) {
+      selectedNodeId = nodeId;
+      render();
+    },
+    destroy() {},
+  };
 }
