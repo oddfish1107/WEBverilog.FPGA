@@ -818,10 +818,35 @@ function stage1OptDesign({ xc7Json, topModule, topPorts }) {
     }
   }
 
+  // Prune unloaded input buffers (IBUF whose output net has 0 sinks), matching Vivado [Synth 8-7129]
+  const unloadedPorts = [];
+  const prunedIobCellNames = new Set();
+  for (const rec of portIobRecords) {
+    if (rec.direction !== 'input') continue;
+    const cell = rec.cellRef;
+    if (!cell || cell.category !== 'IOB') continue;
+    const outNetIds = (cell.outputs || []).map((o) => o.netId);
+    const hasSink = outNetIds.some((nid) => {
+      const n = netsMap.get(nid);
+      return n && n.sinks.some((s) => s.cellName !== cell.cellName);
+    });
+    if (!hasSink) {
+      prunedIobCellNames.add(cell.cellName);
+      unloadedPorts.push(rec.portName);
+    }
+  }
+
+  const prunedCells = prunedIobCellNames.size > 0
+    ? cells.filter((c) => !prunedIobCellNames.has(c.cellName))
+    : cells;
+  const prunedPortIobRecords = prunedIobCellNames.size > 0
+    ? portIobRecords.filter((r) => !prunedIobCellNames.has(r.cellName))
+    : portIobRecords;
+
   // Refine net names: if a net has a driver portName or clean signal name, preserve it
   const nets = [];
   for (const net of netsMap.values()) {
-    if (net.driver && net.sinks.length > 0) {
+    if (net.driver && !prunedIobCellNames.has(net.driver.cellName) && net.sinks.length > 0) {
       nets.push(net);
     }
   }
@@ -830,8 +855,9 @@ function stage1OptDesign({ xc7Json, topModule, topPorts }) {
     topModule: resolvedTop,
     topPorts: resolvedPorts,
     expandedPortBits,
-    cells,
-    portIobRecords,
+    cells: prunedCells,
+    portIobRecords: prunedPortIobRecords,
+    unloadedPorts,
     nets,
     netsMap,
     netNamesById,
@@ -2802,9 +2828,19 @@ export function runArtix7Implementation({
     durationMs
   });
 
+  const unloadedPortWarnings = (optData.unloadedPorts || []).map((portBit) => ({
+    id: 'Synth 8-7129',
+    code: 'Synth 8-7129',
+    severity: 'WARNING',
+    category: 'Synthesis',
+    message: `Port ${portBit} in module ${optData.topModule} is either unconnected or has no load`
+  }));
+
+  const warnings = [...unloadedPortWarnings, ...(placeData.warnings || [])];
+
   // Aggregate messages for IDE Messages tab
   const messages = [
-    ...placeData.warnings,
+    ...warnings,
     ...methodology.map((m) => ({
       id: m.id,
       code: m.id,
@@ -2826,7 +2862,8 @@ export function runArtix7Implementation({
         ok: true,
         cellsExtracted: optData.cells.length,
         netsExtracted: optData.nets.length,
-        constCellsTrimmed: optData.constCellsTrimmed
+        constCellsTrimmed: optData.constCellsTrimmed,
+        unloadedIbufsPruned: (optData.unloadedPorts || []).length
       },
       place_design: {
         ok: true,
@@ -2851,6 +2888,8 @@ export function runArtix7Implementation({
     methodology,
     utilization,
     power,
+    warnings,
+    unloadedPorts: optData.unloadedPorts || [],
     messages,
     logLines,
     log: logLines.join('\n'),

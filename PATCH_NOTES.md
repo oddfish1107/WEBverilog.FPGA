@@ -4,6 +4,17 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.7 - 2026-12-18 (Khớp 100% Số Cell & Tên Instance Của Vivado 2025.2 Trong Implemented / Synthesized Schematic)
+
+### Sửa lỗi & Cải tiến
+- **Tự động cắt bỏ `IBUF` thừa không có tải trong `opt_design` & Schematic (`artix7-placer-router.js`, `schematic-viewer.js`):**
+  - Với các cổng đầu vào khai báo nhưng không sử dụng (ví dụ `In[2]`, `In[3]` trong `Divisible_by_4`), bản Web tự cắt bỏ 2 bộ đệm `IBUF` lơ lửng và phát đúng cảnh báo `[Synth 8-7129] Port In[2]/In[3] in module Divisible_by_4 is either unconnected or has no load` giống hệt AMD Vivado 2025.2 Desktop.
+  - Sơ đồ **Synthesized / Implemented Schematic** cho `Divisible_by_4` nay cho ra chính xác **4 Cells** (`In_IBUF[0]_inst`, `In_IBUF[1]_inst`, `Out_OBUF_inst_i_1 (LUT2)`, `Out_OBUF_inst`) thay vì 6 Cells thừa như trước.
+- **Chuẩn hóa tên khối chuẩn Vivado & sửa hiển thị tọa độ `LOC` trên Implemented Schematic (`schematic-viewer.js`):**
+  - Tự đổi tên nội bộ Yosys (`$iopadmap$...`, `$auto$simplemap...`) sang chuẩn Vivado (`<port>_IBUF[k]_inst`, `<port>_OBUF_inst`, `<port>_OBUF_inst_i_1`) và gắn đúng tọa độ `LOC=SLICE_XmYn` / `IOB_XmYn` khi xem chế độ `Implemented (Post-Route)`.
+
+---
+
 ## v2025.2.6 - 2026-12-18 (Vivado 2025.2 Implementation Toàn Diện, Cửa Sổ Device Die Artix-7, 11 Công Cụ Phân Tích, Sửa Dark Mode, Chống Tự Đóng Hộp Thoại & Cô Lập Ctrl+A)
 
 ### Tính năng & Sửa lỗi lớn

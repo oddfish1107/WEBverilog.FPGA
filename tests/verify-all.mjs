@@ -433,9 +433,17 @@ endmodule`,
     synthesisResult: synthDiv4,
   });
   assert.equal(implDiv4.ok, true, 'Run Implementation must succeed even without XDC pin constraints');
-  assert.ok(implDiv4.placements.length >= 5, 'Expected placed IOB + SLICE sites');
+  assert.equal(implDiv4.placements.length, 4, 'Exact Vivado parity: 2x IBUF + 1x LUT2 + 1x OBUF (unloaded In[2]/In[3] pruned)');
+  assert.deepEqual(implDiv4.unloadedPorts.sort(), ['In[2]', 'In[3]'], 'Expected unloaded In[2], In[3] detected like Vivado Synth 8-7129');
   assert.ok(implDiv4.routes.length >= 2, 'Expected routed Manhattan nets');
   assert.ok(implDiv4.power.totalW > 0, 'Expected valid Artix-7 power estimate');
+
+  // Verify Implemented Schematic also prunes unloaded IBUFs to exact 4 cells matching Vivado Desktop
+  const gDiv4Impl = buildSchematicGraph(synthDiv4.xc7Json, { mode: 'impl', topModule: 'Divisible_by_4' });
+  assert.equal(gDiv4Impl.stats.cells, 4, 'Implemented Schematic must show exact 4 cells matching Vivado');
+  const cellShortNames = gDiv4Impl.nodes.filter((n) => n.kind === 'cell').map((n) => n.shortName);
+  assert.ok(cellShortNames.includes('In_IBUF[0]_inst') && cellShortNames.includes('In_IBUF[1]_inst'), 'Expected Vivado IBUF naming');
+  assert.ok(cellShortNames.includes('Out_OBUF_inst') && cellShortNames.includes('Out_OBUF_inst_i_1'), 'Expected Vivado OBUF/LUT naming');
 
   // Verify Clock Interaction Matrix detects derived clock CDC on Voicebridge UART RX
   const uartDemo = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_uart_rx');

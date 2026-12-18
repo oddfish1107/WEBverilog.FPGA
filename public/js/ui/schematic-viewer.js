@@ -1086,11 +1086,133 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '', p
     registerNamedBits(portName, portObj, 2);
   }
 
-  // Apply Vivado-style RTL graph normalization ONLY in Elaborated RTL mode (`mode === 'rtl'`),
-  // leaving Artix-7 Synthesized (`mode === 'xc7'`) netlists completely untouched.
+/**
+ * Normalizes Artix-7 Synthesized/Implemented (`xc7` / `impl`) netlists to match
+ * AMD Vivado 2025.2 Desktop's exact cell topology & instance naming:
+ *  1. Prunes dangling / unloaded IBUF cells whose output bit drives nothing
+ *     (matching Vivado `[Synth 8-7129] Port ... is either unconnected or has no load`).
+ *  2. Assigns clean Vivado-style instance names (`In_IBUF[0]_inst`, `Out_OBUF_inst`,
+ *     `Out_OBUF_inst_i_1`) instead of raw Yosys `$iopadmap$` / `$auto$` strings.
+ */
+function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
+  const consumedBits = new Set();
+
+  // Bits consumed by top-level output/inout ports
+  for (const portObj of Object.values(rawPorts || {})) {
+    const dir = portObj.direction || 'input';
+    if (dir === 'output' || dir === 'inout') {
+      for (const b of (portObj.bits || [])) {
+        if (typeof b === 'number') consumedBits.add(b);
+      }
+    }
+  }
+
+  // Bits consumed by inputs of all non-IBUF cells
+  for (const cellObj of Object.values(rawCells || {})) {
+    const ctype = String(cellObj.type || '').replace(/^\\/, '');
+    if (ctype === 'IBUF' || ctype === 'IBUFDS') continue;
+    const dirs = cellObj.port_directions || {};
+    const conns = cellObj.connections || {};
+    for (const [pName, bits] of Object.entries(conns)) {
+      const dir = dirs[pName] || inferPinDirection(ctype, pName);
+      if (dir === 'input' || dir === 'inout') {
+        for (const b of (Array.isArray(bits) ? bits : [])) {
+          if (typeof b === 'number') consumedBits.add(b);
+        }
+      }
+    }
+  }
+
+  // Map top-level port bit -> { portName, bitIndex, width, direction }
+  const portBitLookup = new Map();
+  for (const [portName, portObj] of Object.entries(rawPorts || {})) {
+    const bits = Array.isArray(portObj.bits) ? portObj.bits : [];
+    const width = bits.length || 1;
+    const offset = Number(portObj.offset || 0);
+    const upto = Number(portObj.upto || 0) === 1;
+    const msb = offset + width - 1;
+    bits.forEach((b, idx) => {
+      if (typeof b === 'number') {
+        const bitIdx = upto ? (msb - idx) : (offset + idx);
+        portBitLookup.set(b, {
+          portName,
+          bitIdx,
+          width,
+          direction: portObj.direction || 'input',
+        });
+      }
+    });
+  }
+
+  // First pass: prune unloaded IBUFs & compute clean IBUF/OBUF names
+  const keptCells = {};
+  const obufInputBitToName = new Map();
+  for (const [cellName, cellObj] of Object.entries(rawCells || {})) {
+    const ctype = String(cellObj.type || '').replace(/^\\/, '');
+    const conns = cellObj.connections || {};
+
+    if (ctype === 'IBUF' || ctype === 'IBUFDS') {
+      const outBits = Array.isArray(conns.O) ? conns.O : [];
+      const hasLoad = outBits.some((b) => typeof b === 'number' && consumedBits.has(b));
+      if (!hasLoad) {
+        // Pruned — exact parity with Vivado removing unloaded input buffers!
+        continue;
+      }
+      const inBit = Array.isArray(conns.I) ? conns.I[0] : null;
+      const pInfo = typeof inBit === 'number' ? portBitLookup.get(inBit) : null;
+      const cleanName = pInfo
+        ? (pInfo.width > 1 ? `${pInfo.portName}_IBUF[${pInfo.bitIdx}]_inst` : `${pInfo.portName}_IBUF_inst`)
+        : null;
+      keptCells[cellName] = cleanName
+        ? { ...cellObj, _vivadoShortName: cleanName }
+        : { ...cellObj };
+      continue;
+    }
+
+    if (ctype === 'OBUF' || ctype === 'OBUFT' || ctype === 'OBUFDS') {
+      const outBit = Array.isArray(conns.O) ? conns.O[0] : null;
+      const inBit = Array.isArray(conns.I) ? conns.I[0] : null;
+      const pInfo = typeof outBit === 'number' ? portBitLookup.get(outBit) : null;
+      const cleanName = pInfo
+        ? (pInfo.width > 1 ? `${pInfo.portName}_OBUF[${pInfo.bitIdx}]_inst` : `${pInfo.portName}_OBUF_inst`)
+        : null;
+      if (cleanName && typeof inBit === 'number') {
+        obufInputBitToName.set(inBit, cleanName);
+      }
+      keptCells[cellName] = cleanName
+        ? { ...cellObj, _vivadoShortName: cleanName }
+        : { ...cellObj };
+      continue;
+    }
+
+    keptCells[cellName] = { ...cellObj };
+  }
+
+  // Second pass: give LUTs directly feeding an OBUF clean Vivado names (`Out_OBUF_inst_i_1`)
+  const obufDriverCounter = new Map();
+  for (const [cellName, cellObj] of Object.entries(keptCells)) {
+    const ctype = String(cellObj.type || '').replace(/^\\/, '');
+    if (/^LUT[1-6]$/.test(ctype) && !cellObj._vivadoShortName) {
+      const outBits = Array.isArray(cellObj.connections?.O) ? cellObj.connections.O : [];
+      const obufName = outBits.length === 1 && typeof outBits[0] === 'number'
+        ? obufInputBitToName.get(outBits[0])
+        : null;
+      if (obufName) {
+        const idx = (obufDriverCounter.get(obufName) || 0) + 1;
+        obufDriverCounter.set(obufName, idx);
+        cellObj._vivadoShortName = `${obufName}_i_${idx}`;
+      }
+    }
+  }
+
+  return keptCells;
+}
+
+  // Apply Vivado-style RTL graph normalization in Elaborated RTL mode (`mode === 'rtl'`),
+  // and Vivado-style unloaded-IBUF pruning + clean naming in Artix-7 (`xc7` / `impl`) mode.
   const effectiveCells = mode === 'rtl'
     ? normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo)
-    : rawCells;
+    : normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo);
 
   const nodes = [];
   const nodeById = new Map();
@@ -1256,7 +1378,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '', p
     const meta = classifyCell(cellType, params);
     const rtlMuxMeta = cellObj._rtlMuxMeta || null;
     const nodeId = `cell:${cellIndex}:${cellName}`;
-    const shortName = rtlMuxMeta?.preferredShortName || formatDisplayCellName(cellName, cellIndex);
+    const shortName = rtlMuxMeta?.preferredShortName || cellObj._vivadoShortName || formatDisplayCellName(cellName, cellIndex);
 
     const pins = [];
     for (const [pinName, rawBits] of Object.entries(conns)) {
@@ -3182,10 +3304,10 @@ export class VivadoSchematicViewer {
       for (const node of graph.nodes) {
         const lookupKeys = [
           node.rawName,
-          node.label,
-          node.meta?.rawName,
-          node.meta?.name,
           node.name,
+          node.shortName,
+          node.displayLabel,
+          node.meta?.rawName,
         ].filter(Boolean);
         let p = null;
         for (const k of lookupKeys) {
@@ -3198,9 +3320,9 @@ export class VivadoSchematicViewer {
           const locStr = p.pin ? `${p.loc} (${p.pin})` : p.loc;
           node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
           if (node.kind === 'cell' && locStr) {
-            node.subLabel = node.subLabel ? `${node.subLabel} | ${locStr}` : locStr;
+            node.shortName = `${node.shortName || node.name} [${locStr}]`;
           } else if (node.kind === 'port' && locStr) {
-            node.label = `${node.label} [${p.pin || p.loc}]`;
+            node.displayLabel = `${node.displayLabel || node.name} [${p.pin || p.loc}]`;
           }
         }
       }
