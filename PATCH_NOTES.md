@@ -4,6 +4,20 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.4 - 2026-12-18 (Smart-Port 1-Click Launcher & Chống Đụng Cổng IPv4/IPv6)
+
+### Tính năng & Sửa lỗi linh động cho file `.bat` / `.sh` / Server
+- **Tự nhận diện ứng dụng lạ chiếm cổng trên cả IPv4 (`127.0.0.1`) và IPv6 (`::1`) (`server/index.js`):**
+  - Bổ sung `probeLocalPort()` kiểm tra thực sự endpoint `/api/health` (`app: "webverilog-fpga"`) thay vì chỉ kiểm tra TCP mở cổng.
+  - Nếu cổng mặc định `8080` đang bị ứng dụng khác chiếm (ví dụ web app khác chạy sẵn trên máy), server tự động thông báo và chuyển sang cổng trống gần nhất (`8081..8105`), không còn mở nhầm sang ứng dụng khác.
+  - Nếu một phiên **WEBverilog.FPGA Vivado 2025.2** đã chạy sẵn trên bất kỳ cổng nào trong dải `8080..8105`, bấm lại file `.bat` sẽ tự mở ngay tab trình duyệt tới đúng phiên Vivado đang chạy mà không tạo trùng tiến trình.
+  - Mở trình duyệt bằng địa chỉ `http://127.0.0.1:<port>` thay vì `localhost` để tránh xung đột vòng lặp IPv6 `::1` trên Windows.
+- **Nâng cấp `1_CLICK_VIVADO_WEB.bat` và `1_click_vivado_web.sh`:**
+  - Tự động đảm bảo thư mục lưu trữ `projects/` sẵn sàng trước khi khởi chạy.
+  - Hỗ trợ truyền cổng tùy chọn qua tham số dòng lệnh (ví dụ `1_CLICK_VIVADO_WEB.bat 9000`) hoặc biến môi trường `PORT`, kèm cơ chế `--auto-port` bật mặc định.
+
+---
+
 ## v2025.2.3 - 2026-12-18 (Vivado Start Page, Multi-Project Manager, Manage IP Studio, Thư Mục `projects/` Di Động & 4 Dự Án Mẫu Mới)
 
 ### Tính năng mới

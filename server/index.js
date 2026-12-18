@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -865,8 +866,9 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           ok: true,
           available: true,
           status: 'ok',
+          app: 'webverilog-fpga',
           service: 'WEBverilog.FPGA Vivado 2025.2 Hybrid Backend',
-          version: '2025.2.0',
+          version: '2025.2.4',
           part: 'xc7a35tcpg236-1',
           board: 'Digilent Basys 3',
           codespaces: toolchains.codespaces,
@@ -1251,6 +1253,88 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
   return server;
 }
 
+function checkTcpPortOpen(port, host, timeoutMs = 280) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    let settled = false;
+    const done = (isOpen) => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch { /* ignore */ }
+      resolve(isOpen);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+function probeVivadoHealthOnHost(port, host, timeoutMs = 450) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const req = http.request(
+      { host, port, path: '/api/health', method: 'GET', timeout: timeoutMs },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          done(false);
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 32768) res.destroy();
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            const isVivado = Boolean(
+              parsed &&
+              parsed.ok === true &&
+              (parsed.app === 'webverilog-fpga' ||
+                parsed.part === 'xc7a35tcpg236-1' ||
+                String(parsed.service || '').includes('WEBverilog.FPGA'))
+            );
+            done(isVivado);
+          } catch {
+            done(false);
+          }
+        });
+      }
+    );
+    req.on('timeout', () => { req.destroy(); done(false); });
+    req.on('error', () => done(false));
+    req.end();
+  });
+}
+
+/**
+ * Inspect whether a local port is free, already hosting WEBverilog.FPGA,
+ * or occupied by an unrelated application on IPv4 (127.0.0.1) or IPv6 (::1).
+ */
+export async function probeLocalPort(port) {
+  const [v4Open, v6Open] = await Promise.all([
+    checkTcpPortOpen(port, '127.0.0.1'),
+    checkTcpPortOpen(port, '::1')
+  ]);
+  if (!v4Open && !v6Open) return 'free';
+
+  if (v4Open && (await probeVivadoHealthOnHost(port, '127.0.0.1'))) {
+    return 'vivado-running';
+  }
+  if (v6Open && (await probeVivadoHealthOnHost(port, '::1'))) {
+    return 'vivado-running';
+  }
+  return 'occupied-other';
+}
+
 /**
  * Start the WEBverilog.FPGA HTTP + WebSocket server.
  */
@@ -1258,35 +1342,108 @@ export async function startVivadoWebServer({
   port = Number(process.env.PORT) || 8080,
   host = process.env.HOST || '0.0.0.0',
   open = false,
-  quiet = false
+  quiet = false,
+  autoPort = false,
+  maxPortScan = 25
 } = {}) {
+  await ensureProjectsRoot().catch(() => {});
+
+  let chosenPort = port;
+  if (autoPort && port > 0) {
+    const skippedOtherPorts = [];
+    let foundFreePort = null;
+
+    for (let offset = 0; offset <= maxPortScan; offset += 1) {
+      const candidate = port + offset;
+      const status = await probeLocalPort(candidate);
+      if (status === 'vivado-running') {
+        const existingUrl = process.env.CODESPACE_NAME
+          ? `https://${process.env.CODESPACE_NAME}-${candidate}.${process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || 'app.github.dev'}`
+          : `http://127.0.0.1:${candidate}`;
+        if (!quiet) {
+          console.log('====================================================================');
+          console.log(' WEBverilog.FPGA - Vivado 2025.2 Web Studio (Already Running)');
+          console.log(` Live URL : ${existingUrl}`);
+          console.log('====================================================================');
+        }
+        if (open) {
+          maybeOpenLocalBrowser(existingUrl);
+        }
+        return {
+          alreadyRunning: true,
+          port: candidate,
+          url: existingUrl,
+          close: async () => {}
+        };
+      }
+      if (status === 'free' && foundFreePort === null) {
+        foundFreePort = candidate;
+        // Keep scanning only if we haven't checked whether Vivado is already running on a nearby fallback port
+        if (offset === 0) break;
+      } else if (status === 'occupied-other') {
+        skippedOtherPorts.push(candidate);
+      }
+    }
+
+    if (foundFreePort !== null) {
+      chosenPort = foundFreePort;
+      if (!quiet && skippedOtherPorts.length > 0 && chosenPort !== port) {
+        console.log(
+          `[WEBverilog.FPGA] Port ${skippedOtherPorts.join(', ')} is occupied by another application. Automatically switching to free port ${chosenPort}.`
+        );
+      }
+    }
+  }
+
   const toolchains = await detectToolchains();
   const server = buildHttpAndWsServer({ quiet });
   server.boundHost = host;
   server.toolchains = toolchains;
 
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      server.off('listening', onListening);
-      reject(err);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(port, host);
-  });
+  const listenOnPort = (targetPort) =>
+    new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(targetPort, host);
+    });
+
+  let bound = false;
+  let lastErr = null;
+  const maxAttempts = autoPort && chosenPort > 0 ? maxPortScan + 1 : 1;
+  for (let i = 0; i < maxAttempts; i += 1) {
+    const attemptPort = chosenPort === 0 ? 0 : chosenPort + i;
+    try {
+      await listenOnPort(attemptPort);
+      bound = true;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (!autoPort || err?.code !== 'EADDRINUSE') {
+        throw err;
+      }
+    }
+  }
+  if (!bound && lastErr) throw lastErr;
 
   const actualPort = server.port;
-  const localUrl = `http://localhost:${actualPort}`;
+  const localUrl = process.env.CODESPACE_NAME
+    ? `https://${process.env.CODESPACE_NAME}-${actualPort}.${process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || 'app.github.dev'}`
+    : `http://127.0.0.1:${actualPort}`;
 
   if (!quiet) {
     console.log('====================================================================');
-    console.log(' WEBverilog.FPGA — Vivado 2025.2 Web Studio + Virtual Basys 3');
-    console.log(` Target FPGA : Digilent Basys 3 (AMD Artix-7 xc7a35tcpg236-1)`);
+    console.log(' WEBverilog.FPGA - Vivado 2025.2 Web Studio + Virtual Basys 3');
+    console.log(' Target FPGA : Digilent Basys 3 (AMD Artix-7 xc7a35tcpg236-1)');
     console.log(` Listening   : ${localUrl} (host ${host}, ws /ws)`);
+    console.log(` Projects Dir: ${PROJECTS_ROOT}`);
     console.log(` Synth Engine: ${toolchains.preferredSynthEngine} (WASM ready: ${toolchains.engines.yowaspYosys})`);
     console.log(` Sim Engine  : ${toolchains.preferredSimEngine} (Vivado detected: ${toolchains.engines.vivado})`);
     console.log('====================================================================');
@@ -1319,6 +1476,8 @@ function isExecutedDirectly() {
 if (isExecutedDirectly()) {
   const cliArgs = process.argv.slice(2);
   const openFlag = cliArgs.includes('--open');
+  const strictPortFlag = cliArgs.includes('--strict-port');
+  const autoPortFlag = cliArgs.includes('--auto-port') || (!strictPortFlag && openFlag);
 
   let cliPort = Number(process.env.PORT) || 8080;
   const portFlagIdx = cliArgs.indexOf('--port');
@@ -1338,7 +1497,8 @@ if (isExecutedDirectly()) {
   startVivadoWebServer({
     port: cliPort,
     host: cliHost,
-    open: openFlag
+    open: openFlag,
+    autoPort: autoPortFlag
   }).catch((err) => {
     console.error('[WEBverilog.FPGA] Failed to start server:', err);
     process.exitCode = 1;
