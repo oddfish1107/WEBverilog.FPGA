@@ -4,6 +4,28 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.6 - 2026-12-18 (Vivado 2025.2 Implementation Toàn Diện, Cửa Sổ Device Die Artix-7, 11 Công Cụ Phân Tích, Sửa Dark Mode, Chống Tự Đóng Hộp Thoại & Cô Lập Ctrl+A)
+
+### Tính năng & Sửa lỗi lớn
+- **`Run Implementation` giống 100% Vivado Desktop (`public/js/core/artix7-placer-router.js`, `public/js/ui/app-main.js`):**
+  - Chạy chuỗi 3 giai đoạn thật (`opt_design -> place_design -> route_design`) trên mô hình die Artix-7 `xc7a35tcpg236-1`.
+  - Các cổng chưa gán chân `.xdc` được tự động đặt tạm (`Auto-Placed Temporary IOB`) với mức `WARNING` và **KHÔNG còn chặn `Run Implementation`** (chỉ chặn lỗi đỏ `DRC NSTD-1 / UCIO-1` ở đúng bước `Generate Bitstream` giống hệt AMD Vivado 2025.2 Desktop).
+- **Cửa sổ `Device` View (Bản đồ die chip Artix-7 `xc7a35tcpg236-1`, `public/js/ui/device-floorplan-viewer.js`):**
+  - Nền đen chuẩn Vivado với 6 Clock Regions (`X0Y0..X1Y2`), cột IOB Bank cam (`Bank 14, 16, 34, 35`), trục Clock Spine (`BUFGCTRL` / `MMCM`), lưới `SLICE_XmYn`, cột `RAMB36` và `DSP48E1`.
+  - Hiển thị các ô `SLICE`/`IOB`/`BUFG`/`BRAM`/`DSP` đã đặt và các tuyến dây định tuyến Manhattan (dây dữ liệu xanh lá, dây clock xanh dương, **Highlight Critical Path** màu đỏ).
+  - Hỗ trợ zoom con lăn chuột cực sâu (`0.6x` đến `24x` soi tận từng BEL `A6LUT/AFF`), kéo di chuyển, Zoom Area, lịch sử Back/Forward, click soi `Properties` và nháy đúp **Cross-Probe** sang **Implemented Post-Route Schematic** (hiển thị luôn tọa độ `LOC=SLICE_XmYn` trên từng phần tử).
+- **Đầy đủ 11 công cụ hoạt động thật dưới cả `Open Synthesized Design` và `Open Implemented Design` (`public/js/ui/design-analysis-tools.js`, `public/styles/device-analysis.css`):**
+  - `Constraints Wizard` (3 bước tự phát hiện clock, derived clock và chân I/O Basys 3).
+  - `Open Dataflow Design` (sơ đồ khối luồng dữ liệu bậc cao dùng ELK.js).
+  - `Edit Timing Constraints` (trình sửa ràng buộc `create_clock`, `create_generated_clock`, `set_input_delay`, `set_output_delay`, `set_false_path`, `set_multicycle_path` đồng bộ 2 chiều với `.xdc`).
+  - `Report Timing Summary` (kèm nút `Highlight Path in Device`), `Report Clock Networks`, `Report Clock Interaction` (ma trận CDC màu xanh/đỏ/cam/lam), `Report Methodology`, `Report DRC`, `Report Utilization`, `Report Power`, và `Schematic` (hỗ trợ 3 chế độ: `Elaborated RTL`, `Synthesized Artix-7`, `Implemented Post-Route`).
+- **Sửa triệt để 3 lỗi UX quan trọng:**
+  - **Dark Mode tương phản cao toàn cục:** Thêm `color-scheme: dark` và đồng bộ biến màu cho toàn bộ `Source Editor`, `Testbench`, `Dropdown <select>/<option>`, `Modals`, `Language Templates`, `Pin Planner`, `Tcl Console`, `Reports` và `Waveform Viewer` (không còn chữ trùng màu nền).
+  - **Chống tự đóng / biến mất cửa sổ khi lướt hoặc nhả chuột ra ngoài:** Gỡ bỏ cơ chế tự đóng theo backdrop click trên tất cả hộp thoại (`app-main.js`, `start-page.js`, `manage-ip-studio.js`, `pin-planner-tcl.js`, `design-analysis-tools.js`) — hộp thoại chỉ đóng khi bấm nút `x`, `Cancel`, `Close`, `OK` hoặc `Esc`.
+  - **Cô lập phím tắt `Ctrl + A` đúng trong cửa sổ đang sử dụng:** Theo dõi pane đang chọn để `Ctrl + A` chỉ bôi đen nội dung trong Editor, Log, Messages, Reports hoặc Hộp thoại đang mở, tuyệt đối không chọn tràn ra toàn bộ giao diện IDE.
+
+---
+
 ## v2025.2.5 - 2026-12-18 (Sơ Đồ RTL Chuẩn Vivado, Cáp Micro-USB Thực Tế, Zoom/Pan Hardware Manager, Sạch Lỗi DRC & Quản Lý Cửa Sổ)
 
 ### Tính năng & Sửa lỗi lớn

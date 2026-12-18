@@ -6,6 +6,7 @@
  * ============================================================================ */
 
 :root {
+  color-scheme: light;
   /* Core Surfaces (Vivado 2025.2 Light Desktop Palette) */
   --viv-bg-app: #eaecf0;
   --viv-bg-window-title: #ffffff;
@@ -89,6 +90,7 @@
 body[data-theme="dark"],
 #vivado-app[data-theme="dark"],
 body.dark-theme {
+  color-scheme: dark;
   --viv-bg-app: #14171c;
   --viv-bg-window-title: #181c22;
   --viv-bg-menubar: #1e232b;
@@ -2792,4 +2794,85 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   .menubar-demo-label {
     display: none;
   }
+}
+
+
+/* ============================================================================
+ * Dark Mode High-Contrast Guarantees & Scoped Text Selection (v2025.2.6)
+ * ========================================================================== */
+
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea,
+#vivado-app[data-theme="dark"] input,
+#vivado-app[data-theme="dark"] select,
+#vivado-app[data-theme="dark"] textarea {
+  color-scheme: dark;
+  background-color: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  border-color: var(--viv-border-strong);
+}
+
+:root[data-theme="dark"] select option,
+:root[data-theme="dark"] select optgroup,
+#vivado-app[data-theme="dark"] select option,
+#vivado-app[data-theme="dark"] select optgroup {
+  background-color: #1b212c;
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder,
+#vivado-app[data-theme="dark"] input::placeholder,
+#vivado-app[data-theme="dark"] textarea::placeholder {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] #code-editor-mount textarea,
+#vivado-app[data-theme="dark"] #code-editor-mount textarea {
+  background-color: #11161f !important;
+  color: #eef4fb !important;
+  caret-color: #60a5fa;
+}
+
+:root[data-theme="dark"] .vivado-modal,
+:root[data-theme="dark"] .vivado-modal-body,
+#vivado-app[data-theme="dark"] .vivado-modal,
+#vivado-app[data-theme="dark"] .vivado-modal-body {
+  background-color: #1a202a;
+  color: #edf2f7;
+}
+
+:root[data-theme="dark"] .vivado-modal pre,
+:root[data-theme="dark"] .vivado-modal code,
+:root[data-theme="dark"] .vivado-modal .mono {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] #messages-list,
+:root[data-theme="dark"] #compiler-log-output,
+:root[data-theme="dark"] #properties-content,
+:root[data-theme="dark"] .vivado-grid-table td,
+:root[data-theme="dark"] .vivado-prop-table td {
+  color: #e6edf5;
+}
+
+:root[data-theme="dark"] .sources-node,
+:root[data-theme="dark"] .sources-node-label,
+:root[data-theme="dark"] .sources-group-title {
+  color: #e6edf5;
+}
+
+:root[data-theme="dark"] .bd-diagram-stage {
+  background: #141922;
+}
+
+/* Allow clean pane-scoped text selection on readable panes */
+#compiler-log-output,
+#messages-list,
+#properties-content,
+#reports-mount,
+#analysis-view-mount,
+.vivado-modal-body {
+  user-select: text;
 }

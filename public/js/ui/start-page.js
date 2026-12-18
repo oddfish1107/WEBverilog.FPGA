@@ -994,12 +994,7 @@ export class VivadoStartPage {
 
     const wireCommon = () => {
       this.modalRootEl.querySelectorAll('[data-vsp-close]').forEach((b) => b.addEventListener('click', close));
-      const bd = this.modalRootEl.querySelector('[data-vsp-backdrop]');
-      if (bd) {
-        bd.addEventListener('click', (ev) => {
-          if (ev.target === bd) close();
-        });
-      }
+      // Modals close only on explicit X / Cancel / Close / Finish buttons or Esc (never on backdrop click)
     };
 
     renderBody(close, wireCommon);

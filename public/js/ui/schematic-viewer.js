@@ -1031,7 +1031,7 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
  * Builds the logical schematic graph (nodes, pins, bundled multi-bit & bit-slice edges,
  * and logical net metadata) from a Yosys `write_json` object.
  */
-export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } = {}) {
+export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '', placementsByName = null } = {}) {
   const parsed = typeof yosysJson === 'string' ? JSON.parse(yosysJson) : yosysJson;
   const target = selectTargetModule(parsed, topModule);
   if (!target) {
@@ -2273,7 +2273,7 @@ export function renderSchematicSceneSvg(laidOutGraph) {
     nodeParts.push(renderNodeSymbolSvg(node));
   }
 
-  const modeCls = laidOutGraph.mode === 'xc7' ? 'vsch-mode-xc7' : 'vsch-mode-rtl';
+  const modeCls = (laidOutGraph.mode === 'xc7' || laidOutGraph.mode === 'impl') ? 'vsch-mode-xc7' : 'vsch-mode-rtl';
   return (
     `<g class="vsch-wires-layer ${modeCls}">${wireParts.join('')}${labelParts.join('')}</g>` +
     `<g class="vsch-nodes-layer ${modeCls}">${nodeParts.join('')}</g>`
@@ -3106,7 +3106,8 @@ export class VivadoSchematicViewer {
 
     this.mode = 'rtl';
     this.topModule = '';
-    this.cachedNetlists = { rtl: null, xc7: null };
+    this.cachedNetlists = { rtl: null, xc7: null, impl: null };
+    this.implPlacements = null;
     this.currentLayout = null;
     this.selectedId = null;
     this.selectedKind = null;
@@ -3128,29 +3129,40 @@ export class VivadoSchematicViewer {
    * Optionally caches both Elaborated RTL and Artix-7 Synthesized netlists at once
    * so the toolbar mode switcher toggles instantaneously.
    */
-  async setNetlists({ rtlJson = null, xc7Json = null, topModule = '', defaultMode = null } = {}) {
+  async setNetlists({ rtlJson = null, xc7Json = null, implJson = null, implPlacements = null, topModule = '', defaultMode = null } = {}) {
     if (rtlJson) this.cachedNetlists.rtl = rtlJson;
     if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
+    if (implJson) this.cachedNetlists.impl = implJson;
+    if (implPlacements) this.implPlacements = implPlacements;
     if (topModule) this.topModule = topModule;
 
     const targetMode = defaultMode || (this.cachedNetlists[this.mode] ? this.mode : (xc7Json ? 'xc7' : 'rtl'));
-    const activeJson = targetMode === 'xc7' ? this.cachedNetlists.xc7 : this.cachedNetlists.rtl;
+    const activeJson = targetMode === 'impl'
+      ? (this.cachedNetlists.impl || this.cachedNetlists.xc7)
+      : targetMode === 'xc7'
+        ? this.cachedNetlists.xc7
+        : this.cachedNetlists.rtl;
     if (activeJson) {
-      return this.renderNetlist(activeJson, { mode: targetMode, topModule: this.topModule });
+      return this.renderNetlist(activeJson, {
+        mode: targetMode,
+        topModule: this.topModule,
+        implPlacements: this.implPlacements,
+      });
     }
     this._updateModeButtons();
     return null;
   }
 
   /**
-   * Renders a Yosys `write_json` netlist (`mode`: `'rtl' | 'xc7'`) with ELK orthogonal routing.
+   * Renders a Yosys `write_json` netlist (`mode`: `'rtl' | 'xc7' | 'impl'`) with ELK orthogonal routing.
    */
-  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null } = {}) {
-    const normalizedMode = mode === 'xc7' ? 'xc7' : 'rtl';
+  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null, implPlacements = null } = {}) {
+    const normalizedMode = mode === 'impl' ? 'impl' : (mode === 'xc7' ? 'xc7' : 'rtl');
     this.mode = normalizedMode;
     if (topModule) this.topModule = topModule;
     if (rtlJson) this.cachedNetlists.rtl = rtlJson;
     if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
+    if (implPlacements) this.implPlacements = implPlacements;
     if (yosysJson) this.cachedNetlists[normalizedMode] = yosysJson;
 
     this._updateModeButtons();
@@ -3163,8 +3175,36 @@ export class VivadoSchematicViewer {
 
     const graph = buildSchematicGraph(yosysJson, {
       mode: normalizedMode,
-      topModule: this.topModule
+      topModule: this.topModule,
+      placementsByName: normalizedMode === 'impl' ? this.implPlacements : null,
     });
+    if (normalizedMode === 'impl' && this.implPlacements && graph?.nodes) {
+      for (const node of graph.nodes) {
+        const lookupKeys = [
+          node.rawName,
+          node.label,
+          node.meta?.rawName,
+          node.meta?.name,
+          node.name,
+        ].filter(Boolean);
+        let p = null;
+        for (const k of lookupKeys) {
+          if (this.implPlacements[k]) {
+            p = this.implPlacements[k];
+            break;
+          }
+        }
+        if (p) {
+          const locStr = p.pin ? `${p.loc} (${p.pin})` : p.loc;
+          node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
+          if (node.kind === 'cell' && locStr) {
+            node.subLabel = node.subLabel ? `${node.subLabel} | ${locStr}` : locStr;
+          } else if (node.kind === 'port' && locStr) {
+            node.label = `${node.label} [${p.pin || p.loc}]`;
+          }
+        }
+      }
+    }
     if (graph.topModule) this.topModule = graph.topModule;
 
     const laidOut = await runElkSchematicLayout(graph);
@@ -3213,6 +3253,7 @@ export class VivadoSchematicViewer {
           <div class="vsch-mode-group">
             <button type="button" class="vsch-mode-btn is-active" data-vsch-mode="rtl" title="Elaborated RTL Design (Word-Level Operators)">Elaborated RTL</button>
             <button type="button" class="vsch-mode-btn" data-vsch-mode="xc7" title="Synthesized Artix-7 (xc7a35tcpg236-1 Primitives)">Synthesized Artix-7 (XC7)</button>
+            <button type="button" class="vsch-mode-btn" data-vsch-mode="impl" title="Implemented Post-Route Schematic with SLICE / IOB Placement Locations">Implemented (Post-Route)</button>
           </div>
 
           <div class="vsch-sep"></div>
@@ -3409,27 +3450,49 @@ export class VivadoSchematicViewer {
   }
 
   async _handleModeSwitch(targetMode) {
-    if (targetMode !== 'rtl' && targetMode !== 'xc7') return;
+    if (targetMode !== 'rtl' && targetMode !== 'xc7' && targetMode !== 'impl') return;
     const prevMode = this.mode;
     this.mode = targetMode;
     this._updateModeButtons();
 
-    if (this.cachedNetlists[targetMode]) {
-      await this.renderNetlist(this.cachedNetlists[targetMode], {
+    const targetJson = targetMode === 'impl'
+      ? (this.cachedNetlists.impl || this.cachedNetlists.xc7)
+      : this.cachedNetlists[targetMode];
+    if (targetJson && (targetMode !== 'impl' || this.implPlacements)) {
+      await this.renderNetlist(targetJson, {
         mode: targetMode,
-        topModule: this.topModule
+        topModule: this.topModule,
+        implPlacements: this.implPlacements,
       });
     } else if (prevMode !== targetMode) {
       this._renderEmptyState(
-        targetMode === 'xc7'
-          ? 'Synthesized Artix-7 (XC7) netlist not loaded yet — click "Run Synthesis" in Flow Navigator.'
-          : 'Elaborated RTL netlist not loaded yet — click "Open Elaborated Design" in Flow Navigator.'
+        targetMode === 'impl'
+          ? 'Implemented Post-Route netlist not loaded yet — click "Run Implementation" in Flow Navigator.'
+          : targetMode === 'xc7'
+            ? 'Synthesized Artix-7 (XC7) netlist not loaded yet — click "Run Synthesis" in Flow Navigator.'
+            : 'Elaborated RTL netlist not loaded yet — click "Open Elaborated Design" in Flow Navigator.'
       );
     }
 
     if (this.onModeChange) {
       this.onModeChange(targetMode);
     }
+  }
+
+  focusCellByName(cellName) {
+    if (!cellName || !this.currentLayout?.nodes?.length) return false;
+    const q = String(cellName).toLowerCase();
+    const match = this.currentLayout.nodes.find((n) =>
+      String(n.rawName || '').toLowerCase() === q ||
+      String(n.label || '').toLowerCase().includes(q) ||
+      String(n.meta?.rawName || '').toLowerCase() === q
+    );
+    if (!match) return false;
+    if (typeof this._jumpToMatch === 'function') {
+      this._jumpToMatch({ kind: 'node', id: match.id, label: match.label, node: match });
+      return true;
+    }
+    return false;
   }
 
   _updateModeButtons() {

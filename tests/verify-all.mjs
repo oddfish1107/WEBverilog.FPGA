@@ -53,6 +53,7 @@ import {
   renderIpSymbolSvg,
 } from '../public/js/ui/manage-ip-studio.js';
 import { renderStartPageMarkup } from '../public/js/ui/start-page.js';
+import { runArtix7Implementation } from '../public/js/core/artix7-placer-router.js';
 import { startVivadoWebServer } from '../server/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -400,6 +401,63 @@ endmodule`,
   assert.ok(/(S=2'b00|S=2&#39;b00)/.test(svg) && svg.includes('S=default'), 'Expected Vivado condition labels');
   assert.equal(svg.includes("32'h00000000"), false, 'Must trim redundant 32-bit Verilog integer constants');
   assert.equal(svg.includes("32'h00000001"), false, 'Must trim redundant 32-bit Verilog integer constants');
+});
+
+// 11. Artix-7 Non-Blocking Implementation (opt -> place -> route), Device Die & CDC Matrix (v2025.2.6)
+await test('11. Artix-7 Placer/Router Non-Blocking Implementation + Clock Interaction Matrix', async () => {
+  const div4Src = [
+    {
+      path: 'src/Divisible_by_4.v',
+      type: 'verilog',
+      content: `module Divisible_by_4(
+  input [3:0] In,
+  output Out
+);
+  assign Out = (In[1:0] == 2'b00) ? 1'b1 : 1'b0;
+endmodule`,
+    },
+  ];
+  const synthDiv4 = await runFullSynthesis(div4Src, '', {
+    topModule: 'Divisible_by_4',
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(synthDiv4.ok, true);
+  const implDiv4 = runArtix7Implementation({
+    xc7Json: synthDiv4.xc7Json,
+    rtlJson: synthDiv4.rtlJson,
+    topModule: 'Divisible_by_4',
+    topPorts: synthDiv4.topPorts,
+    xdcText: '',
+    parsedXdc: parseXdc('', synthDiv4.topPorts),
+    synthesisResult: synthDiv4,
+  });
+  assert.equal(implDiv4.ok, true, 'Run Implementation must succeed even without XDC pin constraints');
+  assert.ok(implDiv4.placements.length >= 5, 'Expected placed IOB + SLICE sites');
+  assert.ok(implDiv4.routes.length >= 2, 'Expected routed Manhattan nets');
+  assert.ok(implDiv4.power.totalW > 0, 'Expected valid Artix-7 power estimate');
+
+  // Verify Clock Interaction Matrix detects derived clock CDC on Voicebridge UART RX
+  const uartDemo = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_uart_rx');
+  const uartFiles = uartDemo.files.filter((f) => f.type === 'verilog');
+  const uartXdc = uartDemo.files.find((f) => f.type === 'xdc')?.content || '';
+  const synthUart = await runFullSynthesis(uartFiles, uartXdc, {
+    topModule: uartDemo.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(synthUart.ok, true);
+  const implUart = runArtix7Implementation({
+    xc7Json: synthUart.xc7Json,
+    rtlJson: synthUart.rtlJson,
+    topModule: uartDemo.topModule,
+    topPorts: synthUart.topPorts,
+    xdcText: uartXdc,
+    parsedXdc: parseXdc(uartXdc, synthUart.topPorts),
+    synthesisResult: synthUart,
+  });
+  assert.equal(implUart.ok, true);
+  assert.ok(implUart.clockInteraction?.clocks?.length >= 2, 'Expected primary + derived clock in Clock Interaction Matrix');
 });
 
 console.log('============================================================================');

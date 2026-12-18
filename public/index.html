@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./styles/vivado-theme.css">
   <link rel="stylesheet" href="./styles/basys3-board.css">
   <link rel="stylesheet" href="./styles/start-page-ip.css">
+  <link rel="stylesheet" href="./styles/device-analysis.css">
 </head>
 <body data-layout="default">
   <div id="vivado-app" class="vivado-shell">
@@ -185,6 +186,8 @@
               <button type="button" class="menu-cmd" data-menu-cmd="show-summary"><span>Project Summary</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-editor"><span>HDL Source Editor</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-schematic"><span>Schematic Viewer</span></button>
+              <button type="button" class="menu-cmd" data-menu-cmd="show-device"><span>Device (Artix-7 Floorplan)</span></button>
+              <button type="button" class="menu-cmd" data-menu-cmd="show-analysis"><span>Dataflow &amp; Design Analysis</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-waveform"><span>Simulation Waveform</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-io-planning"><span>Package Pins (cpg236)</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-hardware"><span>Virtual Basys 3 Board</span></button>
@@ -534,14 +537,38 @@
                 <span>Open Synthesized Design</span>
               </button>
               <div class="flow-subitems">
-                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="schematic">
-                  <span>&#8862; Schematic</span>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="constraints-wizard">
+                  <span>Constraints Wizard</span>
                 </button>
-                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="utilization">
-                  <span>&#9636; Report Utilization</span>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="dataflow">
+                  <span>Open Dataflow Design</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="timing-constraints">
+                  <span>Edit Timing Constraints</span>
                 </button>
                 <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="timing">
                   <span>&#9201; Report Timing Summary</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="clock-networks">
+                  <span>Report Clock Networks</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="clock-interaction">
+                  <span>Report Clock Interaction</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="methodology">
+                  <span>&#9745; Report Methodology</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="drc">
+                  <span>Report DRC</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="utilization">
+                  <span>Report Utilization</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="power">
+                  <span>Report Power</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-synthesized" data-flow-sub="schematic">
+                  <span>&#8862; Schematic</span>
                 </button>
               </div>
             </div>
@@ -563,14 +590,44 @@
                 <span>Open Implemented Design</span>
               </button>
               <div class="flow-subitems">
-                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="io-planning">
-                  <span>&#9638; Package Pins (cpg236)</span>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="device">
+                  <span>&#9635; Device (Artix-7 Die)</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="constraints-wizard">
+                  <span>Constraints Wizard</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="dataflow">
+                  <span>Open Dataflow Design</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="timing-constraints">
+                  <span>Edit Timing Constraints</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="timing">
+                  <span>&#9201; Report Timing Summary</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="clock-networks">
+                  <span>Report Clock Networks</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="clock-interaction">
+                  <span>Report Clock Interaction</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="methodology">
+                  <span>&#9745; Report Methodology</span>
                 </button>
                 <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="drc">
-                  <span>&#9888; Report DRC</span>
+                  <span>Report DRC</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="utilization">
+                  <span>Report Utilization</span>
                 </button>
                 <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="power">
-                  <span>&#9889; Report Power</span>
+                  <span>Report Power</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="schematic">
+                  <span>&#8862; Schematic</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="open-implemented" data-flow-sub="io-planning">
+                  <span>&#9638; Package Pins (cpg236)</span>
                 </button>
               </div>
             </div>
@@ -839,6 +896,34 @@
               >
                 <span class="workspace-tab-icon">&#8862;</span>
                 <span>Schematic</span>
+              </button>
+
+              <button
+                type="button"
+                id="tab-btn-device"
+                class="workspace-tab"
+                data-tab="panel-device"
+                data-panel="panel-device"
+                aria-controls="panel-device"
+                aria-selected="false"
+                role="tab"
+              >
+                <span class="workspace-tab-icon">&#9635;</span>
+                <span>Device</span>
+              </button>
+
+              <button
+                type="button"
+                id="tab-btn-analysis"
+                class="workspace-tab"
+                data-tab="panel-analysis"
+                data-panel="panel-analysis"
+                aria-controls="panel-analysis"
+                aria-selected="false"
+                role="tab"
+              >
+                <span class="workspace-tab-icon">&#9776;</span>
+                <span>Analysis</span>
               </button>
 
               <button
@@ -1205,6 +1290,16 @@
               <!-- 3. SCHEMATIC VIEWER PANEL (#panel-schematic) -->
               <div id="panel-schematic" class="workspace-panel" role="tabpanel" aria-labelledby="tab-btn-schematic">
                 <div id="schematic-mount"></div>
+              </div>
+
+              <!-- 3B. DEVICE FLOORPLAN VIEWER PANEL (#panel-device) -->
+              <div id="panel-device" class="workspace-panel" role="tabpanel" aria-labelledby="tab-btn-device">
+                <div id="device-floorplan-mount" style="width:100%;height:100%;display:flex;flex-direction:column;"></div>
+              </div>
+
+              <!-- 3C. DATAFLOW & DESIGN ANALYSIS PANEL (#panel-analysis) -->
+              <div id="panel-analysis" class="workspace-panel" role="tabpanel" aria-labelledby="tab-btn-analysis">
+                <div id="analysis-view-mount" style="width:100%;height:100%;display:flex;flex-direction:column;overflow:auto;"></div>
               </div>
 
               <!-- 4. WAVEFORM VIEWER PANEL (#panel-waveform) -->

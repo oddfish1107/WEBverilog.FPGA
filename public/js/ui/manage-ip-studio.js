@@ -2103,14 +2103,8 @@ export function openCustomizeIpModal(modalRoot, ipId, existingConfig = null, cal
       </div>
     `;
 
-    // Wire events
+    // Wire events (modals close only on X, Cancel/Close, OK, or Esc — never on backdrop click)
     host.querySelectorAll('[data-vip-close]').forEach((el) => el.addEventListener('click', close));
-    const backdrop = host.querySelector('[data-vip-backdrop]');
-    if (backdrop) {
-      backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) close();
-      });
-    }
 
     const backBtn = host.querySelector('[data-vip-back]');
     if (backBtn && typeof callbacks?._returnToCatalog === 'function') {
@@ -2401,14 +2395,8 @@ export function openManageIpModal(modalRoot, callbacks = {}) {
       </div>
     `;
 
-    // Wire events
+    // Wire events (modals close only on X, Cancel/Close, OK, or Esc — never on backdrop click)
     host.querySelectorAll('[data-vip-close]').forEach((el) => el.addEventListener('click', close));
-    const backdrop = host.querySelector('[data-vip-backdrop]');
-    if (backdrop) {
-      backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) close();
-      });
-    }
 
     host.querySelectorAll('[data-vip-view]').forEach((btn) => {
       btn.addEventListener('click', () => {

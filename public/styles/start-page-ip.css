@@ -1728,3 +1728,111 @@ body.dark-theme {
 #vivado-app.is-start-page .menu-root[data-ide-only="true"] {
   display: none !important;
 }
+
+/* ============================================================================
+ * 13. HIGH-CONTRAST DARK MODE FORM CONTROLS, CODE & PRE OVERRIDES
+ * ========================================================================== */
+
+:root[data-theme="dark"] .vsp-root input,
+:root[data-theme="dark"] .vsp-root select,
+:root[data-theme="dark"] .vsp-root option,
+:root[data-theme="dark"] .vsp-root textarea,
+:root[data-theme="dark"] .vsp-modal-dialog input,
+:root[data-theme="dark"] .vsp-modal-dialog select,
+:root[data-theme="dark"] .vsp-modal-dialog option,
+:root[data-theme="dark"] .vsp-modal-dialog textarea,
+:root[data-theme="dark"] .vip-dialog input,
+:root[data-theme="dark"] .vip-dialog select,
+:root[data-theme="dark"] .vip-dialog option,
+:root[data-theme="dark"] .vip-dialog textarea,
+body[data-theme="dark"] .vsp-root input,
+body[data-theme="dark"] .vsp-root select,
+body[data-theme="dark"] .vsp-root option,
+body[data-theme="dark"] .vsp-root textarea,
+body[data-theme="dark"] .vsp-modal-dialog input,
+body[data-theme="dark"] .vsp-modal-dialog select,
+body[data-theme="dark"] .vsp-modal-dialog option,
+body[data-theme="dark"] .vsp-modal-dialog textarea,
+body[data-theme="dark"] .vip-dialog input,
+body[data-theme="dark"] .vip-dialog select,
+body[data-theme="dark"] .vip-dialog option,
+body[data-theme="dark"] .vip-dialog textarea,
+#vivado-app[data-theme="dark"] .vsp-root input,
+#vivado-app[data-theme="dark"] .vsp-root select,
+#vivado-app[data-theme="dark"] .vsp-root option,
+#vivado-app[data-theme="dark"] .vsp-root textarea,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog input,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog select,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog option,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog textarea,
+#vivado-app[data-theme="dark"] .vip-dialog input,
+#vivado-app[data-theme="dark"] .vip-dialog select,
+#vivado-app[data-theme="dark"] .vip-dialog option,
+#vivado-app[data-theme="dark"] .vip-dialog textarea,
+body.dark-theme .vsp-modal-dialog input,
+body.dark-theme .vsp-modal-dialog select,
+body.dark-theme .vsp-modal-dialog option,
+body.dark-theme .vsp-modal-dialog textarea,
+body.dark-theme .vip-dialog input,
+body.dark-theme .vip-dialog select,
+body.dark-theme .vip-dialog option,
+body.dark-theme .vip-dialog textarea {
+  background-color: #14181e;
+  color: #eef3f9;
+  border-color: #455163;
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] .vsp-root input::placeholder,
+:root[data-theme="dark"] .vsp-modal-dialog input::placeholder,
+:root[data-theme="dark"] .vip-dialog input::placeholder,
+:root[data-theme="dark"] .vsp-modal-dialog textarea::placeholder,
+:root[data-theme="dark"] .vip-dialog textarea::placeholder,
+body[data-theme="dark"] .vsp-modal-dialog input::placeholder,
+body[data-theme="dark"] .vip-dialog input::placeholder,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog input::placeholder,
+#vivado-app[data-theme="dark"] .vip-dialog input::placeholder {
+  color: #8ea0b5;
+}
+
+:root[data-theme="dark"] .vsp-root pre,
+:root[data-theme="dark"] .vsp-root code,
+:root[data-theme="dark"] .vsp-modal-dialog pre,
+:root[data-theme="dark"] .vsp-modal-dialog code,
+:root[data-theme="dark"] .vip-dialog pre,
+:root[data-theme="dark"] .vip-dialog code,
+body[data-theme="dark"] .vsp-root pre,
+body[data-theme="dark"] .vsp-root code,
+body[data-theme="dark"] .vsp-modal-dialog pre,
+body[data-theme="dark"] .vsp-modal-dialog code,
+body[data-theme="dark"] .vip-dialog pre,
+body[data-theme="dark"] .vip-dialog code,
+#vivado-app[data-theme="dark"] .vsp-root pre,
+#vivado-app[data-theme="dark"] .vsp-root code,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog pre,
+#vivado-app[data-theme="dark"] .vsp-modal-dialog code,
+#vivado-app[data-theme="dark"] .vip-dialog pre,
+#vivado-app[data-theme="dark"] .vip-dialog code,
+body.dark-theme .vsp-modal-dialog pre,
+body.dark-theme .vsp-modal-dialog code,
+body.dark-theme .vip-dialog pre,
+body.dark-theme .vip-dialog code {
+  background-color: #12161c;
+  color: #e6edf5;
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] .vip-code-pre code,
+body[data-theme="dark"] .vip-code-pre code,
+#vivado-app[data-theme="dark"] .vip-code-pre code {
+  background-color: transparent;
+  color: #e6edf5;
+}
+
+:root[data-theme="dark"] .vsp-tcl-input,
+body[data-theme="dark"] .vsp-tcl-input,
+#vivado-app[data-theme="dark"] .vsp-tcl-input {
+  background-color: transparent;
+  border-color: transparent;
+  color: #eef3f9;
+}

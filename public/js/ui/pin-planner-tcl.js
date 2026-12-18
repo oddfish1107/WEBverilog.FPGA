@@ -294,14 +294,96 @@ function ensurePinTclStyles() {
   const style = document.createElement('style');
   style.id = 'vivado-pin-tcl-styles';
   style.textContent = `
+    :root {
+      --vpp-bg-panel: var(--viv-bg-panel, #ffffff);
+      --vpp-bg-canvas: var(--viv-bg-panel-alt, #f6f8fb);
+      --vpp-bg-header: var(--viv-bg-panel-header, #e5e7eb);
+      --vpp-bg-elevated: var(--viv-bg-panel-subbar, #f3f4f6);
+      --vpp-bg-hover: var(--viv-bg-row-hover, #eef5ff);
+      --vpp-bg-selected: var(--viv-bg-row-selected, #dbeafe);
+      --vpp-bg-input: var(--viv-bg-input, #ffffff);
+      --vpp-bg-code: #f8fafc;
+      --vpp-border: var(--viv-border, #cfd4dc);
+      --vpp-border-subtle: var(--viv-border-subtle, #e4e7ec);
+      --vpp-text: var(--viv-text-primary, #181c23);
+      --vpp-text-sec: var(--viv-text-secondary, #475467);
+      --vpp-text-muted: var(--viv-text-muted, #5c667a);
+      --vpp-link: var(--viv-link, #175cd3);
+      --vpp-ok: #15803d;
+      --vpp-ok-bg: #dcfce7;
+      --vpp-ok-border: #86efac;
+      --vpp-warn: #b45309;
+      --vpp-warn-bg: #fef3c7;
+      --vpp-err: #b91c1c;
+      --vpp-err-bg: #fee2e2;
+      --vpp-err-border: #fca5a5;
+      --vpp-info: #1d4ed8;
+      --vpp-info-bg: #dbeafe;
+      --vpp-info-border: #93c5fd;
+      --vpp-banner-bg: #e8f1fc;
+      --vpp-banner-fg: #123c73;
+      --vpp-banner-border: #b8d2f4;
+      --vpp-tcl-bg: #ffffff;
+      --vpp-tcl-bar: #f3f4f6;
+      --vpp-tcl-border: #cfd4dc;
+      --vpp-tcl-text: #181c23;
+      --vpp-tcl-cmd: #175cd3;
+      --vpp-tcl-info: #334155;
+      --vpp-tcl-ok: #15803d;
+      --vpp-tcl-warn: #b45309;
+      --vpp-tcl-err: #b91c1c;
+    }
+    :root[data-theme="dark"],
+    body[data-theme="dark"],
+    #vivado-app[data-theme="dark"],
+    body.dark-theme {
+      --vpp-bg-panel: var(--viv-bg-panel, #1b2027);
+      --vpp-bg-canvas: #13171f;
+      --vpp-bg-header: var(--viv-bg-panel-header, #252d38);
+      --vpp-bg-elevated: var(--viv-bg-panel-subbar, #202631);
+      --vpp-bg-hover: var(--viv-bg-row-hover, #243347);
+      --vpp-bg-selected: var(--viv-bg-row-selected, #1e3a5f);
+      --vpp-bg-input: #14181e;
+      --vpp-bg-code: #0f141c;
+      --vpp-border: var(--viv-border, #343d4b);
+      --vpp-border-subtle: var(--viv-border-subtle, #283140);
+      --vpp-text: #eef3f9;
+      --vpp-text-sec: #c3cfde;
+      --vpp-text-muted: #95a4b8;
+      --vpp-link: #7dd3fc;
+      --vpp-ok: #4ade80;
+      --vpp-ok-bg: rgba(34, 197, 94, 0.18);
+      --vpp-ok-border: rgba(74, 222, 128, 0.45);
+      --vpp-warn: #fbbf24;
+      --vpp-warn-bg: rgba(245, 158, 11, 0.18);
+      --vpp-err: #f87171;
+      --vpp-err-bg: rgba(239, 68, 68, 0.2);
+      --vpp-err-border: rgba(248, 113, 113, 0.48);
+      --vpp-info: #60a5fa;
+      --vpp-info-bg: rgba(59, 130, 246, 0.2);
+      --vpp-info-border: rgba(96, 165, 250, 0.45);
+      --vpp-banner-bg: rgba(37, 99, 235, 0.18);
+      --vpp-banner-fg: #bfdbfe;
+      --vpp-banner-border: rgba(96, 165, 250, 0.35);
+      --vpp-tcl-bg: #0e131b;
+      --vpp-tcl-bar: #161d29;
+      --vpp-tcl-border: #2c374b;
+      --vpp-tcl-text: #eef3f9;
+      --vpp-tcl-cmd: #38bdf8;
+      --vpp-tcl-info: #d5e0ee;
+      --vpp-tcl-ok: #4ade80;
+      --vpp-tcl-warn: #fbbf24;
+      --vpp-tcl-err: #f87171;
+    }
+
     .vpp-root {
       display: flex;
       flex-direction: column;
       height: 100%;
       min-height: 480px;
-      background: var(--bg-panel, #141820);
-      color: var(--text-primary, #e2e8f0);
-      font-family: var(--font-sans, 'Segoe UI', system-ui, -apple-system, sans-serif);
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text);
+      font-family: var(--viv-font-sans, 'Segoe UI', system-ui, -apple-system, sans-serif);
       font-size: 12px;
       overflow: hidden;
     }
@@ -312,8 +394,8 @@ function ensurePinTclStyles() {
       justify-content: space-between;
       gap: 8px;
       padding: 8px 12px;
-      background: var(--bg-header, #1a202c);
-      border-bottom: 1px solid var(--border-color, #2d3748);
+      background: var(--vpp-bg-header);
+      border-bottom: 1px solid var(--vpp-border);
     }
     .vpp-toolbar-left, .vpp-toolbar-right {
       display: flex;
@@ -322,37 +404,38 @@ function ensurePinTclStyles() {
       gap: 6px;
     }
     .vpp-title-badge {
-      font-weight: 600;
-      color: var(--text-primary, #f8fafc);
+      font-weight: 700;
+      color: var(--vpp-text);
       padding-right: 6px;
-      border-right: 1px solid var(--border-color, #334155);
+      border-right: 1px solid var(--vpp-border);
       margin-right: 4px;
     }
     .vpp-part-pill {
-      background: rgba(56, 189, 248, 0.14);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: var(--vpp-info-bg);
+      color: var(--vpp-info);
+      border: 1px solid var(--vpp-info-border);
       border-radius: 4px;
       padding: 2px 7px;
-      font-family: var(--font-mono, 'Cascadia Code', Consolas, monospace);
+      font-family: var(--viv-font-mono, 'Cascadia Code', Consolas, monospace);
       font-size: 11px;
+      font-weight: 600;
     }
     .vpp-status-pill {
       border-radius: 4px;
       padding: 2px 8px;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 700;
       border: 1px solid transparent;
     }
     .vpp-status-pill.ok {
-      background: rgba(16, 185, 129, 0.14);
-      color: #34d399;
-      border-color: rgba(16, 185, 129, 0.35);
+      background: var(--vpp-ok-bg);
+      color: var(--vpp-ok);
+      border-color: var(--vpp-ok-border);
     }
     .vpp-status-pill.err {
-      background: rgba(239, 68, 68, 0.16);
-      color: #f87171;
-      border-color: rgba(239, 68, 68, 0.4);
+      background: var(--vpp-err-bg);
+      color: var(--vpp-err);
+      border-color: var(--vpp-err-border);
     }
     .vpp-btn {
       display: inline-flex;
@@ -360,40 +443,41 @@ function ensurePinTclStyles() {
       gap: 5px;
       padding: 5px 10px;
       border-radius: 4px;
-      border: 1px solid var(--border-color, #334155);
-      background: var(--bg-elevated, #232b38);
-      color: var(--text-primary, #f1f5f9);
+      border: 1px solid var(--vpp-border);
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text);
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s;
     }
     .vpp-btn:hover {
-      background: var(--bg-hover, #2d3848);
-      border-color: #60a5fa;
+      background: var(--vpp-bg-hover);
+      border-color: var(--vpp-info);
     }
     .vpp-btn.primary {
       background: linear-gradient(180deg, #2563eb, #1d4ed8);
-      border-color: #3b82f6;
+      border-color: #2563eb;
       color: #ffffff;
     }
     .vpp-btn.primary:hover {
       background: linear-gradient(180deg, #3b82f6, #2563eb);
+      color: #ffffff;
     }
     .vpp-btn.accent {
-      background: rgba(16, 185, 129, 0.16);
-      border-color: rgba(16, 185, 129, 0.45);
-      color: #34d399;
+      background: var(--vpp-ok-bg);
+      border-color: var(--vpp-ok-border);
+      color: var(--vpp-ok);
     }
     .vpp-btn.accent:hover {
-      background: rgba(16, 185, 129, 0.28);
+      filter: brightness(0.95);
     }
     .vpp-banner {
       padding: 5px 12px;
       font-size: 11.5px;
-      background: rgba(37, 99, 235, 0.14);
-      border-bottom: 1px solid rgba(59, 130, 246, 0.25);
-      color: #93c5fd;
+      background: var(--vpp-banner-bg);
+      border-bottom: 1px solid var(--vpp-banner-border);
+      color: var(--vpp-banner-fg);
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -415,11 +499,11 @@ function ensurePinTclStyles() {
     .vpp-pkg-pane {
       display: flex;
       flex-direction: column;
-      border-right: 1px solid var(--border-color, #2d3748);
+      border-right: 1px solid var(--vpp-border);
       padding: 10px;
       gap: 8px;
       overflow: auto;
-      background: var(--bg-canvas, #0f131a);
+      background: var(--vpp-bg-canvas);
     }
     .vpp-filter-bar {
       display: flex;
@@ -430,19 +514,20 @@ function ensurePinTclStyles() {
       padding: 3px 8px;
       font-size: 11px;
       border-radius: 12px;
-      border: 1px solid var(--border-color, #2d3748);
-      background: var(--bg-panel, #181e29);
-      color: var(--text-secondary, #94a3b8);
+      border: 1px solid var(--vpp-border);
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text-sec);
       cursor: pointer;
       user-select: none;
+      font-weight: 600;
     }
     .vpp-chip:hover {
-      color: #f8fafc;
-      border-color: #475569;
+      color: var(--vpp-text);
+      border-color: var(--vpp-info);
     }
     .vpp-chip.active {
       background: #2563eb;
-      border-color: #3b82f6;
+      border-color: #2563eb;
       color: #ffffff;
       font-weight: 600;
     }
@@ -453,7 +538,7 @@ function ensurePinTclStyles() {
       justify-content: center;
       padding: 8px;
       background: #0b0e14;
-      border: 1px solid #263042;
+      border: 1px solid var(--vpp-border);
       border-radius: 6px;
       position: relative;
     }
@@ -466,20 +551,20 @@ function ensurePinTclStyles() {
       user-select: none;
     }
     .vpp-bga-axis {
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 9.5px;
-      color: #64748b;
+      color: #94a3b8;
       font-weight: 700;
     }
     .vpp-ball {
       width: 17px;
       height: 17px;
       border-radius: 50%;
-      border: 1.5px solid rgba(255, 255, 255, 0.12);
+      border: 1.5px solid rgba(255, 255, 255, 0.14);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 7.5px;
       font-weight: 700;
       cursor: pointer;
@@ -529,7 +614,7 @@ function ensurePinTclStyles() {
     .vpp-ball.gnd {
       background: #1f2937;
       border-color: #4b5563;
-      color: #9ca3af;
+      color: #cbd5e1;
     }
     .vpp-ball.config {
       background: radial-gradient(circle at 35% 35%, #f59e0b, #b45309);
@@ -538,15 +623,15 @@ function ensurePinTclStyles() {
     }
     .vpp-ball.nc {
       background: #111827;
-      border-color: #1f2937;
-      color: #4b5563;
+      border-color: #334155;
+      color: #64748b;
     }
     .vpp-legend {
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
       font-size: 10.5px;
-      color: #94a3b8;
+      color: var(--vpp-text-sec);
       padding: 2px 4px;
     }
     .vpp-legend-item {
@@ -561,13 +646,14 @@ function ensurePinTclStyles() {
       display: inline-block;
     }
     .vpp-inspector {
-      background: var(--bg-panel, #171d28);
-      border: 1px solid var(--border-color, #2d3748);
+      background: var(--vpp-bg-panel);
+      border: 1px solid var(--vpp-border);
       border-radius: 6px;
       padding: 8px 10px;
       display: flex;
       flex-direction: column;
       gap: 6px;
+      color: var(--vpp-text);
     }
     .vpp-inspector-head {
       display: flex;
@@ -575,10 +661,11 @@ function ensurePinTclStyles() {
       align-items: center;
       gap: 8px;
       font-weight: 600;
+      color: var(--vpp-text);
     }
     .vpp-inspector-desc {
       font-size: 11px;
-      color: #94a3b8;
+      color: var(--vpp-text-sec);
       line-height: 1.4;
     }
     .vpp-inspector-assign {
@@ -592,6 +679,7 @@ function ensurePinTclStyles() {
       flex-direction: column;
       min-height: 0;
       overflow: hidden;
+      background: var(--vpp-bg-panel);
     }
     .vpp-table-tools {
       display: flex;
@@ -599,17 +687,42 @@ function ensurePinTclStyles() {
       justify-content: space-between;
       gap: 8px;
       padding: 7px 10px;
-      border-bottom: 1px solid var(--border-color, #2d3748);
-      background: var(--bg-elevated, #1a212e);
+      border-bottom: 1px solid var(--vpp-border);
+      background: var(--vpp-bg-elevated);
+      color: var(--vpp-text);
     }
     .vpp-input, .vpp-select {
-      background: var(--bg-canvas, #0f131a);
-      color: var(--text-primary, #e2e8f0);
-      border: 1px solid var(--border-color, #334155);
+      background-color: var(--vpp-bg-input);
+      color: var(--vpp-text);
+      border: 1px solid var(--vpp-border);
       border-radius: 4px;
       padding: 3px 7px;
       font-size: 11.5px;
       font-family: inherit;
+      color-scheme: light;
+    }
+    .vpp-select option,
+    .vpp-select optgroup {
+      background-color: var(--vpp-bg-input);
+      color: var(--vpp-text);
+    }
+    .vpp-input::placeholder {
+      color: var(--vpp-text-muted);
+    }
+    :root[data-theme="dark"] .vpp-input,
+    :root[data-theme="dark"] .vpp-select,
+    :root[data-theme="dark"] .vpp-select option,
+    :root[data-theme="dark"] .vpp-select optgroup,
+    body[data-theme="dark"] .vpp-input,
+    body[data-theme="dark"] .vpp-select,
+    body[data-theme="dark"] .vpp-select option,
+    #vivado-app[data-theme="dark"] .vpp-input,
+    #vivado-app[data-theme="dark"] .vpp-select,
+    #vivado-app[data-theme="dark"] .vpp-select option {
+      background-color: #14181e;
+      color: #eef3f9;
+      border-color: #455163;
+      color-scheme: dark;
     }
     .vpp-input:focus, .vpp-select:focus {
       outline: none;
@@ -623,85 +736,90 @@ function ensurePinTclStyles() {
       width: 100%;
       border-collapse: collapse;
       font-size: 11.5px;
+      color: var(--vpp-text);
     }
     .vpp-table th {
       position: sticky;
       top: 0;
       z-index: 2;
-      background: var(--bg-header, #1e2636);
-      color: #cbd5e1;
+      background: var(--vpp-bg-header);
+      color: var(--vpp-text);
       text-align: left;
       padding: 6px 8px;
-      border-bottom: 1px solid var(--border-color, #334155);
-      font-weight: 600;
+      border-bottom: 1px solid var(--vpp-border);
+      font-weight: 700;
       white-space: nowrap;
     }
     .vpp-table td {
       padding: 4px 8px;
-      border-bottom: 1px solid rgba(51, 65, 85, 0.45);
+      border-bottom: 1px solid var(--vpp-border-subtle);
       vertical-align: middle;
+      color: var(--vpp-text);
     }
     .vpp-table tr:hover {
-      background: rgba(59, 130, 246, 0.08);
+      background: var(--vpp-bg-hover);
     }
     .vpp-table tr.selected-row {
-      background: rgba(37, 99, 235, 0.18);
+      background: var(--vpp-bg-selected);
     }
     .vpp-port-name {
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-weight: 600;
-      color: #f8fafc;
+      color: var(--vpp-text);
       cursor: pointer;
     }
     .vpp-dir-badge {
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 10px;
       padding: 1px 5px;
       border-radius: 3px;
       font-weight: 700;
     }
-    .vpp-dir-IN { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
-    .vpp-dir-OUT { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
-    .vpp-dir-INOUT { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+    .vpp-dir-IN { background: var(--vpp-info-bg); color: var(--vpp-info); }
+    .vpp-dir-OUT { background: rgba(168, 85, 247, 0.16); color: #9333ea; }
+    :root[data-theme="dark"] .vpp-dir-OUT,
+    body[data-theme="dark"] .vpp-dir-OUT,
+    #vivado-app[data-theme="dark"] .vpp-dir-OUT { color: #d8b4fe; }
+    .vpp-dir-INOUT { background: var(--vpp-warn-bg); color: var(--vpp-warn); }
     .vpp-drc-ok {
-      color: #34d399;
+      color: var(--vpp-ok);
       font-weight: 700;
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 11px;
     }
     .vpp-drc-err {
-      background: rgba(239, 68, 68, 0.18);
-      color: #fca5a5;
-      border: 1px solid rgba(239, 68, 68, 0.45);
+      background: var(--vpp-err-bg);
+      color: var(--vpp-err);
+      border: 1px solid var(--vpp-err-border);
       padding: 1px 6px;
       border-radius: 3px;
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 10.5px;
       font-weight: 700;
       display: inline-block;
     }
     .vpp-actlow-yes {
-      background: rgba(245, 158, 11, 0.16);
-      color: #fbbf24;
+      background: var(--vpp-warn-bg);
+      color: var(--vpp-warn);
       padding: 1px 6px;
       border-radius: 3px;
       font-size: 10.5px;
       font-weight: 600;
     }
     .vpp-actlow-no {
-      color: #64748b;
+      color: var(--vpp-text-muted);
       font-size: 10.5px;
     }
 
-    /* Tcl Console */
+    /* Tcl Console — High Contrast in BOTH Light & Dark Modes */
     .vtcl-root {
       display: flex;
       flex-direction: column;
       height: 100%;
       min-height: 160px;
-      background: #0b0f17;
-      color: #e2e8f0;
-      font-family: var(--font-mono, 'Cascadia Code', Consolas, 'Courier New', monospace);
+      background: var(--vpp-tcl-bg);
+      color: var(--vpp-tcl-text);
+      font-family: var(--viv-font-mono, 'Cascadia Code', Consolas, 'Courier New', monospace);
       font-size: 12px;
     }
     .vtcl-quickbar {
@@ -710,22 +828,24 @@ function ensurePinTclStyles() {
       gap: 5px;
       flex-wrap: wrap;
       padding: 4px 8px;
-      background: #131924;
-      border-bottom: 1px solid #222c3c;
+      background: var(--vpp-tcl-bar);
+      border-bottom: 1px solid var(--vpp-tcl-border);
     }
     .vtcl-qbtn {
-      background: #1c2433;
-      color: #93c5fd;
-      border: 1px solid #2c384e;
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-link);
+      border: 1px solid var(--vpp-border);
       border-radius: 3px;
       padding: 2px 7px;
       font-family: inherit;
       font-size: 10.5px;
+      font-weight: 600;
       cursor: pointer;
     }
     .vtcl-qbtn:hover {
-      background: #263349;
-      color: #fff;
+      background: var(--vpp-bg-hover);
+      color: var(--vpp-text);
+      border-color: var(--vpp-info);
     }
     .vtcl-log {
       flex: 1;
@@ -734,25 +854,27 @@ function ensurePinTclStyles() {
       white-space: pre-wrap;
       word-break: break-word;
       line-height: 1.45;
+      user-select: text;
+      color: var(--vpp-tcl-text);
     }
     .vtcl-line { margin: 1px 0; }
-    .vtcl-line.cmd { color: #38bdf8; font-weight: 600; }
-    .vtcl-line.info { color: #cbd5e1; }
-    .vtcl-line.success { color: #34d399; }
-    .vtcl-line.warn { color: #fbbf24; }
-    .vtcl-line.error { color: #f87171; }
-    .vtcl-line.table { color: #e2e8f0; }
+    .vtcl-line.cmd { color: var(--vpp-tcl-cmd); font-weight: 700; }
+    .vtcl-line.info { color: var(--vpp-tcl-info); }
+    .vtcl-line.success { color: var(--vpp-tcl-ok); font-weight: 600; }
+    .vtcl-line.warn { color: var(--vpp-tcl-warn); }
+    .vtcl-line.error { color: var(--vpp-tcl-err); font-weight: 600; }
+    .vtcl-line.table { color: var(--vpp-tcl-text); }
     .vtcl-prompt-bar {
       display: flex;
       align-items: center;
       gap: 6px;
       padding: 5px 10px;
-      background: #111826;
-      border-top: 1px solid #263246;
+      background: var(--vpp-tcl-bar);
+      border-top: 1px solid var(--vpp-tcl-border);
       position: relative;
     }
     .vtcl-prompt-label {
-      color: #38bdf8;
+      color: var(--vpp-tcl-cmd);
       font-weight: 700;
       user-select: none;
       white-space: nowrap;
@@ -761,13 +883,16 @@ function ensurePinTclStyles() {
       flex: 1;
       background: transparent;
       border: none;
-      color: #f8fafc;
+      color: var(--vpp-tcl-text);
       font-family: inherit;
       font-size: 12px;
       outline: none;
     }
+    .vtcl-input::placeholder {
+      color: var(--vpp-text-muted);
+    }
     .vtcl-hint {
-      color: #64748b;
+      color: var(--vpp-text-muted);
       font-size: 11px;
       white-space: nowrap;
       max-width: 340px;
@@ -780,17 +905,17 @@ function ensurePinTclStyles() {
       display: flex;
       height: 100%;
       min-height: 220px;
-      background: var(--bg-panel, #131822);
-      color: var(--text-primary, #e2e8f0);
-      font-family: var(--font-sans, 'Segoe UI', system-ui, sans-serif);
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text);
+      font-family: var(--viv-font-sans, 'Segoe UI', system-ui, sans-serif);
       font-size: 12px;
       overflow: hidden;
     }
     .vrpt-nav {
       width: 225px;
       flex-shrink: 0;
-      border-right: 1px solid var(--border-color, #283244);
-      background: var(--bg-header, #171d29);
+      border-right: 1px solid var(--vpp-border);
+      background: var(--vpp-bg-elevated);
       padding: 8px 6px;
       display: flex;
       flex-direction: column;
@@ -803,24 +928,25 @@ function ensurePinTclStyles() {
       border-radius: 4px;
       border: 1px solid transparent;
       background: transparent;
-      color: #94a3b8;
+      color: var(--vpp-text-sec);
       font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
     }
     .vrpt-tab:hover {
-      background: rgba(255, 255, 255, 0.05);
-      color: #f8fafc;
+      background: var(--vpp-bg-hover);
+      color: var(--vpp-text);
     }
     .vrpt-tab.active {
-      background: rgba(37, 99, 235, 0.2);
-      border-color: rgba(59, 130, 246, 0.5);
-      color: #60a5fa;
+      background: var(--vpp-bg-selected);
+      border-color: var(--vpp-info);
+      color: var(--vpp-text);
     }
     .vrpt-body {
       flex: 1;
       overflow: auto;
       padding: 12px 16px;
+      user-select: text;
     }
     .vrpt-cards {
       display: grid;
@@ -829,30 +955,33 @@ function ensurePinTclStyles() {
       margin-bottom: 14px;
     }
     .vrpt-card {
-      background: var(--bg-elevated, #1b2230);
-      border: 1px solid var(--border-color, #2c374b);
+      background: var(--vpp-bg-elevated);
+      border: 1px solid var(--vpp-border);
       border-radius: 6px;
       padding: 9px 11px;
+      color: var(--vpp-text);
     }
     .vrpt-card-label {
       font-size: 10.5px;
-      color: #94a3b8;
+      color: var(--vpp-text-muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      font-weight: 600;
     }
     .vrpt-card-val {
       font-size: 17px;
       font-weight: 700;
       margin-top: 3px;
-      font-family: var(--font-mono, Consolas, monospace);
+      font-family: var(--viv-font-mono, Consolas, monospace);
+      color: var(--vpp-text);
     }
     .vrpt-bar-track {
       width: 110px;
       height: 8px;
-      background: #0f172a;
+      background: var(--vpp-bg-canvas);
       border-radius: 4px;
       overflow: hidden;
-      border: 1px solid #334155;
+      border: 1px solid var(--vpp-border);
       display: inline-block;
       vertical-align: middle;
       margin-right: 6px;
@@ -862,11 +991,11 @@ function ensurePinTclStyles() {
       background: linear-gradient(90deg, #3b82f6, #10b981);
     }
 
-    /* Modals (Templates & IP Catalog) */
+    /* Modals (Language Templates & IP Catalog) — Full Light & Dark Contrast */
     .vmod-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(4, 7, 13, 0.76);
+      background: rgba(15, 23, 42, 0.58);
       backdrop-filter: blur(2px);
       z-index: 9000;
       display: flex;
@@ -877,15 +1006,15 @@ function ensurePinTclStyles() {
     .vmod-dialog {
       width: min(1060px, 96vw);
       height: min(720px, 90vh);
-      background: #151b26;
-      color: #e2e8f0;
-      border: 1px solid #334155;
-      border-radius: 8px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text);
+      border: 1px solid var(--vpp-border);
+      border-radius: 6px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      font-family: var(--font-sans, 'Segoe UI', system-ui, sans-serif);
+      font-family: var(--viv-font-sans, 'Segoe UI', system-ui, sans-serif);
       font-size: 12.5px;
     }
     .vmod-header {
@@ -893,26 +1022,26 @@ function ensurePinTclStyles() {
       align-items: center;
       justify-content: space-between;
       padding: 10px 16px;
-      background: #1b2434;
-      border-bottom: 1px solid #2d3a50;
+      background: var(--vpp-bg-header);
+      border-bottom: 1px solid var(--vpp-border);
     }
     .vmod-title {
       font-size: 14px;
       font-weight: 700;
-      color: #f8fafc;
+      color: var(--vpp-text);
     }
     .vmod-close {
       background: transparent;
       border: 1px solid transparent;
-      color: #94a3b8;
+      color: var(--vpp-text-sec);
       font-size: 16px;
       cursor: pointer;
       border-radius: 4px;
       padding: 2px 8px;
     }
     .vmod-close:hover {
-      background: rgba(239, 68, 68, 0.2);
-      color: #fca5a5;
+      background: var(--vpp-err-bg);
+      color: var(--vpp-err);
     }
     .vmod-content {
       display: grid;
@@ -922,8 +1051,8 @@ function ensurePinTclStyles() {
       overflow: hidden;
     }
     .vmod-sidebar {
-      border-right: 1px solid #2b364a;
-      background: #111620;
+      border-right: 1px solid var(--vpp-border);
+      background: var(--vpp-bg-canvas);
       display: flex;
       flex-direction: column;
       overflow-y: auto;
@@ -935,27 +1064,27 @@ function ensurePinTclStyles() {
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      color: #64748b;
+      color: var(--vpp-text-muted);
       padding: 8px 6px 3px;
     }
     .vmod-item {
       text-align: left;
       padding: 7px 9px;
-      border-radius: 5px;
+      border-radius: 4px;
       border: 1px solid transparent;
       background: transparent;
-      color: #cbd5e1;
+      color: var(--vpp-text);
       cursor: pointer;
       font-size: 12px;
     }
     .vmod-item:hover {
-      background: #1c2536;
+      background: var(--vpp-bg-hover);
     }
     .vmod-item.active {
-      background: rgba(37, 99, 235, 0.24);
-      border-color: #3b82f6;
-      color: #ffffff;
-      font-weight: 600;
+      background: var(--vpp-bg-selected);
+      border-color: var(--vpp-info);
+      color: var(--vpp-text);
+      font-weight: 700;
     }
     .vmod-main {
       display: flex;
@@ -964,29 +1093,36 @@ function ensurePinTclStyles() {
       gap: 10px;
       overflow-y: auto;
       min-height: 0;
+      background: var(--vpp-bg-panel);
+      color: var(--vpp-text);
     }
     .vmod-code {
       flex: 1;
       min-height: 220px;
-      background: #0b0f17;
-      border: 1px solid #283448;
-      border-radius: 6px;
+      background: var(--vpp-bg-code);
+      border: 1px solid var(--vpp-border);
+      border-radius: 5px;
       padding: 10px 12px;
       overflow: auto;
-      font-family: var(--font-mono, 'Cascadia Code', Consolas, monospace);
+      font-family: var(--viv-font-mono, 'Cascadia Code', Consolas, monospace);
       font-size: 11.5px;
-      line-height: 1.45;
-      color: #dbeafe;
+      line-height: 1.48;
+      color: var(--vpp-text);
       margin: 0;
       white-space: pre;
+      user-select: text;
+    }
+    .vmod-code code {
+      background: transparent;
+      color: inherit;
     }
     .vmod-form-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
       gap: 10px;
-      background: #1a2232;
-      border: 1px solid #2c3952;
-      border-radius: 6px;
+      background: var(--vpp-bg-elevated);
+      border: 1px solid var(--vpp-border);
+      border-radius: 5px;
       padding: 10px 12px;
     }
     .vmod-field {
@@ -996,7 +1132,7 @@ function ensurePinTclStyles() {
     }
     .vmod-field label {
       font-size: 11px;
-      color: #94a3b8;
+      color: var(--vpp-text-sec);
       font-weight: 600;
     }
     .vmod-footer {
@@ -1004,8 +1140,8 @@ function ensurePinTclStyles() {
       align-items: center;
       justify-content: space-between;
       padding: 10px 16px;
-      background: #192131;
-      border-top: 1px solid #2d3a50;
+      background: var(--vpp-bg-elevated);
+      border-top: 1px solid var(--vpp-border);
     }
   `;
   document.head.appendChild(style);
@@ -1507,7 +1643,7 @@ export class VivadoPinPlanner {
           `;
         })
         .join('')
-      : `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b;">
+      : `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--vpp-text-muted);">
           ${this.scalarPorts.length === 0
             ? 'No top-level Verilog ports loaded yet. Run Linter / Synthesis or open a Basys 3 project to plan I/O pins.'
             : 'No ports match the active peripheral filter or search query.'}
@@ -1552,7 +1688,7 @@ export class VivadoPinPlanner {
           <div class="vpp-pkg-pane">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <strong style="font-size:12px;">Package View — Artix-7 <code>cpg236</code> (19×19 BGA Top-View A1..W19)</strong>
-              <span style="font-size:10.5px;color:#94a3b8;">106 Bonded IOBs · 3.3V LVCMOS33</span>
+              <span style="font-size:10.5px;color:var(--vpp-text-muted);">106 Bonded IOBs · 3.3V LVCMOS33</span>
             </div>
 
             <div class="vpp-filter-bar">
@@ -1582,7 +1718,7 @@ export class VivadoPinPlanner {
             <div class="vpp-inspector">
               <div class="vpp-inspector-head">
                 <span>BGA Ball <code>${escapeHtml(selBall.pin)}</code> — ${escapeHtml(selB3 ? `${selB3.canonicalPort} (${selB3.group})` : selBall.type.toUpperCase())}</span>
-                <span style="font-size:11px;color:${selAssignedPorts.length ? '#34d399' : '#94a3b8'};">
+                <span style="font-size:11px;color:${selAssignedPorts.length ? 'var(--vpp-ok)' : 'var(--vpp-text-muted)'};">
                   ${selAssignedPorts.length ? `Assigned -> ${escapeHtml(selAssignedPorts.join(', '))}` : 'Available'}
                 </span>
               </div>
@@ -1590,7 +1726,7 @@ export class VivadoPinPlanner {
               ${
                 canAssignSelectedBall && this.scalarPorts.length > 0
                   ? `<div class="vpp-inspector-assign">
-                      <span style="font-size:11px;color:#cbd5e1;">Assign <code>${escapeHtml(selBall.pin)}</code> to port:</span>
+                      <span style="font-size:11px;color:var(--vpp-text-sec);">Assign <code>${escapeHtml(selBall.pin)}</code> to port:</span>
                       <select class="vpp-select" data-inspector-port-select>${portAssignOptions}</select>
                       <button type="button" class="vpp-btn primary" data-action="assign-ball-to-port">Assign Ball ${escapeHtml(selBall.pin)}</button>
                     </div>`
@@ -2034,7 +2170,7 @@ export class VivadoTclConsole {
     this.containerEl.innerHTML = `
       <div class="vtcl-root">
         <div class="vtcl-quickbar">
-          <span style="color:#64748b;font-size:10.5px;margin-right:4px;">Quick Tcl:</span>
+          <span style="color:var(--vpp-text-muted);font-size:10.5px;margin-right:4px;">Quick Tcl:</span>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_utilization">report_utilization</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_timing_summary">report_timing_summary</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_drc">report_drc</button>
@@ -2610,9 +2746,9 @@ export function renderReportsPanel(containerEl, synthesisResult) {
 
   if (!synthesisResult) {
     containerEl.innerHTML = `
-      <div class="vrpt-root" style="align-items:center;justify-content:center;padding:24px;text-align:center;color:#94a3b8;">
+      <div class="vrpt-root" style="align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--vpp-text-sec);">
         <div>
-          <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-bottom:6px;">No Synthesis Engineering Reports Available Yet</div>
+          <div style="font-size:14px;font-weight:700;color:var(--vpp-text);margin-bottom:6px;">No Synthesis Engineering Reports Available Yet</div>
           <div>Run <strong>Synthesis (<code>synth_1</code>)</strong> from the Flow Navigator or Tcl Console (<code>launch_runs synth_1</code>) to generate Artix-7 Utilization, STA Timing, DRC, and Power reports.</div>
         </div>
       </div>
@@ -2642,16 +2778,16 @@ export function renderReportsPanel(containerEl, synthesisResult) {
       return `
         <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;">
           <strong>Utilization Report (synth_1) — ${escapeHtml(m.part)} (Top: <code>${escapeHtml(m.topModule)}</code>)</strong>
-          <span style="color:#94a3b8;font-size:11px;">Engine: ${escapeHtml(m.engine)}</span>
+          <span style="color:var(--vpp-text-muted);font-size:11px;">Engine: ${escapeHtml(m.engine)}</span>
         </div>
         <div class="vrpt-cards">
           <div class="vrpt-card">
             <div class="vrpt-card-label">Slice LUTs</div>
-            <div class="vrpt-card-val">${u.lut.toLocaleString()} <span style="font-size:11px;color:#94a3b8;">/ 20,800 (${((u.lut / u.maxLut) * 100).toFixed(2)}%)</span></div>
+            <div class="vrpt-card-val">${u.lut.toLocaleString()} <span style="font-size:11px;color:var(--vpp-text-muted);">/ 20,800 (${((u.lut / u.maxLut) * 100).toFixed(2)}%)</span></div>
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">Flip-Flops</div>
-            <div class="vrpt-card-val">${u.ff.toLocaleString()} <span style="font-size:11px;color:#94a3b8;">/ 41,600 (${((u.ff / u.maxFf) * 100).toFixed(2)}%)</span></div>
+            <div class="vrpt-card-val">${u.ff.toLocaleString()} <span style="font-size:11px;color:var(--vpp-text-muted);">/ 41,600 (${((u.ff / u.maxFf) * 100).toFixed(2)}%)</span></div>
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">Block RAM / DSP48E1</div>
@@ -2659,7 +2795,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">Bonded IOB</div>
-            <div class="vrpt-card-val">${u.iob} <span style="font-size:11px;color:#94a3b8;">/ 106 (${((u.iob / u.maxIo) * 100).toFixed(1)}%)</span></div>
+            <div class="vrpt-card-val">${u.iob} <span style="font-size:11px;color:var(--vpp-text-muted);">/ 106 (${((u.iob / u.maxIo) * 100).toFixed(1)}%)</span></div>
           </div>
         </div>
 
@@ -2682,12 +2818,12 @@ export function renderReportsPanel(containerEl, synthesisResult) {
                   <tr>
                     <td><strong>${escapeHtml(label)}</strong></td>
                     <td style="font-family:var(--font-mono,monospace);">${used.toLocaleString()}</td>
-                    <td style="font-family:var(--font-mono,monospace);color:#94a3b8;">${avail.toLocaleString()}</td>
+                    <td style="font-family:var(--viv-font-mono,monospace);color:var(--vpp-text-sec);">${avail.toLocaleString()}</td>
                     <td>
                       <span class="vrpt-bar-track"><span class="vrpt-bar-fill" style="width:${clamped.toFixed(1)}%;"></span></span>
-                      <span style="font-family:var(--font-mono,monospace);">${pct.toFixed(2)}%</span>
+                      <span style="font-family:var(--viv-font-mono,monospace);">${pct.toFixed(2)}%</span>
                     </td>
-                    <td style="color:#94a3b8;">${escapeHtml(note)}</td>
+                    <td style="color:var(--vpp-text-sec);">${escapeHtml(note)}</td>
                   </tr>
                 `;
               })
@@ -2723,7 +2859,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
                       return `<tr><td><code>${escapeHtml(cell)}</code></td><td>${cat}</td><td style="font-family:var(--font-mono,monospace);">${cnt}</td></tr>`;
                     })
                     .join('')
-                : '<tr><td colspan="3" style="color:#64748b;">No technology primitives instantiated (empty or wire-through module).</td></tr>'
+                : '<tr><td colspan="3" style="color:var(--vpp-text-muted);">No technology primitives instantiated (empty or wire-through module).</td></tr>'
             }
           </tbody>
         </table>
@@ -2740,14 +2876,14 @@ export function renderReportsPanel(containerEl, synthesisResult) {
             ${timingMet ? '✓ All Timing Constraints Met' : '✗ Timing Slack Violation'}
           </span>
         </div>
-        <div style="margin-bottom:12px;color:#94a3b8;font-size:11.5px;">
+        <div style="margin-bottom:12px;color:var(--vpp-text-sec);font-size:11.5px;">
           Target System Clock: <code>sys_clk_pin</code> on Pin <code>W5</code> — <strong>${t.targetClockMhz.toFixed(3)} MHz / ${t.periodNs.toFixed(3)} ns</strong>
         </div>
 
         <div class="vrpt-cards">
           <div class="vrpt-card">
             <div class="vrpt-card-label">WNS (Setup Slack)</div>
-            <div class="vrpt-card-val" style="color:${t.wns >= 0 ? '#34d399' : '#f87171'};">${t.wns >= 0 ? '+' : ''}${t.wns.toFixed(3)} ns</div>
+            <div class="vrpt-card-val" style="color:${t.wns >= 0 ? 'var(--vpp-ok)' : 'var(--vpp-err)'};">${t.wns >= 0 ? '+' : ''}${t.wns.toFixed(3)} ns</div>
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">TNS (Total Neg Slack)</div>
@@ -2755,11 +2891,11 @@ export function renderReportsPanel(containerEl, synthesisResult) {
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">WHS / THS (Hold)</div>
-            <div class="vrpt-card-val" style="color:#34d399;">+${t.whs.toFixed(3)} / ${t.ths.toFixed(3)} ns</div>
+            <div class="vrpt-card-val" style="color:var(--vpp-ok);">+${t.whs.toFixed(3)} / ${t.ths.toFixed(3)} ns</div>
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">Estimated Fmax</div>
-            <div class="vrpt-card-val" style="color:#38bdf8;">${t.fmaxMhz.toFixed(2)} MHz</div>
+            <div class="vrpt-card-val" style="color:var(--vpp-info);">${t.fmaxMhz.toFixed(2)} MHz</div>
           </div>
           <div class="vrpt-card">
             <div class="vrpt-card-label">Logic Levels</div>
@@ -2789,7 +2925,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
                   <td>${escapeHtml(s.delayType)}</td>
                   <td style="font-family:var(--font-mono,monospace);">${s.delayPs} ps</td>
                   <td style="font-family:var(--font-mono,monospace);font-weight:600;">${s.accPs} ps</td>
-                  <td style="font-family:var(--font-mono,monospace);color:#93c5fd;">${escapeHtml(s.netOrCell)}</td>
+                  <td style="font-family:var(--viv-font-mono,monospace);color:var(--vpp-link);">${escapeHtml(s.netOrCell)}</td>
                 </tr>
               `
               )
@@ -2810,7 +2946,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
         </div>
         ${
           m.drc.length === 0
-            ? `<div class="vrpt-card" style="border-color:rgba(16,185,129,0.4);color:#34d399;">
+            ? `<div class="vrpt-card" style="border-color:var(--vpp-ok-border);color:var(--vpp-ok);">
                 ✓ 0 DRC / Methodology violations detected. All top-level I/O ports have valid Basys 3 PACKAGE_PIN &amp; LVCMOS33 constraints.
                </div>`
             : groups
@@ -2819,7 +2955,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
                   if (items.length === 0) return '';
                   return `
                     <div style="margin-bottom:12px;">
-                      <div style="font-weight:700;margin-bottom:5px;color:${sev.includes('ERROR') || sev.includes('CRITICAL') ? '#f87171' : sev === 'WARNING' ? '#fbbf24' : '#38bdf8'};">
+                      <div style="font-weight:700;margin-bottom:5px;color:${sev.includes('ERROR') || sev.includes('CRITICAL') ? 'var(--vpp-err)' : sev === 'WARNING' ? 'var(--vpp-warn)' : 'var(--vpp-info)'};">
                         ${escapeHtml(sev)} (${items.length})
                       </div>
                       <table class="vpp-table">
@@ -2835,7 +2971,7 @@ export function renderReportsPanel(containerEl, synthesisResult) {
                                 <tr>
                                   <td><code>${escapeHtml(it.id || 'DRC-1')}</code></td>
                                   <td>${escapeHtml(it.message)}</td>
-                                  <td style="color:#93c5fd;">${escapeHtml(hint)}</td>
+                                  <td style="color:var(--vpp-link);">${escapeHtml(hint)}</td>
                                 </tr>
                               `;
                             })
@@ -2857,17 +2993,17 @@ export function renderReportsPanel(containerEl, synthesisResult) {
     return `
       <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;">
         <strong>Power Estimation Report (Vectorless Artix-7 Switching Activity @ 100 MHz)</strong>
-        <span style="color:#94a3b8;font-size:11px;">Ambient 25.0°C · CPG236 θJA = 4.8 °C/W</span>
+        <span style="color:var(--vpp-text-muted);font-size:11px;">Ambient 25.0°C · CPG236 θJA = 4.8 °C/W</span>
       </div>
 
       <div class="vrpt-cards">
         <div class="vrpt-card">
           <div class="vrpt-card-label">Total On-Chip Power</div>
-          <div class="vrpt-card-val" style="color:#34d399;">${p.totalW.toFixed(3)} W</div>
+          <div class="vrpt-card-val" style="color:var(--vpp-ok);">${p.totalW.toFixed(3)} W</div>
         </div>
         <div class="vrpt-card">
           <div class="vrpt-card-label">Dynamic Power</div>
-          <div class="vrpt-card-val" style="color:#38bdf8;">${p.dynamicW.toFixed(3)} W (${dynPct.toFixed(1)}%)</div>
+          <div class="vrpt-card-val" style="color:var(--vpp-info);">${p.dynamicW.toFixed(3)} W (${dynPct.toFixed(1)}%)</div>
         </div>
         <div class="vrpt-card">
           <div class="vrpt-card-label">Device Static</div>
@@ -2880,11 +3016,11 @@ export function renderReportsPanel(containerEl, synthesisResult) {
       </div>
 
       <div style="margin-bottom:14px;">
-        <div style="height:14px;border-radius:6px;overflow:hidden;display:flex;border:1px solid #334155;">
+        <div style="height:14px;border-radius:6px;overflow:hidden;display:flex;border:1px solid var(--vpp-border);">
           <div style="width:${dynPct.toFixed(1)}%;background:#3b82f6;" title="Dynamic ${p.dynamicW.toFixed(3)} W"></div>
-          <div style="width:${statPct.toFixed(1)}%;background:#475569;" title="Device Static ${p.staticW.toFixed(3)} W"></div>
+          <div style="width:${statPct.toFixed(1)}%;background:#64748b;" title="Device Static ${p.staticW.toFixed(3)} W"></div>
         </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-top:4px;">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--vpp-text-sec);margin-top:4px;">
           <span>■ Dynamic: ${p.dynamicW.toFixed(3)} W</span>
           <span>■ Device Static (xc7a35t leakage): ${p.staticW.toFixed(3)} W</span>
         </div>
@@ -3457,18 +3593,18 @@ export function openTemplatesModal(modalRoot, onInsertSnippet) {
                 placeholder="Search templates..."
                 value="${escapeHtml(search)}"
               />
-              ${sidebarHtml || '<div style="padding:12px;color:#64748b;">No matching templates.</div>'}
+              ${sidebarHtml || '<div style="padding:12px;color:var(--vpp-text-muted);">No matching templates.</div>'}
             </div>
             <div class="vmod-main">
               <div>
-                <div style="font-size:14px;font-weight:700;color:#f8fafc;">${escapeHtml(active.title)}</div>
-                <div style="color:#94a3b8;font-size:12px;margin-top:3px;">${escapeHtml(active.desc)}</div>
+                <div style="font-size:14px;font-weight:700;color:var(--vpp-text);">${escapeHtml(active.title)}</div>
+                <div style="color:var(--vpp-text-sec);font-size:12px;margin-top:3px;">${escapeHtml(active.desc)}</div>
               </div>
               <pre class="vmod-code"><code>${escapeHtml(codeText)}</code></pre>
             </div>
           </div>
           <div class="vmod-footer">
-            <span style="color:#34d399;font-size:11.5px;">${escapeHtml(feedbackText)}</span>
+            <span style="color:var(--vpp-ok);font-size:11.5px;">${escapeHtml(feedbackText)}</span>
             <div style="display:flex;gap:8px;">
               <button type="button" class="vpp-btn" data-tpl-copy>📋 Copy to Clipboard</button>
               <button type="button" class="vpp-btn primary" data-tpl-insert>➕ Insert into Editor</button>
@@ -3479,13 +3615,8 @@ export function openTemplatesModal(modalRoot, onInsertSnippet) {
       </div>
     `;
 
+    // Modals close only on explicit X / Close / Insert buttons or Esc (never on backdrop click)
     host.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', close));
-    const backdrop = host.querySelector('[data-modal-backdrop]');
-    if (backdrop) {
-      backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) close();
-      });
-    }
 
     host.querySelectorAll('[data-tpl-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4161,24 +4292,24 @@ export function openIpCatalogModal(modalRoot, onAddIpFile) {
             <div class="vmod-main">
               <div>
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <span style="font-size:14px;font-weight:700;color:#f8fafc;">${escapeHtml(core.title)}</span>
+                  <span style="font-size:14px;font-weight:700;color:var(--vpp-text);">${escapeHtml(core.title)}</span>
                   <span class="vpp-part-pill">${escapeHtml(core.vlnv)}</span>
                 </div>
-                <div style="color:#94a3b8;font-size:12px;margin-top:3px;">${escapeHtml(core.desc)}</div>
+                <div style="color:var(--vpp-text-sec);font-size:12px;margin-top:3px;">${escapeHtml(core.desc)}</div>
               </div>
 
               <div class="vmod-form-grid">
                 ${formFieldsHtml}
               </div>
 
-              <div style="font-size:11px;color:#94a3b8;font-weight:600;">
+              <div style="font-size:11px;color:var(--vpp-text-sec);font-weight:600;">
                 Live Synthesizable Verilog Preview (<code>${escapeHtml(generated.moduleName)}.v</code>) &amp; Instantiation Template:
               </div>
               <pre class="vmod-code" data-ip-preview><code>${escapeHtml(generated.code)}\n/* --- Instantiation Template ---\n${escapeHtml(generated.instantiation)}\n*/</code></pre>
             </div>
           </div>
           <div class="vmod-footer">
-            <span style="color:#93c5fd;font-size:11.5px;">Output Source File: <code>${escapeHtml(generated.moduleName)}.v</code> (100% Yosys &amp; Vivado XC7 Synthesizable)</span>
+            <span style="color:var(--vpp-link);font-size:11.5px;">Output Source File: <code>${escapeHtml(generated.moduleName)}.v</code> (100% Yosys &amp; Vivado XC7 Synthesizable)</span>
             <div style="display:flex;gap:8px;">
               <button type="button" class="vpp-btn primary" data-ip-generate>⚡ Generate &amp; Add IP to Project</button>
               <button type="button" class="vpp-btn" data-modal-close>Cancel</button>
@@ -4188,13 +4319,8 @@ export function openIpCatalogModal(modalRoot, onAddIpFile) {
       </div>
     `;
 
+    // Modals close only on explicit X / Close / Insert buttons or Esc (never on backdrop click)
     host.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', close));
-    const backdrop = host.querySelector('[data-modal-backdrop]');
-    if (backdrop) {
-      backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) close();
-      });
-    }
 
     host.querySelectorAll('[data-ip-id]').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -497,7 +497,8 @@ function ensureWaveformStyles() {
       height: 100%;
       min-height: 320px;
       background: #0f172a;
-      color: #e2e8f0;
+      color: #f1f5f9;
+      color-scheme: dark;
       font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, Roboto, sans-serif;
       font-size: 12px;
       user-select: none;
@@ -575,16 +576,29 @@ function ensureWaveformStyles() {
     .vxw-select, .vxw-input {
       height: 25px;
       padding: 0 6px;
-      background: #0f172a;
-      color: #f1f5f9;
-      border: 1px solid #334155;
+      background-color: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #475569;
       border-radius: 3px;
       font-size: 11.5px;
       font-family: inherit;
       outline: none;
+      color-scheme: dark;
+    }
+    .vxw-select option,
+    .vxw-select optgroup {
+      background-color: #0f172a;
+      color: #f8fafc;
+    }
+    .vxw-input::placeholder {
+      color: #94a3b8;
     }
     .vxw-select:focus, .vxw-input:focus {
-      border-color: #3b82f6;
+      border-color: #60a5fa;
+    }
+    .vxw-select:disabled {
+      color: #94a3b8;
+      opacity: 0.72;
     }
     .vxw-input {
       width: 135px;
@@ -596,17 +610,17 @@ function ensureWaveformStyles() {
       height: 25px;
       padding: 0 9px;
       background: #090d16;
-      border: 1px solid #334155;
+      border: 1px solid #475569;
       border-radius: 3px;
       font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
       font-size: 11px;
-      color: #cbd5e1;
+      color: #e2e8f0;
       white-space: nowrap;
     }
-    .vxw-c1-text { color: #facc15; font-weight: 600; }
+    .vxw-c1-text { color: #fde047; font-weight: 600; }
     .vxw-c2-text { color: #22d3ee; font-weight: 600; }
     .vxw-dt-text { color: #a7f3d0; font-weight: 600; }
-    .vxw-sep { color: #475569; }
+    .vxw-sep { color: #64748b; }
 
     .vxw-workspace {
       display: flex;
@@ -638,7 +652,7 @@ function ensureWaveformStyles() {
       border-bottom: 1px solid #334155;
       font-size: 11px;
       font-weight: 600;
-      color: #94a3b8;
+      color: #cbd5e1;
       letter-spacing: 0.02em;
       flex-shrink: 0;
     }
@@ -736,15 +750,15 @@ function ensureWaveformStyles() {
       background: rgba(20, 184, 166, 0.22);
     }
     .vxw-scope-prefix {
-      color: #64748b;
+      color: #94a3b8;
     }
     .vxw-sig-label {
-      color: #f1f5f9;
+      color: #f8fafc;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .vxw-sig-range {
-      color: #38bdf8;
+      color: #7dd3fc;
       margin-left: 1px;
     }
     .vxw-cell-val {
@@ -753,15 +767,15 @@ function ensureWaveformStyles() {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      color: #4ade80;
-      font-weight: 500;
+      color: #86efac;
+      font-weight: 600;
     }
     .vxw-cell-val.vxw-val-x {
-      color: #f87171;
+      color: #fca5a5;
       font-weight: 700;
     }
     .vxw-cell-val.vxw-val-z {
-      color: #fbbf24;
+      color: #fde047;
       font-weight: 600;
     }
     .vxw-cell-radix {
@@ -772,9 +786,10 @@ function ensureWaveformStyles() {
       padding: 1px 5px;
       border-radius: 3px;
       background: #1e293b;
-      border: 1px solid #334155;
-      color: #94a3b8;
+      border: 1px solid #475569;
+      color: #cbd5e1;
       font-size: 10px;
+      font-weight: 600;
     }
     .vxw-row:hover .vxw-radix-pill {
       border-color: #475569;
@@ -817,7 +832,7 @@ function ensureWaveformStyles() {
       align-items: center;
       justify-content: center;
       gap: 8px;
-      color: #64748b;
+      color: #94a3b8;
       pointer-events: none;
       text-align: center;
       padding: 16px;
@@ -825,7 +840,7 @@ function ensureWaveformStyles() {
     .vxw-empty-title {
       font-size: 13px;
       font-weight: 600;
-      color: #94a3b8;
+      color: #e2e8f0;
     }
 
     .vxw-popover, .vxw-ctx-menu {
@@ -840,6 +855,7 @@ function ensureWaveformStyles() {
       overflow-y: auto;
       padding: 4px 0;
       font-size: 11.5px;
+      color: #f1f5f9;
     }
     .vxw-menu-header {
       padding: 4px 10px;
@@ -847,7 +863,7 @@ function ensureWaveformStyles() {
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.04em;
-      color: #94a3b8;
+      color: #cbd5e1;
       border-bottom: 1px solid #334155;
       margin-bottom: 2px;
     }
@@ -2500,7 +2516,7 @@ export class VivadoWaveformViewer {
 
       // Label
       const valStr = (Math.abs(tPs) < 1e-9 ? 0 : tPs / unitDiv).toFixed(decimals);
-      ctx.fillStyle = '#cbd5e1';
+      ctx.fillStyle = '#e2e8f0';
       ctx.fillText(`${valStr} ${unitName}`, x + 4, 5);
     }
   }
@@ -2782,7 +2798,7 @@ export class VivadoWaveformViewer {
     ctx.stroke();
 
     if (label) {
-      ctx.fillStyle = state === 'x' ? '#fecaca' : state === 'z' ? '#fde68a' : '#e2e8f0';
+      ctx.fillStyle = state === 'x' ? '#fecaca' : state === 'z' ? '#fde68a' : '#f8fafc';
       const centerX = (visX0 + visX1) * 0.5;
       const textW = ctx.measureText(label).width;
       if (textW <= (visX1 - visX0 - 6)) {

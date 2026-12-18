@@ -51,6 +51,14 @@ import {
   openCustomizeIpModal,
 } from './manage-ip-studio.js';
 import { VivadoContextMenu } from './vivado-context-menu.js';
+import { runArtix7Implementation } from '../core/artix7-placer-router.js';
+import { VivadoDeviceFloorplanViewer } from './device-floorplan-viewer.js';
+import {
+  openConstraintsWizardModal,
+  openTimingConstraintsEditorModal,
+  renderDataflowView,
+  renderAnalysisReportView,
+} from './design-analysis-tools.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
@@ -226,10 +234,12 @@ class VivadoWebStudioApp {
 
     this.analysis = null;
     this.synthesisResult = null;
+    this.implResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this.lastFocusedPaneEl = null;
     this.messages = [];
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
@@ -245,6 +255,7 @@ class VivadoWebStudioApp {
 
     // Sub-components
     this.schematicViewer = null;
+    this.deviceViewer = null;
     this.waveformViewer = null;
     this.pinPlanner = null;
     this.tclConsole = null;
@@ -486,11 +497,13 @@ class VivadoWebStudioApp {
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
     this.synthesisResult = null;
+    this.implResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
     this.messages = [];
+    this.deviceViewer?.setImplementationResult?.(null);
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -994,7 +1007,37 @@ class VivadoWebStudioApp {
       this.schematicViewer = new VivadoSchematicViewer(schematicMount, {
         onSelectObject: (obj) => this._showProperties(obj),
         onModeChange: (mode) => {
-          this._updateContextBanner(mode === 'xc7' ? 'synthesized' : 'elaborated');
+          this._updateContextBanner(mode === 'impl' ? 'implemented' : mode === 'xc7' ? 'synthesized' : 'elaborated');
+        },
+      });
+    }
+
+    const deviceMount = $('device-floorplan-mount');
+    if (deviceMount) {
+      this.deviceViewer = new VivadoDeviceFloorplanViewer(deviceMount, {
+        onSelectSite: (site) => {
+          if (!site) return;
+          this._showProperties({
+            kind: 'placed_site',
+            name: site.cellName || site.name || site.loc || 'Site',
+            type: `${site.cellType || site.siteType || 'Artix-7 Site'} (Placed)`,
+            properties: {
+              LOC: site.loc || '—',
+              BEL: site.bel || '—',
+              CLOCK_REGION: site.clockRegion || '—',
+              BANK: site.bank ? `Bank ${site.bank}` : '—',
+              PACKAGE_PIN: site.pin || '—',
+              AUTO_PLACED: site.temporaryAutoPlaced ? 'Yes (Temporary - Add to .xdc)' : 'No (Constrained)',
+              NETS: Array.isArray(site.nets) ? site.nets.slice(0, 6).join(', ') : (site.net || '—'),
+            },
+          });
+        },
+        onCrossProbeCell: async (site) => {
+          const targetName = site?.cellName || site?.name;
+          if (!targetName) return;
+          await this.openSchematicFlow('impl');
+          this.schematicViewer?.focusCellByName?.(targetName);
+          this._setStatusHint(`Cross-probed "${targetName}" (${site.loc || ''}) in Implemented Schematic.`);
         },
       });
     }
@@ -1283,11 +1326,13 @@ class VivadoWebStudioApp {
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
     this.synthesisResult = null;
+    this.implResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
     this.messages = [];
+    this.deviceViewer?.setImplementationResult?.(null);
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -2428,6 +2473,10 @@ class VivadoWebStudioApp {
     const u = s?.utilization || {};
     const t = s?.timing || {};
     const p = s?.power || {};
+    const ir = this.implResult;
+    const iu = ir?.utilization || u;
+    const it = ir?.timing || t;
+    const ip = ir?.power || p;
 
     const synthStatus = !s
       ? 'Not started'
@@ -2463,16 +2512,16 @@ class VivadoWebStudioApp {
         <td class="run-child-indent">▸ ${implIcon}impl_1</td>
         <td>constrs_1</td>
         <td>${escapeHtml(implStatus)}</td>
-        <td class="num">${this.implComplete ? fmtNum(t.wns, 3) : '—'}</td>
-        <td class="num">${this.implComplete ? fmtNum(t.tns, 3) : '—'}</td>
-        <td class="num">${this.implComplete ? fmtNum(t.whs, 3) : '—'}</td>
-        <td class="num">${this.implComplete ? fmtNum(t.ths, 3) : '—'}</td>
-        <td class="num">${this.implComplete ? `${fmtNum(p.totalW, 3)} W` : '—'}</td>
-        <td class="num">${this.implComplete ? (t.logicLevels ?? '—') : '—'}</td>
-        <td class="num">${this.implComplete ? (u.lut ?? 0) : '—'}</td>
-        <td class="num">${this.implComplete ? (u.ff ?? 0) : '—'}</td>
-        <td class="num">${this.implComplete ? (u.bram ?? 0) : '—'}</td>
-        <td class="num">${this.implComplete ? (u.dsp ?? 0) : '—'}</td>
+        <td class="num">${this.implComplete ? fmtNum(it.wns, 3) : '—'}</td>
+        <td class="num">${this.implComplete ? fmtNum(it.tns, 3) : '—'}</td>
+        <td class="num">${this.implComplete ? fmtNum(it.whs, 3) : '—'}</td>
+        <td class="num">${this.implComplete ? fmtNum(it.ths, 3) : '—'}</td>
+        <td class="num">${this.implComplete ? `${fmtNum(ip.totalW, 3)} W` : '—'}</td>
+        <td class="num">${this.implComplete ? (it.logicLevels ?? t.logicLevels ?? '—') : '—'}</td>
+        <td class="num">${this.implComplete ? (iu.sliceLuts ?? iu.lut ?? 0) : '—'}</td>
+        <td class="num">${this.implComplete ? (iu.sliceRegisters ?? iu.ff ?? 0) : '—'}</td>
+        <td class="num">${this.implComplete ? (iu.bram ?? 0) : '—'}</td>
+        <td class="num">${this.implComplete ? (iu.dsp ?? 0) : '—'}</td>
       </tr>
     `;
   }
@@ -2992,10 +3041,13 @@ class VivadoWebStudioApp {
   }
 
   async openSchematicFlow(mode = 'rtl') {
-    if (!this.synthesisResult?.ok) {
-      const res = await this.runSynthesisFlow({ switchToSchematic: true, schematicMode: mode });
+    if (mode === 'impl' && !this.implComplete) {
+      const ok = await this.runImplementationFlow({ openDeviceView: false });
+      if (!ok) return;
+    } else if (!this.synthesisResult?.ok) {
+      const res = await this.runSynthesisFlow({ switchToSchematic: true, schematicMode: mode === 'impl' ? 'xc7' : mode });
       if (!res?.ok) return;
-      return;
+      if (mode !== 'impl') return;
     }
     this.activateWorkspacePanel('panel-schematic');
     const json = mode === 'rtl' ? this.synthesisResult.rtlJson : this.synthesisResult.xc7Json;
@@ -3004,67 +3056,228 @@ class VivadoWebStudioApp {
       topModule: this.synthesisResult.topModule || this.project.topModule,
       rtlJson: this.synthesisResult.rtlJson,
       xc7Json: this.synthesisResult.xc7Json,
+      implPlacements: mode === 'impl' ? (this.implResult?.cellPlacementsByName || null) : null,
     });
-    this._updateContextBanner(mode === 'rtl' ? 'elaborated' : 'synthesized');
+    this._updateContextBanner(mode === 'impl' ? 'implemented' : mode === 'xc7' ? 'synthesized' : 'elaborated');
   }
 
-  async runImplementationFlow() {
+  async runImplementationFlow({ openDeviceView = false } = {}) {
     if (!this.synthesisResult?.ok) {
       const synth = await this.runSynthesisFlow({ switchToSchematic: false });
       if (!synth?.ok) return false;
     }
-    const { drc } = this._refreshPinPlannerAndDrc();
-    const nonDrcSynthMsgs = (this.synthesisResult.messages || []).filter((m) => !isDrcDiagnosticMessage(m));
-    const fullImplDrc = this._stageDrcMessages(drc, { deferPinDrc: false });
-    const blockingErrors = fullImplDrc.filter((d) => d.severity === 'ERROR');
-    this._setMessages([...nonDrcSynthMsgs, ...fullImplDrc]);
 
-    if (blockingErrors.length > 0) {
-      this._updateTopStatusBadge(`DRC Failed (${blockingErrors.length} Errors)`, 'err');
-      this.activateDockPanel('dock-messages');
-      this.tclConsole?.print(
-        `ERROR: [DRC] Implementation blocked by ${blockingErrors.length} pin/IOSTANDARD error(s). Auto-assigning Basys 3 pins...`,
-        'error'
-      );
-      // Offer immediate 1-click Auto-Assign Basys 3 Pins modal so users never get stuck on UCIO-1/NSTD-1
-      const autoFixed = await new Promise((resolve) => {
-        this._openModal(
-          `Vivado DRC Blocked (${blockingErrors.length} Unconstrained Port Errors)`,
-          `<p>Top module <strong>${escapeHtml(this.project.topModule)}</strong> có <strong>${blockingErrors.length}</strong> lỗi gán chân (<code>DRC UCIO-1 / NSTD-1</code>) trong <code>constraints/basys3.xdc</code>.</p>
-           <p>Bấm nút bên dưới để tự động gán chuẩn toàn bộ chân <strong>Digilent Basys 3 (xc7a35tcpg236-1)</strong> và tiếp tục chạy ngay:</p>`,
-          [
-            { label: 'Để tôi tự sửa XDC', onClick: () => resolve(false) },
-            {
-              label: '✨ Auto-Assign Basys 3 Pins & Tiếp tục',
-              primary: true,
-              onClick: () => {
-                const assigned = autoAssignBasys3Pins(this._getTopPorts());
-                const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
-                this._setProjectXdcText(xdc);
-                this._refreshPinPlannerAndDrc();
-                this.tclConsole?.print('INFO: [DRC] Auto-assigned Basys 3 pins to constraints/basys3.xdc.', 'info');
-                resolve(true);
-              },
-            },
-          ],
-          { onClose: () => resolve(false) }
-        );
-      });
-      if (!autoFixed) return false;
-      const recheck = this._refreshPinPlannerAndDrc();
-      const recheckDrc = this._stageDrcMessages(recheck.drc, { deferPinDrc: false });
-      this._setMessages([...nonDrcSynthMsgs, ...recheckDrc]);
-      if (recheckDrc.filter((d) => d.severity === 'ERROR').length > 0) return false;
+    this._updateTopStatusBadge('Running Implementation...', 'running');
+    this._setStatusHint('Running opt_design -> place_design -> route_design on Artix-7 xc7a35tcpg236-1...');
+
+    const topPorts = this._getTopPorts();
+    const xdcText = this._getProjectXdcText();
+    const { parsed: parsedXdc, drc } = this._refreshPinPlannerAndDrc();
+
+    // Run real deterministic Artix-7 opt_design -> place_design -> route_design
+    // Matching AMD Vivado 2025.2 Desktop, unconstrained I/O ports are temporarily auto-placed with WARNING
+    // and NEVER block Run Implementation (blocking DRC NSTD-1/UCIO-1 happens at Generate Bitstream).
+    const implRes = runArtix7Implementation({
+      xc7Json: this.synthesisResult.xc7Json,
+      rtlJson: this.synthesisResult.rtlJson,
+      topModule: this.synthesisResult.topModule || this.project.topModule,
+      topPorts,
+      xdcText,
+      parsedXdc,
+      synthesisResult: this.synthesisResult,
+    });
+
+    this.implResult = implRes;
+    this.implComplete = Boolean(implRes?.ok);
+
+    if (implRes?.log) {
+      const implLogText = Array.isArray(implRes.log) ? implRes.log.join('\n') : String(implRes.log);
+      if (implLogText.trim()) {
+        this._appendCompilerLog('\n' + implLogText, false);
+      }
     }
 
-    this.implComplete = true;
+    // Stage DRC messages for Implementation: NSTD-1 / UCIO-1 are WARNINGs here (not blocking errors)
+    const nonDrcSynthMsgs = (this.synthesisResult.messages || []).filter((m) => !isDrcDiagnosticMessage(m));
+    const implDrcMsgs = (drc || []).map((m) => {
+      const id = String(m.id || m.code || '').toUpperCase();
+      if (id.includes('NSTD-1') || id.includes('UCIO-1')) {
+        return {
+          ...m,
+          severity: 'WARNING',
+          message: `[Implementation Auto-Placed] ${m.message || m.text || ''} (Will block Generate Bitstream until constrained in .xdc)`,
+        };
+      }
+      return m;
+    });
+    const implWarnings = (implRes?.warnings || []).map((w) => ({
+      severity: w.severity || 'WARNING',
+      code: w.code || 'Place 30-494',
+      text: w.message || w.text || String(w),
+    }));
+    this._setMessages([...nonDrcSynthMsgs, ...implWarnings, ...implDrcMsgs]);
+
+    this.deviceViewer?.setImplementationResult?.(implRes);
     this._updateTopStatusBadge('Implementation Complete', 'ok');
     this._renderAllProjectViews();
+    this._setStatusHint(
+      `Implementation Complete (WNS: ${fmtNum(implRes?.timing?.wns, 3)} ns, Placed: ${implRes?.placements?.length || 0} sites, Routed: ${implRes?.routes?.length || 0} nets). Open Device or Schematic under Open Implemented Design.`,
+      'ok'
+    );
     this.tclConsole?.print(
-      `INFO: [Impl] impl_1 Complete — 0 DRC errors, cpg236 I/O constraints verified for ${BASYS3_PART.part}.`,
+      `INFO: [Impl] impl_1 Complete (opt_design -> place_design -> route_design) — ${implRes?.placements?.length || 0} placed sites, ${implRes?.routes?.length || 0} routed nets, WNS = ${fmtNum(implRes?.timing?.wns, 3)} ns, Power = ${fmtNum(implRes?.power?.totalW, 3)} W.`,
       'info'
     );
+
+    if (openDeviceView) {
+      this.activateWorkspacePanel('panel-device');
+      this._updateContextBanner('implemented');
+      requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+    }
     return true;
+  }
+
+  async openDesignToolFlow(stage = 'impl', sub = 'device') {
+    const isImpl = stage === 'impl';
+    if (isImpl) {
+      if (!this.implComplete || !this.implResult) {
+        const ok = await this.runImplementationFlow({ openDeviceView: false });
+        if (!ok) return;
+      }
+    } else if (!this.synthesisResult?.ok) {
+      const synth = await this.runSynthesisFlow({ switchToSchematic: false });
+      if (!synth?.ok) return;
+    }
+
+    const modalRoot = $('vivado-modal-root');
+    const topPorts = this._getTopPorts();
+    const xdcText = this._getProjectXdcText();
+    const { parsed: parsedXdc, drc } = this._refreshPinPlannerAndDrc();
+    const applyNewXdc = (nextXdc) => {
+      this._setProjectXdcText(nextXdc);
+      this._refreshPinPlannerAndDrc();
+      this.saveProjectToStorage();
+      if (this.implComplete) {
+        this.runImplementationFlow({ openDeviceView: false });
+      }
+    };
+
+    if (sub === 'device' || (!sub && isImpl)) {
+      this.activateWorkspacePanel('panel-device');
+      this._updateContextBanner('implemented');
+      if (this.implResult) this.deviceViewer?.setImplementationResult?.(this.implResult);
+      requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+      return;
+    }
+
+    if (sub === 'schematic' || (!sub && !isImpl)) {
+      return this.openSchematicFlow(isImpl ? 'impl' : 'xc7');
+    }
+
+    if (sub === 'io-planning') {
+      this.activateWorkspacePanel('panel-io-planning');
+      this._updateContextBanner(isImpl ? 'implemented' : 'synthesized');
+      return;
+    }
+
+    if (sub === 'constraints-wizard') {
+      if (!modalRoot) return;
+      openConstraintsWizardModal(
+        modalRoot,
+        {
+          topModule: this.project.topModule,
+          topPorts,
+          xdcText,
+          parsedXdc,
+          synthResult: this.synthesisResult,
+          implResult: this.implResult,
+        },
+        { onApplyXdc: applyNewXdc }
+      );
+      return;
+    }
+
+    if (sub === 'timing-constraints') {
+      if (!modalRoot) return;
+      openTimingConstraintsEditorModal(
+        modalRoot,
+        {
+          xdcText,
+          topPorts,
+          synthResult: this.synthesisResult,
+          implResult: this.implResult,
+        },
+        { onApplyXdc: applyNewXdc }
+      );
+      return;
+    }
+
+    const analysisMount = $('analysis-view-mount');
+    if (!analysisMount) return;
+    this.activateWorkspacePanel('panel-analysis');
+    this._updateContextBanner(isImpl ? 'implemented' : 'synthesized');
+
+    if (sub === 'dataflow') {
+      await renderDataflowView(analysisMount, {
+        rtlJson: this.synthesisResult?.rtlJson,
+        xc7Json: this.synthesisResult?.xc7Json,
+        topModule: this.synthesisResult?.topModule || this.project.topModule,
+        implResult: isImpl ? this.implResult : null,
+        stage,
+        onSelectBlock: (blk) => {
+          if (!blk) return;
+          this._showProperties({
+            kind: 'dataflow_block',
+            name: blk.label || blk.id,
+            type: blk.role || 'Dataflow Block',
+            properties: {
+              Stage: isImpl ? 'Implemented' : 'Synthesized',
+              Cells: String(blk.cellCount ?? 1),
+              Ports: String(blk.portCount ?? 0),
+            },
+          });
+        },
+      });
+      return;
+    }
+
+    const reportMap = {
+      timing: 'timing',
+      'clock-networks': 'clock-networks',
+      'clock-interaction': 'clock-interaction',
+      methodology: 'methodology',
+      drc: 'drc',
+      utilization: 'utilization',
+      power: 'power',
+    };
+    const reportKind = reportMap[sub] || 'timing';
+    renderAnalysisReportView(analysisMount, reportKind, {
+      stage,
+      topModule: this.synthesisResult?.topModule || this.project.topModule,
+      synthResult: this.synthesisResult,
+      implResult: isImpl ? this.implResult : null,
+      xdcText,
+      parsedXdc,
+      drcList: drc,
+      onShowCriticalPathInDevice: async () => {
+        if (!this.implComplete) await this.runImplementationFlow({ openDeviceView: false });
+        this.activateWorkspacePanel('panel-device');
+        this._updateContextBanner('implemented');
+        this.deviceViewer?.highlightCriticalPath?.(true);
+        requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+      },
+      onJumpToFile: (filePath, line) => {
+        if (filePath) this.openFileInEditor(filePath, line || 1);
+      },
+      onOpenConstraintsWizard: () => this.openDesignToolFlow(stage, 'constraints-wizard'),
+      onOpenTimingEditor: () => this.openDesignToolFlow(stage, 'timing-constraints'),
+      onAutoAssignPins: () => {
+        const assigned = autoAssignBasys3Pins(this._getTopPorts());
+        const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+        applyNewXdc(xdc);
+        this.openDesignToolFlow(stage, 'drc');
+      },
+    });
   }
 
   _isVirtualBoardPoweredAndConnected() {
@@ -3144,8 +3357,53 @@ class VivadoWebStudioApp {
   }
 
   async runGenerateBitstreamFlow() {
-    const implOk = await this.runImplementationFlow();
+    const implOk = await this.runImplementationFlow({ openDeviceView: false });
     if (!implOk) return false;
+
+    // Vivado 2025.2 Desktop parity: blocking DRC NSTD-1 & UCIO-1 check runs strictly at write_bitstream!
+    const { drc } = this._refreshPinPlannerAndDrc();
+    const nonDrcSynthMsgs = (this.synthesisResult.messages || []).filter((m) => !isDrcDiagnosticMessage(m));
+    const fullBitgenDrc = this._stageDrcMessages(drc, { deferPinDrc: false });
+    const blockingErrors = fullBitgenDrc.filter((d) => d.severity === 'ERROR');
+    this._setMessages([...nonDrcSynthMsgs, ...fullBitgenDrc]);
+
+    if (blockingErrors.length > 0) {
+      this._updateTopStatusBadge(`Bitgen DRC Failed (${blockingErrors.length} Errors)`, 'err');
+      this.activateDockPanel('dock-messages');
+      this.tclConsole?.print(
+        `ERROR: [Vivado 12-1345] Error(s) found during DRC (${blockingErrors.length}). Bitgen not run.`,
+        'error'
+      );
+      const autoFixed = await new Promise((resolve) => {
+        this._openModal(
+          `write_bitstream DRC Blocked (${blockingErrors.length} Unconstrained Port Errors)`,
+          `<p>Top module <strong>${escapeHtml(this.project.topModule)}</strong> có <strong>${blockingErrors.length}</strong> lỗi gán chân (<code>DRC UCIO-1 / NSTD-1</code>) trong <code>basys3.xdc</code>.</p>
+           <p>Bấm nút bên dưới để tự động gán chuẩn toàn bộ chân <strong>Digilent Basys 3 (xc7a35tcpg236-1)</strong> và tiếp tục tạo Bitstream ngay:</p>`,
+          [
+            { label: 'Để tôi tự sửa XDC', onClick: () => resolve(false) },
+            {
+              label: 'Auto-Assign Basys 3 Pins & Tiếp tục',
+              primary: true,
+              onClick: () => {
+                const assigned = autoAssignBasys3Pins(this._getTopPorts());
+                const xdc = generateXdc(assigned, [{ name: 'sys_clk_pin', port: 'clk', periodNs: 10.0 }]);
+                this._setProjectXdcText(xdc);
+                this._refreshPinPlannerAndDrc();
+                this.tclConsole?.print('INFO: [DRC] Auto-assigned Basys 3 pins to basys3.xdc.', 'info');
+                resolve(true);
+              },
+            },
+          ],
+          { onClose: () => resolve(false) }
+        );
+      });
+      if (!autoFixed) return false;
+      const recheck = this._refreshPinPlannerAndDrc();
+      const recheckDrc = this._stageDrcMessages(recheck.drc, { deferPinDrc: false });
+      this._setMessages([...nonDrcSynthMsgs, ...recheckDrc]);
+      if (recheckDrc.filter((d) => d.severity === 'ERROR').length > 0) return false;
+      await this.runImplementationFlow({ openDeviceView: false });
+    }
 
     if (!this.synthesisResult?.simJson) {
       this.tclConsole?.print('ERROR: [Bitgen] Simulation netlist missing from synthesis result.', 'error');
@@ -3342,9 +3600,8 @@ class VivadoWebStudioApp {
     };
     window.addEventListener('keydown', onEsc);
     $('modal-close-x')?.addEventListener('click', close);
-    root.onclick = (e) => {
-      if (e.target === root) close();
-    };
+    // Do NOT auto-close modals on backdrop click/mouse-release outside dialog
+    root.onclick = null;
     const footer = $('modal-footer-btns');
     for (const btnCfg of footerButtons) {
       const b = document.createElement('button');
@@ -3785,8 +4042,14 @@ class VivadoWebStudioApp {
       requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
     } else if (panelId === 'panel-waveform') {
       this._updateContextBanner('simulation');
+    } else if (panelId === 'panel-device') {
+      this._updateContextBanner('implemented');
+      if (this.implResult) this.deviceViewer?.setImplementationResult?.(this.implResult);
+      requestAnimationFrame(() => this.deviceViewer?.fitView?.());
+    } else if (panelId === 'panel-analysis') {
+      this._updateContextBanner(this.implComplete ? 'implemented' : 'synthesized');
     } else if (panelId === 'panel-schematic') {
-      if (this.bannerMode !== 'elaborated' && this.bannerMode !== 'synthesized') {
+      if (this.bannerMode !== 'elaborated' && this.bannerMode !== 'synthesized' && this.bannerMode !== 'implemented') {
         this._updateContextBanner('elaborated');
       } else {
         this._updateContextBanner();
@@ -3865,6 +4128,8 @@ class VivadoWebStudioApp {
       case 'show-summary': return this.activateWorkspacePanel('panel-summary');
       case 'show-editor': return this.activateWorkspacePanel('panel-editor');
       case 'show-schematic': return this.openSchematicFlow('rtl');
+      case 'show-device': return this.openDesignToolFlow('impl', 'device');
+      case 'show-analysis': return this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'timing');
       case 'show-waveform': return this.activateWorkspacePanel('panel-waveform');
       case 'show-io-planning': return this.activateWorkspacePanel('panel-io-planning');
       case 'show-hardware': return this.activateWorkspacePanel('panel-hardware');
@@ -4074,20 +4339,10 @@ class VivadoWebStudioApp {
             return this.openSchematicFlow('rtl');
           case 'run-synthesis': return this.runSynthesisFlow({ switchToSchematic: false });
           case 'open-synthesized':
-            if (sub === 'utilization' || sub === 'timing') {
-              if (!this.synthesisResult?.ok) await this.runSynthesisFlow({ switchToSchematic: false });
-              this.activateDockPanel('dock-reports');
-              return;
-            }
-            return this.openSchematicFlow('xc7');
-          case 'run-implementation': return this.runImplementationFlow();
+            return this.openDesignToolFlow('synth', sub || 'schematic');
+          case 'run-implementation': return this.runImplementationFlow({ openDeviceView: false });
           case 'open-implemented':
-            if (sub === 'drc' || sub === 'power') {
-              this.activateDockPanel('dock-reports');
-              if (this.synthesisResult) renderReportsPanel($('reports-mount'), this.synthesisResult);
-              return;
-            }
-            return this.activateWorkspacePanel('panel-io-planning');
+            return this.openDesignToolFlow('impl', sub || 'device');
           case 'generate-bitstream': return this.runGenerateBitstreamFlow();
           case 'open-hw-manager': return this.openHardwareManagerFlow();
           case 'program-device': return this.programDeviceFlow();
@@ -4259,8 +4514,97 @@ class VivadoWebStudioApp {
   }
 
   _bindKeyboardShortcuts() {
+    // Track last clicked/focused pane for pane-scoped Ctrl+A selection
+    const selectablePaneSelector = [
+      '#panel-editor',
+      '#compiler-log-output',
+      '#dock-tcl',
+      '#messages-list',
+      '#reports-mount',
+      '#analysis-view-mount',
+      '#properties-content',
+      '#sources-pane',
+      '.vivado-modal-body',
+      '.vmod-body',
+      '.vip-dialog',
+      '.vsp-modal',
+      '.vcw-dialog',
+      '#panel-schematic',
+      '#panel-device',
+      '#panel-waveform',
+      '#panel-hardware',
+    ].join(', ');
+
+    const trackFocusedPane = (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const matched = target.closest(selectablePaneSelector);
+      if (matched) this.lastFocusedPaneEl = matched;
+    };
+    document.addEventListener('pointerdown', trackFocusedPane, true);
+    document.addEventListener('focusin', trackFocusedPane, true);
+
     window.addEventListener('keydown', (e) => {
       const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'a') {
+        const active = document.activeElement;
+        const tag = active?.tagName?.toUpperCase();
+        // Native Ctrl+A inside an active input/textarea stays strictly scoped to that field
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || active?.isContentEditable) {
+          return;
+        }
+        // Otherwise NEVER leak selection across the whole browser shell!
+        e.preventDefault();
+        const activeModalBody = document.querySelector(
+          '#vivado-modal-root .vivado-modal-body, #vivado-modal-root .vmod-body, #vivado-modal-root .vcw-body, #vivado-modal-root .vip-body'
+        );
+        let scopeEl = null;
+        if (activeModalBody) {
+          scopeEl = activeModalBody;
+        } else if (
+          this.lastFocusedPaneEl &&
+          document.body.contains(this.lastFocusedPaneEl) &&
+          this.lastFocusedPaneEl.offsetParent !== null
+        ) {
+          if (this.lastFocusedPaneEl.id === 'panel-editor' && this.editorTextarea) {
+            this.editorTextarea.focus();
+            this.editorTextarea.select();
+            return;
+          }
+          if (
+            this.lastFocusedPaneEl.id === 'panel-schematic' ||
+            this.lastFocusedPaneEl.id === 'panel-device' ||
+            this.lastFocusedPaneEl.id === 'panel-waveform' ||
+            this.lastFocusedPaneEl.id === 'panel-hardware' ||
+            this.lastFocusedPaneEl.id === 'sources-pane'
+          ) {
+            return;
+          }
+          scopeEl = this.lastFocusedPaneEl;
+        } else if (this.activeWorkspacePanel === 'panel-editor' && this.editorTextarea && !this.inStartPage) {
+          this.editorTextarea.focus();
+          this.editorTextarea.select();
+          return;
+        } else if (this.activeDockPanel === 'dock-log') {
+          scopeEl = $('compiler-log-output');
+        } else if (this.activeDockPanel === 'dock-messages') {
+          scopeEl = $('messages-list');
+        } else if (this.activeDockPanel === 'dock-reports') {
+          scopeEl = $('reports-mount');
+        } else if (this.activeWorkspacePanel === 'panel-analysis') {
+          scopeEl = $('analysis-view-mount');
+        }
+
+        if (scopeEl && typeof window.getSelection === 'function') {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(scopeEl);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
         const hasModal = Boolean($('vivado-modal-root')?.children?.length);
         if (!hasModal && this.uiLayout.maximizedPane) {
