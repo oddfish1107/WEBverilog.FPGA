@@ -393,9 +393,12 @@ function classifyCell(cellType, parameters = {}) {
   if (upper === 'CARRY4') {
     return { family: 'carry4', badge: 'CARRY4' };
   }
+  if (upper === 'RTL_MUX') {
+    return { family: 'mux', badge: 'RTL_MUX', isRtlMux: true };
+  }
   if (/^(MUXF7|MUXF8|MUXF9|MUXCY)$/i.test(t) || t === '$mux' || t === '$pmux' || t === '$_MUX_' || t === '$tribuf' || t === '$_TBUF_') {
     const badge = upper.startsWith('MUX') ? upper : (t === '$pmux' ? 'PMUX' : (t.includes('buf') || t.includes('BUF') ? 'TBUF' : 'MUX'));
-    return { family: 'mux', badge };
+    return { family: 'mux', badge, isRtlMux: false };
   }
   if (/^(BUFG|BUFGCE|BUFGCTRL|BUFH|BUFHCE|BUFMR|BUFIO|BUFR)$/i.test(t)) {
     return { family: 'bufg', badge: upper };
@@ -502,6 +505,22 @@ function layoutNodeGeometry(node) {
   }
 
   if (node.kind === 'const') {
+    if (node.category === 'vcc' || node.meta?.family === 'vcc') {
+      node.width = 36;
+      node.height = 40;
+      node.pins[0].x = 36;
+      node.pins[0].y = 22;
+      node.pins[0].side = 'EAST';
+      return;
+    }
+    if (node.category === 'gnd' || node.meta?.family === 'gnd') {
+      node.width = 36;
+      node.height = 40;
+      node.pins[0].x = 36;
+      node.pins[0].y = 10;
+      node.pins[0].side = 'EAST';
+      return;
+    }
     const labelLen = node.displayLabel.length;
     const width = Math.max(46, Math.min(130, 20 + labelLen * 7.0));
     const height = 22;
@@ -516,8 +535,10 @@ function layoutNodeGeometry(node) {
   const { family } = node.meta;
   const westPins = sortCellPins(node.pins.filter((p) => p.side === 'WEST'), family, 'WEST');
   const eastPins = sortCellPins(node.pins.filter((p) => p.side === 'EAST'), family, 'EAST');
+  const southPins = sortCellPins(node.pins.filter((p) => p.side === 'SOUTH'), family, 'SOUTH');
   node.westPins = westPins;
   node.eastPins = eastPins;
+  node.southPins = southPins;
 
   const maxSidePins = Math.max(1, westPins.length, eastPins.length);
 
@@ -553,12 +574,23 @@ function layoutNodeGeometry(node) {
   }
 
   if (family === 'mux') {
-    const width = 74;
-    const height = Math.max(68, westPins.length * 22 + 18);
-    node.width = width;
-    node.height = height;
-    placeSidePins(westPins, 0, height, 12, height - 12);
-    placeSidePins(eastPins, width, height, 16, height - 16);
+    const g = getMuxGeometry(node);
+    node.width = g.width;
+    node.height = g.height;
+    node.muxGeo = g;
+    placeSidePins(westPins, 0, g.height, g.topY + 18, g.bodyBottom - 18);
+    placeSidePins(eastPins, g.width, g.height, g.topY + g.inset + 12, g.bodyBottom - g.inset - 12);
+    if (southPins.length === 1) {
+      southPins[0].x = g.sxSingle;
+      southPins[0].y = g.height;
+    } else if (southPins.length > 1) {
+      const span = Math.max(16, (g.x1 - 14) - (g.x0 + 14));
+      const step = span / (southPins.length - 1);
+      southPins.forEach((pin, idx) => {
+        pin.x = snapHalf(g.x0 + 14 + idx * step);
+        pin.y = g.height;
+      });
+    }
     return;
   }
 
@@ -611,6 +643,56 @@ function layoutNodeGeometry(node) {
   node.height = height;
   placeSidePins(westPins, 0, height, 28, height - 10);
   placeSidePins(eastPins, width, height, 28, height - 10);
+}
+
+function getMuxGeometry(node) {
+  const westPins = node.westPins || [];
+  const eastPins = node.eastPins || [];
+  const southPins = node.southPins || [];
+  const maxWestLen = westPins.reduce((m, p) => Math.max(m, (p.displayLabel || p.name || '').length), 2);
+  const maxEastLen = eastPins.reduce((m, p) => Math.max(m, (p.displayLabel || p.name || '').length), 1);
+  const maxSouthLen = southPins.reduce((m, p) => Math.max(m, (p.displayLabel || p.name || '').length), 0);
+  const badgeLen = (node.meta?.badge || 'MUX').length;
+
+  const leftPad = Math.max(24, Math.min(62, Math.ceil(maxWestLen * 6.2 + 10)));
+  const rightPad = Math.max(20, Math.min(62, Math.ceil(maxEastLen * 6.2 + 10)));
+  const badgeW = Math.ceil(badgeLen * 6.2);
+  const bodyW = Math.max(66, badgeW + 22);
+
+  const topY = 4;
+  const maxSide = Math.max(2, westPins.length, eastPins.length);
+  const bodyH = Math.max(76, maxSide * 26 + 24);
+  const bodyBottom = topY + bodyH;
+  const inset = Math.min(18, Math.round(bodyH * 0.22));
+  const bottomPad = southPins.length > 0 ? 24 : 18;
+
+  let x0 = leftPad;
+  const minSx = maxSouthLen > 0 ? Math.ceil(maxSouthLen * 6.2 + 10) : 0;
+  let sxSingle = snapHalf(x0 + bodyW * 0.42);
+  if (southPins.length === 1 && sxSingle < minSx) {
+    x0 += Math.ceil(minSx - sxSingle);
+    sxSingle = snapHalf(x0 + bodyW * 0.42);
+  }
+
+  const x1 = x0 + bodyW;
+  const minRightEdge = southPins.length === 1
+    ? Math.ceil(sxSingle + 8 + badgeW + 6)
+    : Math.ceil(x1 + rightPad);
+  const width = Math.max(x1 + rightPad, minRightEdge);
+  const height = bodyBottom + bottomPad;
+
+  return {
+    x0,
+    x1,
+    bodyW,
+    topY,
+    bodyH,
+    bodyBottom,
+    inset,
+    width,
+    height,
+    sxSingle
+  };
 }
 
 function placeSidePins(pins, xPos, totalHeight, topPad, bottomPad) {
@@ -689,6 +771,263 @@ function formatConstantVector(bits) {
 }
 
 /**
+ * Vivado 2025.2-style RTL graph normalization (only applied when `mode === 'rtl'`):
+ *  1. Trims redundant 32-bit Verilog integer constant/output slices on `$mux` cells
+ *     whose upper output bits are never consumed (e.g., `assign Out = cond ? 1 : 0;`)
+ *     and trims matching zero-padding MSBs on `$eq`/`$ne`.
+ *  2. Folds `$logic_not` / `$eq(sig, K)` / `$ne(sig, K)` driving `$mux.S` into a single
+ *     authentic Vivado `RTL_MUX` block (`I0`, `I1`, `S` on SOUTH, `O` on EAST) with
+ *     wire condition annotations (`S=2'b00`, `S=default`, etc.).
+ * Never mutates the original `yosysJson` object.
+ */
+function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
+  // Clone cells so caller's Yosys JSON remains untouched
+  const cells = {};
+  for (const [name, cell] of Object.entries(rawCells)) {
+    const clonedConns = {};
+    for (const [pName, bits] of Object.entries(cell.connections || {})) {
+      clonedConns[pName] = Array.isArray(bits) ? [...bits] : [];
+    }
+    cells[name] = {
+      ...cell,
+      parameters: { ...(cell.parameters || {}) },
+      attributes: { ...(cell.attributes || {}) },
+      port_directions: { ...(cell.port_directions || {}) },
+      connections: clonedConns
+    };
+  }
+
+  // Helper: collect all bits consumed by top-level output/inout ports or any cell input/inout
+  const computeConsumedBits = () => {
+    const counts = new Map();
+    const bump = (b) => {
+      if (typeof b !== 'number') return;
+      counts.set(b, (counts.get(b) || 0) + 1);
+    };
+    for (const portObj of Object.values(rawPorts)) {
+      if (portObj.direction === 'output' || portObj.direction === 'inout') {
+        for (const b of portObj.bits || []) bump(b);
+      }
+    }
+    for (const cell of Object.values(cells)) {
+      const dirs = cell.port_directions || {};
+      for (const [pName, bits] of Object.entries(cell.connections || {})) {
+        const dir = dirs[pName] || inferPinDirection(cell.type, pName);
+        if (dir === 'input' || dir === 'inout') {
+          for (const b of bits) bump(b);
+        }
+      }
+    }
+    return counts;
+  };
+
+  // Pass 1A: Trim unused upper output/input bits on `$mux` (fixed-point up to 3 iterations)
+  // and trim matching high `'0'` padding on `$eq` / `$ne`.
+  for (let iter = 0; iter < 3; iter++) {
+    let changed = false;
+    const consumedCounts = computeConsumedBits();
+
+    for (const cell of Object.values(cells)) {
+      if (cell.type === '$mux') {
+        const yBits = cell.connections.Y || [];
+        const aBits = cell.connections.A || [];
+        const bBits = cell.connections.B || [];
+        if (yBits.length > 1 && aBits.length === yBits.length && bBits.length === yBits.length) {
+          let hiUsed = -1;
+          for (let i = yBits.length - 1; i >= 0; i--) {
+            const b = yBits[i];
+            if (typeof b === 'number' && (consumedCounts.get(b) || 0) > 0) {
+              hiUsed = i;
+              break;
+            }
+          }
+          if (hiUsed >= 0 && hiUsed + 1 < yBits.length) {
+            const newW = hiUsed + 1;
+            cell.connections.Y = yBits.slice(0, newW);
+            cell.connections.A = aBits.slice(0, newW);
+            cell.connections.B = bBits.slice(0, newW);
+            cell.parameters.WIDTH = newW;
+            changed = true;
+          }
+        }
+      } else if (cell.type === '$eq' || cell.type === '$ne') {
+        const aBits = cell.connections.A || [];
+        const bBits = cell.connections.B || [];
+        if (aBits.length > 1 && bBits.length === aBits.length) {
+          let newLen = aBits.length;
+          while (newLen > 1 && aBits[newLen - 1] === '0' && bBits[newLen - 1] === '0') {
+            newLen--;
+          }
+          if (newLen < aBits.length) {
+            cell.connections.A = aBits.slice(0, newLen);
+            cell.connections.B = bBits.slice(0, newLen);
+            if (cell.parameters.A_WIDTH !== undefined) cell.parameters.A_WIDTH = newLen;
+            if (cell.parameters.B_WIDTH !== undefined) cell.parameters.B_WIDTH = newLen;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Pass 1B: Fold `$logic_not` / `$eq` / `$ne` driving `$mux.S` into Vivado `RTL_MUX`
+  const consumedCounts = computeConsumedBits();
+  const outputPortBitsMap = new Map(); // bitId -> portName (for output ports)
+  for (const [pName, pObj] of Object.entries(rawPorts)) {
+    if (pObj.direction === 'output' || pObj.direction === 'inout') {
+      for (const b of pObj.bits || []) {
+        if (typeof b === 'number') outputPortBitsMap.set(b, pName);
+      }
+    }
+  }
+
+  // Index cell output bit drivers (bitId -> { cellName, cell })
+  const bitDriverCell = new Map();
+  for (const [cName, cell] of Object.entries(cells)) {
+    const dirs = cell.port_directions || {};
+    for (const [pName, bits] of Object.entries(cell.connections || {})) {
+      const dir = dirs[pName] || inferPinDirection(cell.type, pName);
+      if (dir === 'output') {
+        for (const b of bits) {
+          if (typeof b === 'number') {
+            bitDriverCell.set(b, { cellName: cName, cell, pinName: pName });
+          }
+        }
+      }
+    }
+  }
+
+  const usedInstanceNames = new Set();
+  const claimUniqueName = (base) => {
+    let candidate = base;
+    let suffix = 1;
+    while (usedInstanceNames.has(candidate)) {
+      candidate = `${base}_${suffix++}`;
+    }
+    usedInstanceNames.add(candidate);
+    return candidate;
+  };
+
+  const cellsToDelete = new Set();
+
+  for (const [muxName, muxCell] of Object.entries(cells)) {
+    if (muxCell.type !== '$mux' || cellsToDelete.has(muxName)) continue;
+
+    const sBits = muxCell.connections.S || [];
+    const aBits = muxCell.connections.A || [];
+    const bBits = muxCell.connections.B || [];
+    const yBits = muxCell.connections.Y || [];
+    if (sBits.length !== 1 || typeof sBits[0] !== 'number') continue;
+    if (aBits.length === 0 || bBits.length === 0 || yBits.length === 0) continue;
+
+    const selBit = sBits[0];
+    // Fold only when compare/`$logic_not` output solely drives this `$mux.S` (not exported/shared)
+    if ((consumedCounts.get(selBit) || 0) !== 1 || outputPortBitsMap.has(selBit)) continue;
+
+    const drv = bitDriverCell.get(selBit);
+    if (!drv || drv.cellName === muxName || cellsToDelete.has(drv.cellName)) continue;
+
+    const cmpCell = drv.cell;
+    let sigBits = null;
+    let condLiteral = '';
+    let i0Bits = null;
+    let i1Bits = null;
+
+    if (cmpCell.type === '$logic_not') {
+      const candSig = cmpCell.connections.A || [];
+      if (candSig.length > 0 && candSig.every((b) => typeof b === 'number')) {
+        sigBits = [...candSig];
+        condLiteral = formatConstantVector(new Array(sigBits.length).fill('0'));
+        // `$logic_not(sig)` is 1 when `sig == 0`, selecting `$mux.B`
+        i0Bits = [...bBits];
+        i1Bits = [...aBits];
+      }
+    } else if (cmpCell.type === '$eq' || cmpCell.type === '$ne') {
+      const ca = cmpCell.connections.A || [];
+      const cb = cmpCell.connections.B || [];
+      let constBits = null;
+      if (ca.length > 0 && cb.length > 0) {
+        if (ca.every((b) => typeof b === 'number') && cb.every((b) => isConstantBit(b))) {
+          sigBits = [...ca];
+          constBits = [...cb];
+        } else if (cb.every((b) => typeof b === 'number') && ca.every((b) => isConstantBit(b))) {
+          sigBits = [...cb];
+          constBits = [...ca];
+        }
+      }
+      if (sigBits && constBits) {
+        condLiteral = formatConstantVector(constBits);
+        if (cmpCell.type === '$eq') {
+          // `sig == K` -> S=1 selects `$mux.B` (`trueVal`); default selects `$mux.A` (`falseVal`)
+          i0Bits = [...bBits];
+          i1Bits = [...aBits];
+        } else {
+          // `sig != K` -> `sig == K` gives S=0 selecting `$mux.A` (`falseVal`); default selects `$mux.B` (`trueVal`)
+          i0Bits = [...aBits];
+          i1Bits = [...bBits];
+        }
+      }
+    }
+
+    if (!sigBits || !condLiteral || !i0Bits || !i1Bits) continue;
+
+    // Derive Vivado-style instance name (`Out_i` if driving output port `Out`, or `<net>_i`)
+    let preferredShortName = null;
+    const outPortsHit = new Set(yBits.map((b) => (typeof b === 'number' ? outputPortBitsMap.get(b) : null)).filter(Boolean));
+    if (outPortsHit.size === 1 && yBits.every((b) => typeof b === 'number' && outputPortBitsMap.has(b))) {
+      preferredShortName = claimUniqueName(`${[...outPortsHit][0]}_i`);
+    } else {
+      const netBase = inferPinSignalName(yBits, bitInfo);
+      if (netBase && !netBase.startsWith('$')) {
+        preferredShortName = claimUniqueName(`${netBase}_i`);
+      }
+    }
+
+    const i0Cond = `S=${condLiteral}`;
+    const i1Cond = 'S=default';
+
+    cells[muxName] = {
+      ...muxCell,
+      type: 'RTL_MUX',
+      parameters: {
+        WIDTH: yBits.length,
+        SELECT_WIDTH: sigBits.length,
+        I0_COND: i0Cond,
+        I1_COND: i1Cond
+      },
+      port_directions: {
+        I0: 'input',
+        I1: 'input',
+        S: 'input',
+        O: 'output'
+      },
+      connections: {
+        I0: i0Bits,
+        I1: i1Bits,
+        S: sigBits,
+        O: [...yBits]
+      },
+      _rtlMuxMeta: {
+        pinConditions: {
+          I0: i0Cond,
+          I1: i1Cond
+        },
+        preferredShortName
+      }
+    };
+
+    cellsToDelete.add(drv.cellName);
+  }
+
+  for (const delName of cellsToDelete) {
+    delete cells[delName];
+  }
+
+  return cells;
+}
+
+/**
  * Builds the logical schematic graph (nodes, pins, bundled multi-bit & bit-slice edges,
  * and logical net metadata) from a Yosys `write_json` object.
  */
@@ -747,6 +1086,12 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
     registerNamedBits(portName, portObj, 2);
   }
 
+  // Apply Vivado-style RTL graph normalization ONLY in Elaborated RTL mode (`mode === 'rtl'`),
+  // leaving Artix-7 Synthesized (`mode === 'xc7'`) netlists completely untouched.
+  const effectiveCells = mode === 'rtl'
+    ? normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo)
+    : rawCells;
+
   const nodes = [];
   const nodeById = new Map();
   // bitDrivers: bitId (number) -> Array<{ nodeId, pinId, pinBitOffset, pinTotalBits, baseSignal }>
@@ -767,7 +1112,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
 
   // Pre-scan cells to see which bits are driven by internal cell outputs (helps resolve `inout` top ports)
   const cellDrivenBits = new Set();
-  for (const cell of Object.values(rawCells)) {
+  for (const cell of Object.values(effectiveCells)) {
     const dirs = cell.port_directions || {};
     const conns = cell.connections || {};
     for (const [pName, bits] of Object.entries(conns)) {
@@ -902,22 +1247,25 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
 
   // 3. Create Cell Nodes
   let cellIndex = 0;
-  for (const [cellName, cellObj] of Object.entries(rawCells)) {
+  for (const [cellName, cellObj] of Object.entries(effectiveCells)) {
     cellIndex++;
     const cellType = cellObj.type || 'CELL';
     const params = cellObj.parameters || {};
     const dirs = cellObj.port_directions || {};
     const conns = cellObj.connections || {};
     const meta = classifyCell(cellType, params);
+    const rtlMuxMeta = cellObj._rtlMuxMeta || null;
     const nodeId = `cell:${cellIndex}:${cellName}`;
-    const shortName = formatDisplayCellName(cellName, cellIndex);
+    const shortName = rtlMuxMeta?.preferredShortName || formatDisplayCellName(cellName, cellIndex);
 
     const pins = [];
     for (const [pinName, rawBits] of Object.entries(conns)) {
       const bits = Array.isArray(rawBits) ? rawBits : [];
       if (bits.length === 0) continue;
       const dir = dirs[pinName] || inferPinDirection(cellType, pinName);
-      const side = dir === 'output' ? 'EAST' : 'WEST';
+      const side = dir === 'output'
+        ? 'EAST'
+        : (meta.family === 'mux' && pinName === 'S' ? 'SOUTH' : 'WEST');
       const pinId = `${nodeId}:pin:${pinName}`;
       const isClock = /^(C|CLK|G|CLKA|CLKB|CLKARDCLK|CLKBWRCLK)$/i.test(pinName);
       const rangeSuffix = bits.length > 1 ? `[${bits.length - 1}:0]` : '';
@@ -929,6 +1277,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
         direction: dir,
         side,
         isClock,
+        conditionLabel: rtlMuxMeta?.pinConditions?.[pinName] || '',
         bits,
         offset: 0,
         upto: false
@@ -1009,6 +1358,54 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
     return netsById.get(netId);
   };
 
+  // Helper to create a constant driver node (in RTL mode, 1'b1 -> VCC and 1'b0 -> GND symbols)
+  const createConstDriverNode = (constBits) => {
+    const constLiteral = formatConstantVector(constBits);
+    const cId = `const:${++constIndex}`;
+    const cPinId = `${cId}:OUT`;
+    const isRtlPower = mode === 'rtl' && constBits.length === 1 && (constBits[0] === '1' || constBits[0] === '0');
+
+    let constNode;
+    if (isRtlPower) {
+      const isVcc = constBits[0] === '1';
+      const symLabel = isVcc ? 'VCC' : 'GND';
+      const cat = isVcc ? 'vcc' : 'gnd';
+      constNode = {
+        id: cId,
+        kind: 'const',
+        category: cat,
+        name: symLabel,
+        shortName: symLabel,
+        displayLabel: symLabel,
+        constValue: String(constBits[0]),
+        type: symLabel,
+        parameters: { VALUE: constLiteral, WIDTH: 1 },
+        attributes: {},
+        meta: { family: cat, badge: symLabel },
+        pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits: [...constBits] }]
+      };
+    } else {
+      constNode = {
+        id: cId,
+        kind: 'const',
+        category: 'const',
+        name: constLiteral,
+        shortName: constLiteral,
+        displayLabel: constLiteral,
+        constValue: constBits.length === 1 ? String(constBits[0]) : 'bus',
+        type: 'CONSTANT',
+        parameters: { VALUE: constLiteral, WIDTH: constBits.length },
+        attributes: {},
+        meta: { family: 'const', badge: constLiteral },
+        pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits: [...constBits] }]
+      };
+    }
+    layoutNodeGeometry(constNode);
+    nodes.push(constNode);
+    nodeById.set(cId, constNode);
+    return { cId, cPinId, constNode, constLiteral };
+  };
+
   // Snapshot original consumer nodes (ports & cells) before adding local const driver nodes
   const consumerNodes = [...nodes];
 
@@ -1021,33 +1418,25 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
       const bits = dstPin.bits;
       if (!bits || bits.length === 0) continue;
 
+      let condAssigned = false;
+      const takePinCondition = () => {
+        if (!dstPin.conditionLabel || condAssigned) return '';
+        condAssigned = true;
+        return dstPin.conditionLabel;
+      };
+
       // 4a. Check constant bits on this input pin -> group contiguous constant runs into compact local tie-off tag
       const allConst = bits.every((b) => isConstantBit(b));
       if (allConst) {
-        const constLiteral = formatConstantVector(bits);
-        const cId = `const:${++constIndex}`;
-        const cPinId = `${cId}:OUT`;
-        const constNode = {
-          id: cId,
-          kind: 'const',
-          name: constLiteral,
-          shortName: constLiteral,
-          displayLabel: constLiteral,
-          constValue: bits.length === 1 ? String(bits[0]) : 'bus',
-          type: 'CONSTANT',
-          parameters: { VALUE: constLiteral, WIDTH: bits.length },
-          attributes: {},
-          meta: { family: 'const', badge: constLiteral },
-          pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits }]
-        };
-        layoutNodeGeometry(constNode);
-        nodes.push(constNode);
-        nodeById.set(cId, constNode);
+        const { cId, cPinId, constNode, constLiteral } = createConstDriverNode(bits);
 
         const netId = `net:const:${cId}`;
+        const netLabel = constNode.category === 'vcc' || constNode.category === 'gnd'
+          ? constNode.displayLabel
+          : `<${constLiteral}>`;
         const netRec = ensureLogicalNet(netId, {
-          name: `<${constLiteral}>`,
-          driverLabel: constLiteral
+          name: netLabel,
+          driverLabel: constNode.displayLabel
         });
         netRec.loads.push(`${dstNode.shortName}.${dstPin.name}`);
 
@@ -1056,7 +1445,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
         edges.push({
           id: eid,
           netId,
-          netName: `<${constLiteral}>`,
+          netName: netLabel,
           sourceNodeId: cId,
           sourcePinId: cPinId,
           targetNodeId: dstNode.id,
@@ -1064,7 +1453,8 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
           width: bits.length,
           isBus: bits.length > 1,
           isConst: true,
-          sliceLabel: ''
+          sliceLabel: '',
+          conditionLabel: takePinCondition()
         });
         continue;
       }
@@ -1074,29 +1464,14 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
       let runBits = [];
       const flushConstRun = (endIdx) => {
         if (runBits.length === 0) return;
-        const constLiteral = formatConstantVector(runBits);
-        const cId = `const:${++constIndex}`;
-        const cPinId = `${cId}:OUT`;
-        const constNode = {
-          id: cId,
-          kind: 'const',
-          name: constLiteral,
-          shortName: constLiteral,
-          displayLabel: constLiteral,
-          constValue: runBits.length === 1 ? String(runBits[0]) : 'bus',
-          type: 'CONSTANT',
-          parameters: { VALUE: constLiteral, WIDTH: runBits.length },
-          attributes: {},
-          meta: { family: 'const', badge: constLiteral },
-          pins: [{ id: cPinId, name: 'Y', displayLabel: '', direction: 'output', side: 'EAST', bits: [...runBits] }]
-        };
-        layoutNodeGeometry(constNode);
-        nodes.push(constNode);
-        nodeById.set(cId, constNode);
+        const { cId, cPinId, constNode, constLiteral } = createConstDriverNode(runBits);
 
         const dstRange = formatBitRange(endIdx, runStart);
         const netId = `net:const:${cId}`;
-        const netRec = ensureLogicalNet(netId, { name: `<${constLiteral}>`, driverLabel: constLiteral });
+        const netLabel = constNode.category === 'vcc' || constNode.category === 'gnd'
+          ? constNode.displayLabel
+          : `<${constLiteral}>`;
+        const netRec = ensureLogicalNet(netId, { name: netLabel, driverLabel: constNode.displayLabel });
         netRec.loads.push(`${dstNode.shortName}.${dstPin.name}${dstRange}`);
 
         const eid = `e:${++edgeIndex}`;
@@ -1104,7 +1479,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
         edges.push({
           id: eid,
           netId,
-          netName: `<${constLiteral}>`,
+          netName: netLabel,
           sourceNodeId: cId,
           sourcePinId: cPinId,
           targetNodeId: dstNode.id,
@@ -1112,7 +1487,8 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
           width: runBits.length,
           isBus: runBits.length > 1,
           isConst: true,
-          sliceLabel: dstRange
+          sliceLabel: dstRange,
+          conditionLabel: ''
         });
         runStart = -1;
         runBits = [];
@@ -1213,6 +1589,7 @@ export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '' } 
           isBus: sharedWidth > 1,
           isConst: false,
           sliceLabel,
+          conditionLabel: takePinCondition(),
           bitIds: pairs.map((p) => p.bitId)
         });
       }
@@ -1335,13 +1712,16 @@ function summarizePinConnection(bits, bitInfo) {
 export async function runElkSchematicLayout(schematicGraph) {
   const elk = await getElkInstance();
 
+  const isRtlMode = schematicGraph.mode === 'rtl';
+  const hasCondLabels = schematicGraph.edges.some((e) => Boolean(e.conditionLabel));
+
   const elkGraph = {
     id: 'vivado_schematic_root',
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'RIGHT',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '68',
+      'elk.layered.spacing.nodeNodeBetweenLayers': isRtlMode && hasCondLabels ? '92' : (isRtlMode ? '78' : '68'),
       'elk.spacing.nodeNode': '28',
       'elk.spacing.edgeNode': '18',
       'elk.spacing.edgeEdge': '12',
@@ -1439,6 +1819,16 @@ export async function runElkSchematicLayout(schematicGraph) {
 
     edge.polylines = polylines;
     edge.labelPoint = computeEdgeSliceLabelPoint(polylines);
+    edge.conditionPoint = edge.conditionLabel ? computeEdgeConditionLabelPoint(polylines) : null;
+    if (edge.conditionPoint && edge.labelPoint && edge.sliceLabel) {
+      // Avoid collision when an edge carries both a bit-slice badge and a mux condition annotation
+      if (Math.hypot(edge.conditionPoint.x - edge.labelPoint.x, edge.conditionPoint.y - edge.labelPoint.y) < 38) {
+        edge.labelPoint = {
+          x: edge.labelPoint.x,
+          y: snapHalf(edge.labelPoint.y + 18)
+        };
+      }
+    }
 
     if (!netPolylines.has(edge.netId)) {
       netPolylines.set(edge.netId, {
@@ -1612,6 +2002,39 @@ function computeEdgeSliceLabelPoint(polylines) {
   };
 }
 
+/**
+ * Picks the exact horizontal wire segment entering a mux input (`I0`/`I1`)
+ * for Vivado wire condition annotations (`S=2'b00`, `S=default`).
+ */
+function computeEdgeConditionLabelPoint(polylines) {
+  if (!polylines || polylines.length === 0) return null;
+  const pts = polylines[polylines.length - 1];
+  if (!pts || pts.length < 2) return null;
+
+  for (let i = pts.length - 2; i >= 0; i--) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = Math.abs(b.x - a.x);
+    if (Math.abs(a.y - b.y) < 0.5 && dx >= 14) {
+      const endX = Math.max(a.x, b.x);
+      if (dx >= 104) {
+        return { x: snapHalf(endX - 42), y: snapHalf(a.y - 5.5), anchor: 'middle' };
+      }
+      if (dx >= 28) {
+        return { x: snapHalf((a.x + b.x) / 2), y: snapHalf(a.y - 5.5), anchor: 'middle' };
+      }
+      return { x: snapHalf(endX - 4), y: snapHalf(a.y - 5.5), anchor: 'end' };
+    }
+  }
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  return {
+    x: snapHalf((prev.x + last.x) / 2),
+    y: snapHalf((prev.y + last.y) / 2 - 5.5),
+    anchor: 'middle'
+  };
+}
+
 /* ============================================================================
  * Authentic Vivado 2025.2 SVG Renderer
  * ============================================================================ */
@@ -1648,12 +2071,27 @@ const EMBEDDED_SVG_RULES = `
   .vsch-wire-const {
     stroke: var(--vsch-wire-const, #64748b);
   }
+  .vsch-mode-rtl .vsch-wire-bit,
+  .vsch-mode-rtl .vsch-wire-const {
+    stroke: var(--vsch-rtl-wire-1b, #2e9e2e);
+    stroke-width: 1.4px;
+  }
+  .vsch-mode-rtl .vsch-wire-bus {
+    stroke: var(--vsch-rtl-wire-bus, #2e9e2e);
+    stroke-width: 2.6px;
+  }
   .vsch-junction-dot {
     fill: var(--vsch-wire-1b, #2b4c7e);
     transition: fill 0.12s ease, r 0.12s ease;
   }
   .vsch-junction-dot.is-bus {
     fill: var(--vsch-wire-bus, #163767);
+  }
+  .vsch-mode-rtl .vsch-junction-dot {
+    fill: var(--vsch-rtl-wire-1b, #2e9e2e);
+  }
+  .vsch-mode-rtl .vsch-junction-dot.is-bus {
+    fill: var(--vsch-rtl-wire-bus, #2e9e2e);
   }
   .vsch-slice-pill {
     fill: var(--vsch-pill-bg, rgba(248, 250, 252, 0.9));
@@ -1664,6 +2102,26 @@ const EMBEDDED_SVG_RULES = `
     fill: var(--vsch-slice-fg, #1e40af);
     font-size: 9.5px;
     font-weight: 600;
+  }
+  .vsch-cond-label {
+    fill: var(--vsch-cond-fg, #1e293b);
+    font-size: 9.5px;
+    font-weight: 600;
+    paint-order: stroke;
+    stroke: var(--vsch-canvas-bg, #f8fafc);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  .vsch-mux-type-label {
+    fill: var(--vsch-mux-type-fg, #334155);
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+  .vsch-pwr-label {
+    fill: var(--vsch-pwr-fg, #1f7a1f);
+    font-size: 8.5px;
+    font-weight: 700;
   }
   .vsch-net-group:hover .vsch-wire-bit,
   .vsch-net-group:hover .vsch-wire-bus {
@@ -1712,6 +2170,13 @@ const EMBEDDED_SVG_RULES = `
   }
   .vsch-pin-stub.is-bus {
     stroke-width: 2.4px;
+  }
+  .vsch-mode-rtl .vsch-pin-stub {
+    stroke: var(--vsch-rtl-wire-1b, #2e9e2e);
+    stroke-width: 1.4px;
+  }
+  .vsch-mode-rtl .vsch-pin-stub.is-bus {
+    stroke-width: 2.6px;
   }
   .vsch-pin-dot {
     fill: transparent;
@@ -1774,6 +2239,15 @@ export function renderSchematicSceneSvg(laidOutGraph) {
           `</g>`
         );
       }
+
+      if (edge.conditionLabel && edge.conditionPoint) {
+        const cx = edge.conditionPoint.x;
+        const cy = edge.conditionPoint.y;
+        const anchor = edge.conditionPoint.anchor || 'middle';
+        labelParts.push(
+          `<text class="vsch-cond-label" x="${cx}" y="${cy}" text-anchor="${anchor}" data-net-id="${escapeXml(netGeo.netId)}">${escapeXml(edge.conditionLabel)}</text>`
+        );
+      }
     }
 
     const dotEls = netGeo.junctions.map((j) => {
@@ -1799,9 +2273,10 @@ export function renderSchematicSceneSvg(laidOutGraph) {
     nodeParts.push(renderNodeSymbolSvg(node));
   }
 
+  const modeCls = laidOutGraph.mode === 'xc7' ? 'vsch-mode-xc7' : 'vsch-mode-rtl';
   return (
-    `<g class="vsch-wires-layer">${wireParts.join('')}${labelParts.join('')}</g>` +
-    `<g class="vsch-nodes-layer">${nodeParts.join('')}</g>`
+    `<g class="vsch-wires-layer ${modeCls}">${wireParts.join('')}${labelParts.join('')}</g>` +
+    `<g class="vsch-nodes-layer ${modeCls}">${nodeParts.join('')}</g>`
   );
 }
 
@@ -1868,8 +2343,49 @@ function renderNodeSymbolSvg(node) {
     );
   }
 
-  // Local Constant Tie-Off Tag (`1'b0`, `1'b1`, `4'hF`)
+  // Local Constant Tie-Off Tag (`1'b0`, `1'b1`, `4'hF`) + Vivado RTL `VCC` / `GND` Power Symbols
   if (node.kind === 'const') {
+    const pin = node.pins[0];
+    if (node.category === 'vcc' || node.meta?.family === 'vcc') {
+      const pwrStroke = 'var(--vsch-pwr-fg, #1f7a1f)';
+      return (
+        `<g class="vsch-node vsch-node-const vsch-node-vcc" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="const" data-category="vcc" data-search="vcc 1'b1">` +
+          `<title>VCC (1'b1 Power Supply)</title>` +
+          `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="transparent"/>` +
+          `<g class="vsch-shape-main" stroke="${pwrStroke}" fill="none" stroke-linecap="round">` +
+            `<line x1="6" y1="7" x2="28" y2="7" stroke-width="2.4"/>` +
+            `<line x1="17" y1="7" x2="17" y2="${pin.y}" stroke-width="1.6"/>` +
+          `</g>` +
+          `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+            `<line class="vsch-pin-stub" x1="17" y1="${pin.y}" x2="${w}" y2="${pin.y}"/>` +
+            `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3"/>` +
+          `</g>` +
+          `<text class="vsch-pwr-label" x="17" y="35.5" text-anchor="middle">VCC</text>` +
+        `</g>`
+      );
+    }
+
+    if (node.category === 'gnd' || node.meta?.family === 'gnd') {
+      const pwrStroke = 'var(--vsch-pwr-fg, #1f7a1f)';
+      return (
+        `<g class="vsch-node vsch-node-const vsch-node-gnd" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="const" data-category="gnd" data-search="gnd 1'b0">` +
+          `<title>GND (1'b0 Ground)</title>` +
+          `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" fill="transparent"/>` +
+          `<g class="vsch-shape-main" stroke="${pwrStroke}" fill="none" stroke-linecap="round">` +
+            `<line x1="17" y1="${pin.y}" x2="17" y2="20" stroke-width="1.6"/>` +
+            `<line x1="6" y1="20" x2="28" y2="20" stroke-width="2.1"/>` +
+            `<line x1="10" y1="24" x2="24" y2="24" stroke-width="1.8"/>` +
+            `<line x1="14" y1="28" x2="20" y2="28" stroke-width="1.6"/>` +
+          `</g>` +
+          `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+            `<line class="vsch-pin-stub" x1="17" y1="${pin.y}" x2="${w}" y2="${pin.y}"/>` +
+            `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3"/>` +
+          `</g>` +
+          `<text class="vsch-pwr-label" x="17" y="38" text-anchor="middle">GND</text>` +
+        `</g>`
+      );
+    }
+
     const isZero = node.constValue === '0';
     const isOne = node.constValue === '1';
     const fill = isZero
@@ -1882,9 +2398,8 @@ function renderNodeSymbolSvg(node) {
       : isOne
         ? 'var(--vsch-const1-fg, #059669)'
         : 'var(--vsch-constb-fg, #3b82f6)';
-    const pin = node.pins[0];
     return (
-      `<g class="vsch-node vsch-node-const" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="const" data-search="${escapeXml(node.name.toLowerCase())}">` +
+      `<g class="vsch-node vsch-node-const" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="const" data-category="const" data-search="${escapeXml(node.name.toLowerCase())}">` +
         `<title>Constant Tie-Off: ${escapeXml(node.displayLabel)}</title>` +
         `<rect class="vsch-shape-main" x="1" y="2" width="${w - 8}" height="${h - 4}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>` +
         `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
@@ -1904,14 +2419,36 @@ function renderNodeSymbolSvg(node) {
 
   let bodySvg = '';
   let showPinLabels = true;
+  let instLabelX = w / 2;
 
-  // --- 1. Multiplexer Trapezoid (`$mux`, `$pmux`, `MUXF7`, `MUXF8`) ---
+  // --- 1. Multiplexer Trapezoid (`RTL_MUX`, `$mux`, `$pmux`, `MUXF7`, `MUXF8`) ---
   if (family === 'mux') {
-    const inset = Math.min(16, Math.round(h * 0.2));
-    const pts = `${x0},3 ${x1},${3 + inset} ${x1},${h - 3 - inset} ${x0},${h - 3}`;
+    const g = node.muxGeo || getMuxGeometry(node);
+    const pts = `${g.x0},${g.topY} ${g.x1},${g.topY + g.inset} ${g.x1},${g.bodyBottom - g.inset} ${g.x0},${g.bodyBottom}`;
+    const muxFill = meta.isRtlMux
+      ? 'var(--vsch-rtl-mux-bg, #fdf9c8)'
+      : 'var(--vsch-mux-bg, #fffbeb)';
+    const muxStroke = meta.isRtlMux
+      ? 'var(--vsch-rtl-mux-fg, #222222)'
+      : 'var(--vsch-mux-fg, #b45309)';
+    const southCount = (node.southPins || []).length;
+    let typeX;
+    let typeAnchor;
+    if (southCount === 1) {
+      typeX = g.sxSingle + 8;
+      typeAnchor = 'start';
+    } else if (southCount > 1) {
+      typeX = g.x1 + 4;
+      typeAnchor = 'end';
+    } else {
+      typeX = (g.x0 + g.x1) / 2;
+      typeAnchor = 'middle';
+    }
+    const typeY = g.bodyBottom + 13;
+    instLabelX = (g.x0 + g.x1) / 2;
     bodySvg =
-      `<polygon class="vsch-shape-main" points="${pts}" fill="var(--vsch-mux-bg, #fffbeb)" stroke="var(--vsch-mux-fg, #b45309)" stroke-width="1.6" stroke-linejoin="round"/>` +
-      `<text x="${((x0 + x1) / 2 + 2).toFixed(1)}" y="${(h / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--vsch-mux-fg, #92400e)">${escapeXml(meta.badge)}</text>`;
+      `<polygon class="vsch-shape-main" points="${pts}" fill="${muxFill}" stroke="${muxStroke}" stroke-width="1.6" stroke-linejoin="round"/>` +
+      `<text class="vsch-mux-type-label" x="${typeX.toFixed(1)}" y="${typeY.toFixed(1)}" text-anchor="${typeAnchor}">${escapeXml(meta.badge)}</text>`;
   }
 
   // --- 2. Arithmetic / Relational ALU Circle (`+`, `-`, `×`, `==`, `<`) ---
@@ -2062,11 +2599,39 @@ function renderNodeSymbolSvg(node) {
   }
 
   // Render Pin Stubs, Clock Wedges `>`, and Pin Labels
+  const muxGeo = family === 'mux' ? (node.muxGeo || getMuxGeometry(node)) : null;
   const pinEls = node.pins.map((pin) => {
+    const busCls = pin.bits.length > 1 ? ' is-bus' : '';
+
+    if (family === 'mux' && muxGeo) {
+      if (pin.side === 'SOUTH') {
+        const t = Math.max(0, Math.min(1, (pin.x - muxGeo.x0) / muxGeo.bodyW));
+        const edgeY = snapHalf(muxGeo.bodyBottom - t * muxGeo.inset);
+        return (
+          `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+            `<line class="vsch-pin-stub${busCls}" x1="${pin.x}" y1="${edgeY}" x2="${pin.x}" y2="${muxGeo.height}"/>` +
+            `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+            `<text class="vsch-pin-label" x="${(pin.x - 5).toFixed(1)}" y="${(muxGeo.bodyBottom + 13).toFixed(1)}" text-anchor="end">${escapeXml(pin.displayLabel)}</text>` +
+          `</g>`
+        );
+      }
+      const isWest = pin.side === 'WEST';
+      const sx1 = isWest ? 0 : muxGeo.x1;
+      const sx2 = isWest ? muxGeo.x0 : muxGeo.width;
+      const labelX = isWest ? (muxGeo.x0 - 4) : (muxGeo.x1 + 4);
+      const labelY = snapHalf(pin.y - 4.5);
+      return (
+        `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+          `<line class="vsch-pin-stub${busCls}" x1="${sx1}" y1="${pin.y}" x2="${sx2}" y2="${pin.y}"/>` +
+          `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+          `<text class="vsch-pin-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${isWest ? 'end' : 'start'}">${escapeXml(pin.displayLabel)}</text>` +
+        `</g>`
+      );
+    }
+
     const isWest = pin.side === 'WEST';
     const sx1 = isWest ? 0 : x1;
     const sx2 = isWest ? x0 : w;
-    const busCls = pin.bits.length > 1 ? ' is-bus' : '';
 
     let clockWedge = '';
     let labelX = isWest ? x0 + 4 : x1 - 4;
@@ -2097,7 +2662,7 @@ function renderNodeSymbolSvg(node) {
   return (
     `<g class="vsch-node vsch-node-cell" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}">` +
       `<title>${escapeXml(titleTip)}</title>` +
-      `<text class="vsch-inst-label" x="${(w / 2).toFixed(1)}" y="-3.5" text-anchor="middle">${escapeXml(node.shortName)}</text>` +
+      `<text class="vsch-inst-label" x="${instLabelX.toFixed(1)}" y="-3.5" text-anchor="middle">${escapeXml(node.shortName)}</text>` +
       bodySvg +
       pinEls.join('') +
     `</g>`
@@ -2113,9 +2678,17 @@ export function buildStandaloneSvgDocument(laidOutGraph, { dark = false } = {}) 
   const gridDot = dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(100, 116, 139, 0.2)';
   const themeVars = dark
     ? `
+      --vsch-canvas-bg: #0f172a;
       --vsch-wire-1b: #93c5fd;
       --vsch-wire-bus: #60a5fa;
       --vsch-wire-const: #64748b;
+      --vsch-rtl-wire-1b: #4ade80;
+      --vsch-rtl-wire-bus: #4ade80;
+      --vsch-pwr-fg: #4ade80;
+      --vsch-cond-fg: #e2e8f0;
+      --vsch-mux-type-fg: #cbd5e1;
+      --vsch-rtl-mux-bg: #464022;
+      --vsch-rtl-mux-fg: #e5d283;
       --vsch-pill-bg: rgba(15, 23, 42, 0.92);
       --vsch-pill-border: rgba(100, 116, 139, 0.5);
       --vsch-slice-fg: #7dd3fc;
@@ -2214,6 +2787,13 @@ function injectViewerStyles() {
       --vsch-wire-1b: #93c5fd;
       --vsch-wire-bus: #60a5fa;
       --vsch-wire-const: #64748b;
+      --vsch-rtl-wire-1b: #4ade80;
+      --vsch-rtl-wire-bus: #4ade80;
+      --vsch-pwr-fg: #4ade80;
+      --vsch-cond-fg: #e2e8f0;
+      --vsch-mux-type-fg: #cbd5e1;
+      --vsch-rtl-mux-bg: #464022;
+      --vsch-rtl-mux-fg: #e5d283;
       --vsch-pill-bg: rgba(15, 23, 42, 0.92);
       --vsch-pill-border: rgba(100, 116, 139, 0.5);
       --vsch-slice-fg: #7dd3fc;

@@ -371,6 +371,36 @@ await test('9. Portable projects/ Store, ZIP Restore, Start Page (No Vivado Stor
   assert.equal(rawOut[0].text, 'vivado2025');
 });
 
+// 10. Vivado-Style Elaborated RTL_MUX + VCC/GND Normalization (v2025.2.5)
+await test('10. Vivado-Style Elaborated RTL Schematic (RTL_MUX, VCC, GND, S=2\'b00, 0 32-bit const clutter)', async () => {
+  const div4Src = [
+    {
+      path: 'src/Divisible_by_4.v',
+      type: 'verilog',
+      content: `module Divisible_by_4(
+  input [3:0] In,
+  output Out
+);
+  assign Out = (In[1:0] == 2'b00) ? 1 : 0;
+endmodule`,
+    },
+  ];
+  const synth = await runFullSynthesis(div4Src, '', {
+    topModule: 'Divisible_by_4',
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  assert.equal(synth.ok, true);
+  const graph = buildSchematicGraph(synth.rtlJson, { mode: 'rtl', topModule: 'Divisible_by_4' });
+  const layout = await runElkSchematicLayout(graph);
+  const svg = renderSchematicSceneSvg(layout);
+  assert.ok(svg.includes('RTL_MUX'), 'Expected folded RTL_MUX block in Elaborated RTL SVG');
+  assert.ok(svg.includes('vsch-node-vcc') && svg.includes('vsch-node-gnd'), 'Expected VCC and GND symbols');
+  assert.ok(/(S=2'b00|S=2&#39;b00)/.test(svg) && svg.includes('S=default'), 'Expected Vivado condition labels');
+  assert.equal(svg.includes("32'h00000000"), false, 'Must trim redundant 32-bit Verilog integer constants');
+  assert.equal(svg.includes("32'h00000001"), false, 'Must trim redundant 32-bit Verilog integer constants');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

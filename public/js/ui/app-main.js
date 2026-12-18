@@ -54,8 +54,21 @@ import { VivadoContextMenu } from './vivado-context-menu.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
+const UI_LAYOUT_STORAGE_KEY = 'webverilog_fpga_ui_layout_v1';
+const DEFAULT_UI_LAYOUT = {
+  flowNavWidth: 228,
+  leftColWidth: 300,
+  bottomDockHeight: 235,
+  sourcesPaneRatio: 56,
+  hiddenFlow: false,
+  hiddenSources: false,
+  hiddenProperties: false,
+  hiddenDock: false,
+  sourcesRight: false,
+};
 const ALL_SOURCE_GROUP_KEYS = ['design', 'ip', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
 const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|txt|xci|veo)$/i;
+const DEFERRED_DRC_NOTE = '[Deferred to Bitstream] Assign PACKAGE_PIN & LVCMOS33 in .xdc before Implementation / Programming Basys 3 board.';
 
 /* ----------------------------------------------------------------------------
  * Utility Helpers
@@ -150,6 +163,40 @@ function extractFirstModuleName(sourceText) {
   return m ? m[1] : '';
 }
 
+function extractAllModuleNames(sourceText) {
+  if (typeof sourceText !== 'string' || !sourceText) return [];
+  const cleaned = sourceText
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
+  const names = [];
+  const re = /\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)/g;
+  let m;
+  while ((m = re.exec(cleaned)) !== null) {
+    if (!names.includes(m[1])) names.push(m[1]);
+  }
+  return names;
+}
+
+function isDeferredPinDrcMessage(msg) {
+  if (!msg) return false;
+  const code = String(msg.code || msg.id || '');
+  const text = String(msg.message || msg.text || '');
+  return /\b(?:DRC\s+)?(NSTD-1|UCIO-1)\b/i.test(code) || /\[DRC\s+(NSTD-1|UCIO-1)\]/i.test(text);
+}
+
+function isDrcDiagnosticMessage(msg) {
+  if (!msg) return false;
+  const code = String(msg.code || msg.id || '');
+  const cat = String(msg.category || '');
+  return (
+    /^DRC\b/i.test(code) ||
+    /^TIMING-17$/i.test(code) ||
+    /^Methodology\b/i.test(code) ||
+    /^XDC-SYNTAX/i.test(code) ||
+    cat === 'Pin Planning'
+  );
+}
+
 function formatFileSize(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
@@ -181,8 +228,14 @@ class VivadoWebStudioApp {
     this.synthesisResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
+    this.pendingBitstream = false;
     this.simResult = null;
     this.messages = [];
+    this.bannerMode = 'project';
+    this._lastAutoTopKey = '';
+    this._lastAutoSimTopKey = '';
+    this.uiLayout = { ...DEFAULT_UI_LAYOUT, maximizedPane: null };
+    this.currentLayoutPreset = 'default';
     this.severityFilter = {
       ERROR: true,
       'CRITICAL WARNING': true,
@@ -212,6 +265,7 @@ class VivadoWebStudioApp {
 
   async init() {
     this._applySavedTheme();
+    this._restoreUiLayoutState();
     this._initDemoSelector();
     this._initEditorWidget();
     this._initSubViewers();
@@ -222,6 +276,7 @@ class VivadoWebStudioApp {
     this._bindSourcesPane();
     this._bindDragAndDropImport();
     this._bindMessagesFilters();
+    this._bindPaneControls();
     this._bindResizers();
     this._bindKeyboardShortcuts();
     this._initContextMenu();
@@ -433,8 +488,12 @@ class VivadoWebStudioApp {
     this.synthesisResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
+    this.pendingBitstream = false;
     this.simResult = null;
     this.messages = [];
+    this.bannerMode = 'project';
+    this._lastAutoTopKey = '';
+    this._lastAutoSimTopKey = '';
 
     const primaryV = this.project.files.find((f) => getFileCategory(f) === 'verilog') || this.project.files[0];
     const xdcFile = this.project.files.find((f) => getFileCategory(f) === 'xdc');
@@ -456,6 +515,7 @@ class VivadoWebStudioApp {
     this._renderBlockDesignCanvas();
     this._updateTopStatusBadge('Ready', 'neutral');
     this.activateWorkspacePanel('panel-summary');
+    this._updateContextBanner('project');
     this._setStatusHint(`Opened project "${this.project.name}" (${this.project.files.length} files).`);
     this.tclConsole?.print(
       `INFO: [Project] Opened project "${this.project.name}" (${this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`}).`,
@@ -628,17 +688,300 @@ class VivadoWebStudioApp {
     }
   }
 
+  _isUiLayoutCustomized() {
+    const l = this.uiLayout;
+    const d = DEFAULT_UI_LAYOUT;
+    return (
+      Math.round(l.flowNavWidth) !== d.flowNavWidth ||
+      Math.round(l.leftColWidth) !== d.leftColWidth ||
+      Math.round(l.bottomDockHeight) !== d.bottomDockHeight ||
+      Math.round(l.sourcesPaneRatio) !== d.sourcesPaneRatio ||
+      Boolean(l.hiddenFlow) ||
+      Boolean(l.hiddenSources) ||
+      Boolean(l.hiddenProperties) ||
+      Boolean(l.hiddenDock) ||
+      Boolean(l.sourcesRight)
+    );
+  }
+
+  _setLayoutCssVars(dims = null) {
+    const rootStyle = document.documentElement.style;
+    const appEl = $('vivado-app');
+    const appStyle = appEl?.style;
+    const vars = ['--flow-nav-width', '--left-col-width', '--bottom-dock-height', '--sources-pane-ratio'];
+
+    if (!dims) {
+      for (const v of vars) {
+        rootStyle.removeProperty(v);
+        appStyle?.removeProperty(v);
+      }
+      return;
+    }
+
+    const pairs = [
+      ['--flow-nav-width', `${Math.round(dims.flowNavWidth)}px`],
+      ['--left-col-width', `${Math.round(dims.leftColWidth)}px`],
+      ['--bottom-dock-height', `${Math.round(dims.bottomDockHeight)}px`],
+      ['--sources-pane-ratio', `${Number(dims.sourcesPaneRatio).toFixed(1)}%`],
+    ];
+    for (const [k, val] of pairs) {
+      rootStyle.setProperty(k, val);
+      appStyle?.setProperty(k, val);
+    }
+  }
+
+  _saveUiLayoutState() {
+    try {
+      const payload = {
+        flowNavWidth: Math.round(this.uiLayout.flowNavWidth),
+        leftColWidth: Math.round(this.uiLayout.leftColWidth),
+        bottomDockHeight: Math.round(this.uiLayout.bottomDockHeight),
+        sourcesPaneRatio: Number(Number(this.uiLayout.sourcesPaneRatio).toFixed(1)),
+        hiddenFlow: Boolean(this.uiLayout.hiddenFlow),
+        hiddenSources: Boolean(this.uiLayout.hiddenSources),
+        hiddenProperties: Boolean(this.uiLayout.hiddenProperties),
+        hiddenDock: Boolean(this.uiLayout.hiddenDock),
+        sourcesRight: Boolean(this.uiLayout.sourcesRight),
+      };
+      localStorage.setItem(UI_LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      /* ignore storage quota */
+    }
+  }
+
+  _restoreUiLayoutState() {
+    this.uiLayout = { ...DEFAULT_UI_LAYOUT, maximizedPane: null };
+    try {
+      const raw = localStorage.getItem(UI_LAYOUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          if (Number.isFinite(Number(parsed.flowNavWidth))) {
+            this.uiLayout.flowNavWidth = Math.max(170, Math.min(360, Number(parsed.flowNavWidth)));
+          }
+          if (Number.isFinite(Number(parsed.leftColWidth))) {
+            this.uiLayout.leftColWidth = Math.max(200, Math.min(520, Number(parsed.leftColWidth)));
+          }
+          if (Number.isFinite(Number(parsed.bottomDockHeight))) {
+            this.uiLayout.bottomDockHeight = Math.max(115, Math.min(600, Number(parsed.bottomDockHeight)));
+          }
+          if (Number.isFinite(Number(parsed.sourcesPaneRatio))) {
+            this.uiLayout.sourcesPaneRatio = Math.max(25, Math.min(78, Number(parsed.sourcesPaneRatio)));
+          }
+          this.uiLayout.hiddenFlow = Boolean(parsed.hiddenFlow);
+          this.uiLayout.hiddenSources = Boolean(parsed.hiddenSources);
+          this.uiLayout.hiddenProperties = Boolean(parsed.hiddenProperties);
+          this.uiLayout.hiddenDock = Boolean(parsed.hiddenDock);
+          this.uiLayout.sourcesRight = Boolean(parsed.sourcesRight);
+        }
+      }
+    } catch {
+      /* ignore malformed layout data */
+    }
+    this._applyUiLayoutState({ persist: false, markCustom: this._isUiLayoutCustomized() });
+  }
+
+  _applyUiLayoutState({ persist = false, markCustom = false, skipInlineDims = false } = {}) {
+    const appEl = $('vivado-app');
+    const l = this.uiLayout;
+
+    if (!skipInlineDims) {
+      this._setLayoutCssVars(l);
+    }
+
+    if (appEl) {
+      appEl.classList.toggle('pane-hidden-flow', Boolean(l.hiddenFlow));
+      appEl.classList.toggle('pane-hidden-sources', Boolean(l.hiddenSources));
+      appEl.classList.toggle('pane-hidden-properties', Boolean(l.hiddenProperties));
+      appEl.classList.toggle('pane-hidden-dock', Boolean(l.hiddenDock));
+      appEl.classList.toggle('layout-sources-right', Boolean(l.sourcesRight));
+
+      appEl.classList.toggle('pane-maximized-workspace', l.maximizedPane === 'workspace');
+      appEl.classList.toggle('pane-maximized-dock', l.maximizedPane === 'dock');
+      appEl.classList.toggle('pane-maximized-sources', l.maximizedPane === 'sources');
+      appEl.classList.toggle('pane-maximized-properties', l.maximizedPane === 'properties');
+    }
+
+    // Sync active highlight on pane header controls
+    document.querySelectorAll('[data-pane-action="maximize"]').forEach((btn) => {
+      const target = btn.getAttribute('data-pane-target');
+      const isMax = Boolean(l.maximizedPane && l.maximizedPane === target);
+      btn.classList.toggle('is-active', isMax);
+      btn.textContent = isMax ? '❐' : '□';
+    });
+    document.querySelectorAll('[data-pane-action="swap"]').forEach((btn) => {
+      btn.classList.toggle('is-active', Boolean(l.sourcesRight));
+    });
+
+    // Sync View / Layout menu checkmarks
+    const checkState = {
+      flow: !l.hiddenFlow,
+      sources: !l.hiddenSources,
+      properties: !l.hiddenProperties,
+      dock: !l.hiddenDock,
+      sourcesRight: Boolean(l.sourcesRight),
+    };
+    document.querySelectorAll('[data-pane-check]').forEach((el) => {
+      const key = el.getAttribute('data-pane-check');
+      el.textContent = checkState[key] ? '✓' : '';
+    });
+
+    this._renderPaneRestoreChips();
+
+    if (markCustom && this._isUiLayoutCustomized()) {
+      const sel = $('layout-preset-select');
+      if (sel && sel.value === 'default') {
+        sel.value = 'custom';
+      }
+    }
+
+    if (persist) {
+      this._saveUiLayoutState();
+    }
+
+    if (this.activeWorkspacePanel === 'panel-hardware') {
+      requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+    }
+  }
+
+  _renderPaneRestoreChips() {
+    const container = $('statusbar-pane-chips');
+    if (!container) return;
+    const l = this.uiLayout;
+    const chips = [];
+
+    if (l.maximizedPane) {
+      chips.push(
+        `<button type="button" class="pane-restore-chip is-restore-max" data-restore-pane="unmaximize" title="Restore from maximized pane (Esc)">⤢ Restore</button>`
+      );
+    }
+    if (l.hiddenFlow) {
+      chips.push(
+        `<button type="button" class="pane-restore-chip" data-restore-pane="flow" title="Show Flow Navigator">+ Flow</button>`
+      );
+    }
+    if (l.hiddenSources) {
+      chips.push(
+        `<button type="button" class="pane-restore-chip" data-restore-pane="sources" title="Show Sources Pane">+ Sources</button>`
+      );
+    }
+    if (l.hiddenProperties) {
+      chips.push(
+        `<button type="button" class="pane-restore-chip" data-restore-pane="properties" title="Show Properties Pane">+ Properties</button>`
+      );
+    }
+    if (l.hiddenDock) {
+      chips.push(
+        `<button type="button" class="pane-restore-chip" data-restore-pane="dock" title="Show Bottom Dock">+ Dock</button>`
+      );
+    }
+
+    container.innerHTML = chips.join('');
+    container.querySelectorAll('[data-restore-pane]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-restore-pane');
+        if (key === 'unmaximize') {
+          this.uiLayout.maximizedPane = null;
+          this._applyUiLayoutState({ persist: false, markCustom: false });
+          return;
+        }
+        if (key === 'flow') this.uiLayout.hiddenFlow = false;
+        else if (key === 'sources') this.uiLayout.hiddenSources = false;
+        else if (key === 'properties') this.uiLayout.hiddenProperties = false;
+        else if (key === 'dock') this.uiLayout.hiddenDock = false;
+        this._applyUiLayoutState({ persist: true, markCustom: true });
+      });
+    });
+  }
+
+  _handlePaneAction(target, action) {
+    if (!target || !action) return;
+    if (action === 'minimize' || action === 'close') {
+      if (this.uiLayout.maximizedPane === target) {
+        this.uiLayout.maximizedPane = null;
+      }
+      if (target === 'flow') this.uiLayout.hiddenFlow = true;
+      else if (target === 'sources') this.uiLayout.hiddenSources = true;
+      else if (target === 'properties') this.uiLayout.hiddenProperties = true;
+      else if (target === 'dock') this.uiLayout.hiddenDock = true;
+      this._applyUiLayoutState({ persist: true, markCustom: true });
+      this._setStatusHint(`Hidden ${target} pane — restore from status bar, View menu, or Layout → Default Layout.`);
+    } else if (action === 'maximize') {
+      const next = this.uiLayout.maximizedPane === target ? null : target;
+      this.uiLayout.maximizedPane = next;
+      if (next === 'sources') this.uiLayout.hiddenSources = false;
+      else if (next === 'properties') this.uiLayout.hiddenProperties = false;
+      else if (next === 'dock') this.uiLayout.hiddenDock = false;
+      this._applyUiLayoutState({ persist: false, markCustom: false });
+      this._setStatusHint(next ? `Maximized ${next} pane — press Esc or click ❐ to restore.` : 'Restored pane layout.');
+    } else if (action === 'swap') {
+      this.uiLayout.sourcesRight = !this.uiLayout.sourcesRight;
+      this._applyUiLayoutState({ persist: true, markCustom: true });
+      this._setStatusHint(
+        this.uiLayout.sourcesRight
+          ? 'Moved Sources / Properties column to right side.'
+          : 'Moved Sources / Properties column to left side.'
+      );
+    }
+  }
+
+  togglePaneVisibility(paneKey) {
+    if (paneKey === 'flow') this.uiLayout.hiddenFlow = !this.uiLayout.hiddenFlow;
+    else if (paneKey === 'sources') this.uiLayout.hiddenSources = !this.uiLayout.hiddenSources;
+    else if (paneKey === 'properties') this.uiLayout.hiddenProperties = !this.uiLayout.hiddenProperties;
+    else if (paneKey === 'dock') this.uiLayout.hiddenDock = !this.uiLayout.hiddenDock;
+    else if (paneKey === 'sourcesRight') this.uiLayout.sourcesRight = !this.uiLayout.sourcesRight;
+    if (this.uiLayout.maximizedPane === paneKey) {
+      this.uiLayout.maximizedPane = null;
+    }
+    this._applyUiLayoutState({ persist: true, markCustom: true });
+  }
+
+  _bindPaneControls() {
+    document.querySelectorAll('[data-pane-target][data-pane-action]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const target = btn.getAttribute('data-pane-target');
+        const action = btn.getAttribute('data-pane-action');
+        this._handlePaneAction(target, action);
+      });
+    });
+  }
+
   setLayoutPreset(preset) {
     const valid = ['default', 'io-planning', 'simulation', 'schematic', 'hardware'];
     const next = valid.includes(preset) ? preset : 'default';
+    this.currentLayoutPreset = next;
+
+    document.body?.setAttribute('data-layout', next);
     $('vivado-app')?.setAttribute('data-layout', next);
     const sel = $('layout-preset-select');
     if (sel) sel.value = next;
+
+    if (next === 'default') {
+      this.uiLayout = { ...DEFAULT_UI_LAYOUT, maximizedPane: null };
+      try {
+        localStorage.removeItem(UI_LAYOUT_STORAGE_KEY);
+      } catch {
+        /* ignore */
+      }
+      this._setLayoutCssVars(this.uiLayout);
+      this._applyUiLayoutState({ persist: false, markCustom: false });
+      requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+      this._setStatusHint('Layout reset to Default Layout.');
+      return;
+    }
+
+    // Named preset: clear transient maximize and let CSS [data-layout] preset sizes take effect
+    this.uiLayout.maximizedPane = null;
+    this._setLayoutCssVars(null);
+    this._applyUiLayoutState({ persist: false, markCustom: false, skipInlineDims: true });
 
     if (next === 'io-planning') this.activateWorkspacePanel('panel-io-planning');
     else if (next === 'simulation') this.activateWorkspacePanel('panel-waveform');
     else if (next === 'schematic') this.activateWorkspacePanel('panel-schematic');
     else if (next === 'hardware') this.activateWorkspacePanel('panel-hardware');
+    requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
     this._setStatusHint(`Layout switched to: ${next}`);
   }
 
@@ -651,11 +994,7 @@ class VivadoWebStudioApp {
       this.schematicViewer = new VivadoSchematicViewer(schematicMount, {
         onSelectObject: (obj) => this._showProperties(obj),
         onModeChange: (mode) => {
-          this._setContextBanner(
-            mode === 'xc7'
-              ? `SYNTHESIZED DESIGN (Artix-7 XC7) - ${this.project?.name || 'project_1'}`
-              : `ELABORATED RTL DESIGN - ${this.project?.name || 'project_1'}`
-          );
+          this._updateContextBanner(mode === 'xc7' ? 'synthesized' : 'elaborated');
         },
       });
     }
@@ -713,7 +1052,7 @@ class VivadoWebStudioApp {
         write_bitstream: async () => this.runGenerateBitstreamFlow(),
         launch_simulation: async () => this.runSimulationFlow(),
         open_hw_manager: async () => this.openHardwareManagerFlow(),
-        program_hw_devices: async () => this.openHardwareManagerFlow({ autoProgram: true }),
+        program_hw_devices: async () => this.programDeviceFlow(),
         onUpdateXdc: (xdcText) => {
           this._setProjectXdcText(xdcText);
           this._refreshPinPlannerAndDrc();
@@ -750,6 +1089,15 @@ class VivadoWebStudioApp {
         },
         onLog: (msg) => {
           this.tclConsole?.print(`[Hardware Manager] ${msg}`, 'info');
+        },
+        onConnectionChange: (connState) => {
+          this._handleBoardConnectionChange(connState);
+        },
+        onProgramDevice: () => {
+          this.programDeviceFlow();
+        },
+        onProgram: () => {
+          this.programDeviceFlow();
         },
       });
 
@@ -937,8 +1285,12 @@ class VivadoWebStudioApp {
     this.synthesisResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
+    this.pendingBitstream = false;
     this.simResult = null;
     this.messages = [];
+    this.bannerMode = 'project';
+    this._lastAutoTopKey = '';
+    this._lastAutoSimTopKey = '';
 
     // Open primary Verilog file + basys3.xdc in tabs
     const primaryV = this.project.files.find((f) => getFileCategory(f) === 'verilog') || this.project.files[0];
@@ -954,7 +1306,7 @@ class VivadoWebStudioApp {
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
     this._updateTopStatusBadge('Ready', 'neutral');
-    this._setContextBanner(`PROJECT MANAGER - ${this.project.name} (${BASYS3_PART.part})`);
+    this._updateContextBanner('project');
 
     this.tclConsole?.print(
       `INFO: [Project] Loaded "${this.project.title}" (top: ${this.project.topModule}, sim: ${this.project.simTop}, ${this.project.files.length} files).`,
@@ -1021,17 +1373,62 @@ class VivadoWebStudioApp {
     return mod?.ports || [];
   }
 
-  _refreshStaticAnalysis() {
+  _syncProjectTopModules({ log = true } = {}) {
     if (!this.project) return;
     const designFiles = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
     try {
       this.analysis = analyzeVerilogSources(designFiles);
-      if (!this.project.topModule && this.analysis?.topModule) {
-        this.project.topModule = this.analysis.topModule;
-      }
     } catch {
-      this.analysis = { modules: [], topModule: this.project.topModule, hierarchy: {} };
+      this.analysis = { modules: [], topModule: this.project.topModule || '', hierarchy: {} };
     }
+
+    // Auto-sync Top Module if missing from analyzed design modules
+    const designMods = this.analysis?.modules || [];
+    const currentTopExists = Boolean(
+      this.project.topModule &&
+      designMods.some((m) => m.name === this.project.topModule)
+    );
+    const detectedTop = this.analysis?.topModule || designMods[0]?.name || '';
+    if (!currentTopExists && detectedTop) {
+      this.project.topModule = detectedTop;
+      const topKey = `${this.project.id || this.project.name}:${detectedTop}`;
+      if (log && this._lastAutoTopKey !== topKey) {
+        this._lastAutoTopKey = topKey;
+        this.tclConsole?.print(
+          `INFO: [Project] Auto-detected Top Module = "${this.project.topModule}".`,
+          'info'
+        );
+      }
+    }
+
+    // Auto-sync Sim Top if missing from simulation sources
+    const simFiles = this.project.files.filter((f) => getFileCategory(f) === 'sim');
+    const simModuleNames = [];
+    for (const sf of simFiles) {
+      for (const name of extractAllModuleNames(sf.content)) {
+        if (!simModuleNames.includes(name)) simModuleNames.push(name);
+      }
+    }
+    const currentSimTopExists = Boolean(
+      this.project.simTop &&
+      simModuleNames.includes(this.project.simTop)
+    );
+    if (!currentSimTopExists && simModuleNames.length > 0) {
+      this.project.simTop = simModuleNames[0];
+      const simKey = `${this.project.id || this.project.name}:${this.project.simTop}`;
+      if (log && this._lastAutoSimTopKey !== simKey) {
+        this._lastAutoSimTopKey = simKey;
+        this.tclConsole?.print(
+          `INFO: [Project] Auto-detected Simulation Top = "${this.project.simTop}".`,
+          'info'
+        );
+      }
+    }
+  }
+
+  _refreshStaticAnalysis() {
+    if (!this.project) return;
+    this._syncProjectTopModules({ log: true });
     this._renderSourcesTree();
     this._refreshPinPlannerAndDrc();
     this._renderProjectSummary();
@@ -1137,6 +1534,7 @@ class VivadoWebStudioApp {
       const loc = this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`;
       titleEl.textContent = `${this.project.name} - [${loc}] - Vivado 2025.2 Web Studio`;
     }
+    this._updateContextBanner();
     this._renderSourcesTree();
     this._renderEditorTabs();
     this._renderProjectSummary();
@@ -1836,8 +2234,8 @@ class VivadoWebStudioApp {
       case 'toggleRun':
         if (board.running) {
           board.pause();
-        } else if (!this.bitstreamReady) {
-          this.openHardwareManagerFlow({ autoProgram: true });
+        } else if (!this.bitstreamReady || this.pendingBitstream || !this._isVirtualBoardPoweredAndConnected()) {
+          this.programDeviceFlow();
         } else {
           board.start();
         }
@@ -1927,14 +2325,20 @@ class VivadoWebStudioApp {
     };
 
     setText('summary-project-name', this.project.name);
+    setText(
+      'summary-project-location',
+      this.project.locationPath || `projects/${this.project.id || this.project.name}/${this.project.name}.xpr`
+    );
     setText('summary-part', BASYS3_PART.part);
     setText('summary-top-module', this.project.topModule || '(auto)');
 
     const s = this.synthesisResult;
     const u = s?.utilization || {};
     const t = s?.timing || {};
-    const drcList = s?.drc || runVivadoDrc(this._getTopPorts(), parseXdc(this._getProjectXdcText(), this._getTopPorts()), u);
-    const drcErr = drcList.filter((d) => d.severity === 'ERROR').length;
+    const drcList = runVivadoDrc(this._getTopPorts(), parseXdc(this._getProjectXdcText(), this._getTopPorts()), u);
+    const drcErrList = drcList.filter((d) => d.severity === 'ERROR');
+    const drcErr = drcErrList.length;
+    const drcHardErr = drcErrList.filter((d) => !isDeferredPinDrcMessage(d)).length;
     const drcCrit = drcList.filter((d) => d.severity === 'CRITICAL WARNING').length;
     const drcWarn = drcList.filter((d) => d.severity === 'WARNING').length;
 
@@ -1949,13 +2353,18 @@ class VivadoWebStudioApp {
       }
     }
 
-    const msgErr = (s?.messages || []).filter((m) => m.severity === 'ERROR').length;
-    const msgWarn = (s?.messages || []).filter((m) => m.severity === 'WARNING').length;
+    const synthDisplayMsgs = s
+      ? this._deduplicateMessages(s.synthMessages || this._stageDrcMessages(s.messages || [], { deferPinDrc: true }))
+      : [];
+    const msgErr = synthDisplayMsgs.filter((m) => String(m.severity || '').toUpperCase() === 'ERROR').length;
+    const msgWarn = synthDisplayMsgs.filter((m) => String(m.severity || '').toUpperCase() === 'WARNING').length;
     setText('summary-synth-msgs', s ? `${msgErr} errors, ${msgWarn} warnings` : 'No errors or warnings');
 
     const implStatusEl = $('summary-impl-status');
     if (implStatusEl) {
-      if (this.bitstreamReady) {
+      if (this.bitstreamReady && this.pendingBitstream) {
+        implStatusEl.innerHTML = '<span class="status-warn">▲ Bitstream Ready (Connect USB + Power Basys 3)</span>';
+      } else if (this.bitstreamReady) {
         implStatusEl.innerHTML = '<span class="status-ok">✓ write_bitstream Complete (Virtual Basys 3 Ready)</span>';
       } else if (this.implComplete) {
         implStatusEl.innerHTML = '<span class="status-ok">✓ Implementation Complete</span>';
@@ -1980,9 +2389,13 @@ class VivadoWebStudioApp {
     // DRC card
     const drcStatusEl = $('summary-drc-status');
     if (drcStatusEl) {
-      drcStatusEl.innerHTML = drcErr === 0
-        ? '<span class="status-ok">✓ Clean (Bitgen Ready)</span>'
-        : `<span class="status-err">✖ ${drcErr} Blocking Error(s)</span>`;
+      if (drcErr === 0) {
+        drcStatusEl.innerHTML = '<span class="status-ok">✓ Clean (Bitgen Ready)</span>';
+      } else if (!this.implComplete && drcHardErr === 0) {
+        drcStatusEl.innerHTML = `<span class="status-warn">▲ ${drcErr} Pin Constraint(s) Pending (.xdc before Bitstream)</span>`;
+      } else {
+        drcStatusEl.innerHTML = `<span class="status-err">✖ ${drcErr} Blocking Error(s)</span>`;
+      }
     }
     setText('summary-drc-errors', String(drcErr));
     setText('summary-drc-crit', String(drcCrit));
@@ -2064,8 +2477,52 @@ class VivadoWebStudioApp {
     `;
   }
 
+  _deduplicateMessages(rawMsgs) {
+    if (!Array.isArray(rawMsgs) || rawMsgs.length === 0) return [];
+    const seen = new Set();
+    const out = [];
+    for (const m of rawMsgs) {
+      if (!m || typeof m !== 'object') continue;
+      const severity = String(m.severity || 'INFO').trim().toUpperCase();
+      const code = String(m.code || m.id || 'Vivado').trim().toUpperCase();
+      const text = String(m.message ?? m.text ?? '').replace(/\s+/g, ' ').trim();
+      const file = String(m.file || '').trim().toLowerCase();
+      const line = m.line !== undefined && m.line !== null && m.line !== '' ? String(m.line).trim() : '';
+      const key = `${severity}|${code}|${text}|${file}|${line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ...m,
+        severity,
+        code: m.code || m.id || 'Vivado',
+        message: m.message ?? m.text ?? '',
+      });
+    }
+    return out;
+  }
+
+  _stageDrcMessages(rawMsgs, { deferPinDrc = false } = {}) {
+    if (!Array.isArray(rawMsgs)) return [];
+    return rawMsgs.map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      if (deferPinDrc && isDeferredPinDrcMessage(m)) {
+        const baseText = String(m.message ?? m.text ?? '').trim();
+        const nextText = baseText.includes('[Deferred to Bitstream]')
+          ? baseText
+          : `${baseText} ${DEFERRED_DRC_NOTE}`.trim();
+        return {
+          ...m,
+          severity: 'INFO',
+          deferredDrc: true,
+          message: nextText,
+        };
+      }
+      return m;
+    });
+  }
+
   _setMessages(newMsgs) {
-    this.messages = Array.isArray(newMsgs) ? newMsgs : [];
+    this.messages = this._deduplicateMessages(Array.isArray(newMsgs) ? newMsgs : []);
     this._renderMessagesList();
   }
 
@@ -2267,26 +2724,84 @@ class VivadoWebStudioApp {
     const el = $('top-status-badge');
     if (!el) return;
     el.textContent = text;
-    el.classList.remove('is-ok', 'is-running', 'is-err');
-    if (state === 'ok') el.classList.add('is-ok');
-    else if (state === 'running') el.classList.add('is-running');
-    else if (state === 'err') el.classList.add('is-err');
+    el.classList.remove('is-ok', 'is-running', 'is-err', 'is-error', 'is-warn');
+    el.removeAttribute('data-state');
+    if (state === 'ok') {
+      el.classList.add('is-ok');
+      el.setAttribute('data-state', 'ok');
+    } else if (state === 'running') {
+      el.classList.add('is-running');
+      el.setAttribute('data-state', 'running');
+    } else if (state === 'warn') {
+      el.classList.add('is-warn');
+      el.setAttribute('data-state', 'warn');
+    } else if (state === 'err' || state === 'error') {
+      el.classList.add('is-err', 'is-error');
+      el.setAttribute('data-state', 'error');
+    }
   }
 
-  _setStatusHint(text) {
+  _setStatusHint(text, tone = 'neutral') {
     const el = $('statusbar-hint');
-    if (el) el.textContent = text;
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('is-warn', 'is-ok');
+    if (tone === 'warn') el.classList.add('is-warn');
+    else if (tone === 'ok') el.classList.add('is-ok');
   }
 
-  _setContextBanner(text) {
+  _setContextBanner(text, subText = '') {
     const el = $('workspace-context-banner-title');
-    if (el) el.textContent = text;
+    if (!el) return;
+    if (subText) {
+      el.innerHTML = `${escapeHtml(text)} <span class="banner-sub">${escapeHtml(subText)}</span>`;
+    } else {
+      el.textContent = text;
+    }
+  }
+
+  _updateContextBanner(modeOverride = null) {
+    if (modeOverride) this.bannerMode = modeOverride;
+    const projName = this.project?.name || 'project_1';
+    const partSub = `(${BASYS3_PART.part})`;
+
+    switch (this.bannerMode) {
+      case 'elaborated':
+        this._setContextBanner(`ELABORATED RTL DESIGN - ${projName}`, partSub);
+        break;
+      case 'synthesized':
+        this._setContextBanner(`SYNTHESIZED DESIGN (Artix-7 XC7) - ${projName}`, partSub);
+        break;
+      case 'simulation':
+        this._setContextBanner(
+          `SIMULATION (Behavioral) - ${this.project?.simTop || projName}`,
+          `(${projName})`
+        );
+        break;
+      case 'io-planning':
+        this._setContextBanner(`I/O PLANNING (cpg236) - ${projName}`, partSub);
+        break;
+      case 'hardware':
+        this._setContextBanner(
+          `HARDWARE MANAGER - ${projName}`,
+          `(Virtual Digilent Basys 3 — ${BASYS3_PART.device})`
+        );
+        break;
+      case 'block-design':
+        this._setContextBanner(`IP INTEGRATOR - ${projName}`, partSub);
+        break;
+      case 'project':
+      default:
+        this._setContextBanner(`PROJECT MANAGER - ${projName}`, partSub);
+        break;
+    }
   }
 
   resetDesignRuns() {
     this.synthesisResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
+    this.pendingBitstream = false;
     this.virtualBoard?.setBitfileLoaded?.(false, '');
     this._updateTopStatusBadge('Ready', 'neutral');
     this._renderAllProjectViews();
@@ -2295,6 +2810,9 @@ class VivadoWebStudioApp {
 
   async runLinterFlow() {
     if (this.isBusy || !this.project) return null;
+    this._syncProjectTopModules({ log: true });
+    this._renderSourcesTree();
+    this._renderProjectSummary();
     this.isBusy = true;
     this._updateTopStatusBadge('Running RTL Linter...', 'running');
     this._setStatusHint('Running Yosys RTL Linter on Design Sources...');
@@ -2304,10 +2822,11 @@ class VivadoWebStudioApp {
       const designFiles = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
       const res = await runLinter(designFiles, { topModule: this.project.topModule });
       this._appendCompilerLog(res.log || '', true);
-      this._setMessages(res.messages || []);
+      const stagedMsgs = this._stageDrcMessages(res.messages || [], { deferPinDrc: true });
+      this._setMessages(stagedMsgs);
       if (res.ok) {
         this._updateTopStatusBadge('RTL Linter Clean', 'ok');
-        this.tclConsole?.print(`INFO: [RTL Linter] Passed with 0 errors (${res.messages?.length || 0} messages).`, 'info');
+        this.tclConsole?.print(`INFO: [RTL Linter] Passed with 0 errors (${this.messages.length} messages).`, 'info');
       } else {
         this._updateTopStatusBadge('RTL Linter Failed ✖', 'err');
         this.activateDockPanel('dock-messages');
@@ -2325,6 +2844,8 @@ class VivadoWebStudioApp {
 
   async runSimulationFlow() {
     if (this.isBusy || !this.project) return null;
+    this._syncProjectTopModules({ log: true });
+    this._renderSourcesTree();
     this.isBusy = true;
     this._updateTopStatusBadge('Running Simulation...', 'running');
     this._setStatusHint('Compiling & running IEEE-1364 Behavioral Simulation...');
@@ -2360,7 +2881,7 @@ class VivadoWebStudioApp {
         const parsed = res.waveform || parseVcd(res.vcdText);
         this.waveformViewer?.loadWaveform(parsed, res.vcdText || '');
         this.activateWorkspacePanel('panel-waveform');
-        this._setContextBanner(`SIMULATION (Behavioral) - ${this.project.simTop || this.project.name}`);
+        this._updateContextBanner('simulation');
         this._updateTopStatusBadge('Simulation Complete', 'ok');
         this._setStatusHint(`Simulation complete (${parsed?.signals?.length || 0} signals captured via ${res.engine}).`);
       } else {
@@ -2380,6 +2901,9 @@ class VivadoWebStudioApp {
 
   async runSynthesisFlow({ switchToSchematic = false, schematicMode = 'xc7' } = {}) {
     if (this.isBusy || !this.project) return null;
+    this._syncProjectTopModules({ log: true });
+    this._renderSourcesTree();
+    this._renderProjectSummary();
     this.isBusy = true;
     this._updateTopStatusBadge('Synthesizing (XC7)...', 'running');
     this._setStatusHint('Running Artix-7 (xc7a35tcpg236-1) Synthesis + Static Timing Analysis...');
@@ -2400,13 +2924,20 @@ class VivadoWebStudioApp {
         },
       });
 
+      // res.messages already includes res.drc — do NOT double-add res.drc!
+      // Downgrade DRC NSTD-1 / UCIO-1 to INFO during Synthesis to match real Vivado staging.
+      const stagedSynthMsgs = this._deduplicateMessages(
+        this._stageDrcMessages(res.messages || [], { deferPinDrc: true })
+      );
+      res.synthMessages = stagedSynthMsgs;
+
       this.synthesisResult = res;
       this.implComplete = false;
       this.bitstreamReady = false;
+      this.pendingBitstream = false;
       this._appendCompilerLog(res.log || '', true);
 
-      const allMsgs = [...(res.messages || []), ...(res.drc || [])];
-      this._setMessages(allMsgs);
+      this._setMessages(stagedSynthMsgs);
       this._renderAllProjectViews();
       this._refreshPinPlannerAndDrc();
 
@@ -2433,6 +2964,7 @@ class VivadoWebStudioApp {
 
         if (switchToSchematic) {
           this.activateWorkspacePanel('panel-schematic');
+          this._updateContextBanner(schematicMode === 'rtl' ? 'elaborated' : 'synthesized');
           await this.schematicViewer?.renderNetlist(
             schematicMode === 'rtl' ? res.rtlJson : res.xc7Json,
             {
@@ -2443,7 +2975,7 @@ class VivadoWebStudioApp {
             }
           );
         }
-        this._setStatusHint(`Synthesis Complete — LUTs: ${u.lut || 0}, FFs: ${u.ff || 0}, Est. Fmax: ${fmtNum(t.fmaxMhz, 1)} MHz.`);
+        this._setStatusHint(`Synthesis Complete — LUTs: ${u.lut || 0}, FFs: ${u.ff || 0}, Est. Fmax: ${fmtNum(t.fmaxMhz, 1)} MHz.`, 'ok');
       } else {
         this._updateTopStatusBadge('Synthesis Failed ✖', 'err');
         this.activateDockPanel('dock-messages');
@@ -2473,11 +3005,7 @@ class VivadoWebStudioApp {
       rtlJson: this.synthesisResult.rtlJson,
       xc7Json: this.synthesisResult.xc7Json,
     });
-    this._setContextBanner(
-      mode === 'rtl'
-        ? `ELABORATED RTL DESIGN - ${this.project.name}`
-        : `SYNTHESIZED DESIGN (Artix-7 XC7) - ${this.project.name}`
-    );
+    this._updateContextBanner(mode === 'rtl' ? 'elaborated' : 'synthesized');
   }
 
   async runImplementationFlow() {
@@ -2486,8 +3014,10 @@ class VivadoWebStudioApp {
       if (!synth?.ok) return false;
     }
     const { drc } = this._refreshPinPlannerAndDrc();
-    const blockingErrors = drc.filter((d) => d.severity === 'ERROR');
-    this._setMessages([...(this.synthesisResult.messages || []), ...drc]);
+    const nonDrcSynthMsgs = (this.synthesisResult.messages || []).filter((m) => !isDrcDiagnosticMessage(m));
+    const fullImplDrc = this._stageDrcMessages(drc, { deferPinDrc: false });
+    const blockingErrors = fullImplDrc.filter((d) => d.severity === 'ERROR');
+    this._setMessages([...nonDrcSynthMsgs, ...fullImplDrc]);
 
     if (blockingErrors.length > 0) {
       this._updateTopStatusBadge(`DRC Failed (${blockingErrors.length} Errors)`, 'err');
@@ -2516,12 +3046,15 @@ class VivadoWebStudioApp {
                 resolve(true);
               },
             },
-          ]
+          ],
+          { onClose: () => resolve(false) }
         );
       });
       if (!autoFixed) return false;
       const recheck = this._refreshPinPlannerAndDrc();
-      if (recheck.drc.filter((d) => d.severity === 'ERROR').length > 0) return false;
+      const recheckDrc = this._stageDrcMessages(recheck.drc, { deferPinDrc: false });
+      this._setMessages([...nonDrcSynthMsgs, ...recheckDrc]);
+      if (recheckDrc.filter((d) => d.severity === 'ERROR').length > 0) return false;
     }
 
     this.implComplete = true;
@@ -2532,6 +3065,82 @@ class VivadoWebStudioApp {
       'info'
     );
     return true;
+  }
+
+  _isVirtualBoardPoweredAndConnected() {
+    if (!this.virtualBoard) return false;
+    if (typeof this.virtualBoard.isPoweredAndConnected === 'function') {
+      return Boolean(this.virtualBoard.isPoweredAndConnected());
+    }
+    return true;
+  }
+
+  _notifyConnectBasys3Board() {
+    const hint = 'Bitstream ready — Plug Micro-USB cable (J1) and flip POWER (SW16) ON on the Virtual Basys 3 board, then click Program Device.';
+    this._updateTopStatusBadge('Connect Basys 3 (USB + Power)', 'warn');
+    this._setStatusHint(hint, 'warn');
+    this.tclConsole?.print(`INFO: [Hardware] ${hint}`, 'info');
+  }
+
+  _programPendingBitstreamToBoard() {
+    if (!this.jitSim || !this.virtualBoard || !this.project) return false;
+    this.virtualBoard.attachSimulator?.(this.jitSim, this.synthesisResult);
+    this.virtualBoard.setBitfileLoaded?.(true, this.project.topModule);
+    this.virtualBoard.setTurboMode?.(Boolean(this.project.recommendedTurbo));
+    this.virtualBoard.start?.();
+    this.pendingBitstream = false;
+    this._updateTopStatusBadge('Device Programmed', 'ok');
+    this._renderAllProjectViews();
+    this._setStatusHint(
+      `Virtual Basys 3 running "${this.project.topModule}.bit" — flip switches, press buttons, or observe 7-Seg / VGA / UART!`,
+      'ok'
+    );
+    this.tclConsole?.print(
+      `INFO: [Labtools 27-3164] End of startup status: HIGH — Programmed "${this.project.topModule}.bit" onto xc7a35t_0.`,
+      'info'
+    );
+    return true;
+  }
+
+  _handleBoardConnectionChange(connState = {}) {
+    const ready = typeof connState?.ready === 'boolean'
+      ? connState.ready
+      : typeof connState?.connected === 'boolean'
+        ? connState.connected
+        : this._isVirtualBoardPoweredAndConnected();
+    const usbOn = connState?.usbConnected ?? connState?.usb;
+    const pwrOn = connState?.powerOn ?? connState?.power;
+
+    if (ready) {
+      if (this.bitstreamReady && this.jitSim && (this.pendingBitstream || !this.virtualBoard?.bitfileLoaded)) {
+        this._updateTopStatusBadge('Basys 3 Ready to Program', 'ok');
+        this._setStatusHint(
+          `Basys 3 Connected & Powered (xc7a35t_0 detected) — Click Program Device to load "${this.project?.topModule || 'top'}.bit".`,
+          'ok'
+        );
+        this.tclConsole?.print(
+          `INFO: [Hardware] Target xc7a35t_0 connected (Micro-USB J1 + POWER SW16 ON). Click Program Device to program "${this.project?.topModule || 'top'}.bit".`,
+          'info'
+        );
+      } else if (!this.bitstreamReady) {
+        this._setStatusHint('Virtual Basys 3 connected (USB + POWER ON) — Click Generate Bitstream or Program Device.', 'ok');
+      }
+      return;
+    }
+
+    // Disconnected or powered off
+    if (this.virtualBoard?.running) {
+      this.virtualBoard.pause?.();
+    }
+    if (this.bitstreamReady) {
+      this.pendingBitstream = true;
+      let detail = 'Plug Micro-USB cable (J1) and flip POWER (SW16) ON';
+      if (usbOn === true && pwrOn === false) detail = 'Micro-USB plugged — flip POWER (SW16) ON';
+      else if (usbOn === false && pwrOn === true) detail = 'POWER is ON — plug Micro-USB cable (J1)';
+      this._updateTopStatusBadge('Connect Basys 3 (USB + Power)', 'warn');
+      this._setStatusHint(`Bitstream ready — ${detail} on the Virtual Basys 3 board, then click Program Device.`, 'warn');
+      this._renderProjectSummary();
+    }
   }
 
   async runGenerateBitstreamFlow() {
@@ -2559,32 +3168,77 @@ class VivadoWebStudioApp {
     this.jitSim = sim;
     this.bitstreamReady = true;
 
-    this.virtualBoard?.attachSimulator(sim, this.synthesisResult);
-    this.virtualBoard?.setBitfileLoaded(true, this.project.topModule);
+    this.virtualBoard?.attachSimulator?.(sim, this.synthesisResult);
     this.virtualBoard?.setTurboMode?.(Boolean(this.project.recommendedTurbo));
 
-    this._updateTopStatusBadge('Bitstream Ready', 'ok');
-    this._renderAllProjectViews();
     const nGates = sim.info?.numCombCells ?? sim.info?.cells ?? 0;
     const nFfs = sim.info?.numFfCells ?? sim.info?.ffs ?? 0;
     this.tclConsole?.print(
-      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to JIT (${nGates} gates, ${nFfs} FFs). Ready to run on Virtual Basys 3!`,
+      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to JIT (${nGates} gates, ${nFfs} FFs).`,
       'info'
+    );
+
+    if (!this._isVirtualBoardPoweredAndConnected()) {
+      this.pendingBitstream = true;
+      this.virtualBoard?.setBitfileLoaded?.(false, '');
+      this.activateWorkspacePanel('panel-hardware');
+      this._updateContextBanner('hardware');
+      requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+      this._renderAllProjectViews();
+      this._notifyConnectBasys3Board();
+      return true;
+    }
+
+    this.pendingBitstream = false;
+    this.virtualBoard?.setBitfileLoaded?.(true, this.project.topModule);
+    this.virtualBoard?.start?.();
+    this._updateTopStatusBadge('Bitstream Programmed', 'ok');
+    this._renderAllProjectViews();
+    this._setStatusHint(
+      `Virtual Basys 3 programmed & running "${this.project.topModule}.bit" — flip switches or observe 7-Seg / VGA / UART!`,
+      'ok'
     );
     return true;
   }
 
+  async programDeviceFlow() {
+    this.activateWorkspacePanel('panel-hardware');
+    this._updateContextBanner('hardware');
+    requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+
+    if (!this.bitstreamReady || !this.jitSim) {
+      const ok = await this.runGenerateBitstreamFlow();
+      if (!ok) return false;
+      if (this.pendingBitstream) return false;
+      return true;
+    }
+
+    if (!this._isVirtualBoardPoweredAndConnected()) {
+      this.pendingBitstream = true;
+      this._notifyConnectBasys3Board();
+      return false;
+    }
+
+    return this._programPendingBitstreamToBoard();
+  }
+
   async openHardwareManagerFlow({ autoProgram = true } = {}) {
     this.activateWorkspacePanel('panel-hardware');
-    this._setContextBanner(`HARDWARE MANAGER - Virtual Digilent Basys 3 (${BASYS3_PART.device})`);
+    this._updateContextBanner('hardware');
+    requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
 
     if (autoProgram && !this.bitstreamReady) {
       const ok = await this.runGenerateBitstreamFlow();
       if (!ok) return;
+      return;
     }
     if (this.bitstreamReady && this.virtualBoard) {
-      this.virtualBoard.start();
-      this._setStatusHint(`Virtual Basys 3 running "${this.project.topModule}.bit" — flip switches, press buttons, or observe 7-Seg / VGA / UART!`);
+      if (!this._isVirtualBoardPoweredAndConnected()) {
+        this.pendingBitstream = true;
+        this._notifyConnectBasys3Board();
+        return;
+      }
+      this._programPendingBitstreamToBoard();
     }
   }
 
@@ -3120,8 +3774,26 @@ class VivadoWebStudioApp {
     document.querySelectorAll('#workspace-panels > .workspace-panel').forEach((panel) => {
       panel.classList.toggle('active', panel.id === panelId);
     });
-    if (panelId === 'panel-io-planning') this._refreshPinPlannerAndDrc();
-    if (panelId === 'panel-block-design') this._renderBlockDesignCanvas();
+    if (panelId === 'panel-io-planning') {
+      this._refreshPinPlannerAndDrc();
+      this._updateContextBanner('io-planning');
+    } else if (panelId === 'panel-block-design') {
+      this._renderBlockDesignCanvas();
+      this._updateContextBanner('block-design');
+    } else if (panelId === 'panel-hardware') {
+      this._updateContextBanner('hardware');
+      requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+    } else if (panelId === 'panel-waveform') {
+      this._updateContextBanner('simulation');
+    } else if (panelId === 'panel-schematic') {
+      if (this.bannerMode !== 'elaborated' && this.bannerMode !== 'synthesized') {
+        this._updateContextBanner('elaborated');
+      } else {
+        this._updateContextBanner();
+      }
+    } else {
+      this._updateContextBanner('project');
+    }
   }
 
   activateDockPanel(dockId) {
@@ -3178,6 +3850,7 @@ class VivadoWebStudioApp {
       case 'run-implementation': return this.runImplementationFlow();
       case 'generate-bitstream': return this.runGenerateBitstreamFlow();
       case 'open-hw-manager': return this.openHardwareManagerFlow();
+      case 'program-device': return this.programDeviceFlow();
       case 'settings': return this._openSettingsModal();
       case 'ip-catalog': return this._openIpCatalog();
       case 'open-io-planning': return this.activateWorkspacePanel('panel-io-planning');
@@ -3201,6 +3874,11 @@ class VivadoWebStudioApp {
       case 'layout-simulation': return this.setLayoutPreset('simulation');
       case 'layout-schematic': return this.setLayoutPreset('schematic');
       case 'layout-hardware': return this.setLayoutPreset('hardware');
+      case 'toggle-pane-flow': return this.togglePaneVisibility('flow');
+      case 'toggle-pane-sources': return this.togglePaneVisibility('sources');
+      case 'toggle-pane-properties': return this.togglePaneVisibility('properties');
+      case 'toggle-pane-dock': return this.togglePaneVisibility('dock');
+      case 'toggle-sources-right': return this.togglePaneVisibility('sourcesRight');
       case 'toggle-theme': {
         const cur = document.documentElement.getAttribute('data-theme') || 'light';
         return this.setTheme(cur === 'dark' ? 'light' : 'dark');
@@ -3300,6 +3978,7 @@ class VivadoWebStudioApp {
       else if (q.includes('sim') || q.includes('wave')) this.runSimulationFlow();
       else if (q.includes('schem') || q.includes('rtl')) this.openSchematicFlow('rtl');
       else if (q.includes('pin') || q.includes('xdc') || q.includes('io')) this.activateWorkspacePanel('panel-io-planning');
+      else if (q.includes('program')) this.programDeviceFlow();
       else if (q.includes('hw') || q.includes('basys') || q.includes('board')) this.openHardwareManagerFlow();
       else if (q.includes('bit')) this.runGenerateBitstreamFlow();
       else if (q.includes('lint')) this.runLinterFlow();
@@ -3346,7 +4025,7 @@ class VivadoWebStudioApp {
     });
 
     // Flow Navigator titlebar ⇕ button: Expand All / Collapse All groups
-    const toggleAllBtn = nav.querySelector('.flow-nav-controls button:first-child');
+    const toggleAllBtn = nav.querySelector('[data-flow-toggle-all="true"]') || nav.querySelector('.flow-nav-controls button:first-child');
     toggleAllBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       const groups = Array.from(nav.querySelectorAll('[data-flow-group]'));
@@ -3411,6 +4090,7 @@ class VivadoWebStudioApp {
             return this.activateWorkspacePanel('panel-io-planning');
           case 'generate-bitstream': return this.runGenerateBitstreamFlow();
           case 'open-hw-manager': return this.openHardwareManagerFlow();
+          case 'program-device': return this.programDeviceFlow();
           default: break;
         }
       });
@@ -3516,39 +4196,61 @@ class VivadoWebStudioApp {
 
   _bindResizers() {
     const rootStyle = document.documentElement.style;
+    const appEl = $('vivado-app');
+    const appStyle = appEl?.style;
+    const setVar = (name, value) => {
+      rootStyle.setProperty(name, value);
+      appStyle?.setProperty(name, value);
+    };
+
     document.querySelectorAll('[data-resizer]').forEach((handle) => {
       handle.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         const kind = handle.getAttribute('data-resizer');
         const startX = e.clientX;
         const startY = e.clientY;
-        const computed = getComputedStyle(document.documentElement);
-        const startFlowW = parseFloat(computed.getPropertyValue('--flow-nav-width')) || 228;
-        const startLeftW = parseFloat(computed.getPropertyValue('--left-col-width')) || 300;
-        const startDockH = parseFloat(computed.getPropertyValue('--bottom-dock-height')) || 235;
+        const computed = getComputedStyle(appEl || document.documentElement);
+        const startFlowW = parseFloat(computed.getPropertyValue('--flow-nav-width')) || this.uiLayout.flowNavWidth || 228;
+        const startLeftW = parseFloat(computed.getPropertyValue('--left-col-width')) || this.uiLayout.leftColWidth || 300;
+        const startDockH = parseFloat(computed.getPropertyValue('--bottom-dock-height')) || this.uiLayout.bottomDockHeight || 235;
         const leftColEl = $('sources-pane')?.parentElement;
-        const startRatio = parseFloat(computed.getPropertyValue('--sources-pane-ratio')) || 56;
+        const startRatio = parseFloat(computed.getPropertyValue('--sources-pane-ratio')) || this.uiLayout.sourcesPaneRatio || 56;
 
+        handle.classList.add('is-dragging');
         const onMove = (ev) => {
           if (kind === 'flow-navigator') {
             const w = Math.max(170, Math.min(360, startFlowW + (ev.clientX - startX)));
-            rootStyle.setProperty('--flow-nav-width', `${w}px`);
+            this.uiLayout.flowNavWidth = w;
+            setVar('--flow-nav-width', `${Math.round(w)}px`);
           } else if (kind === 'left-column') {
-            const w = Math.max(200, Math.min(480, startLeftW + (ev.clientX - startX)));
-            rootStyle.setProperty('--left-col-width', `${w}px`);
+            const dx = this.uiLayout.sourcesRight ? (startX - ev.clientX) : (ev.clientX - startX);
+            const w = Math.max(200, Math.min(520, startLeftW + dx));
+            this.uiLayout.leftColWidth = w;
+            setVar('--left-col-width', `${Math.round(w)}px`);
           } else if (kind === 'bottom-dock') {
-            const h = Math.max(120, Math.min(window.innerHeight * 0.65, startDockH - (ev.clientY - startY)));
-            rootStyle.setProperty('--bottom-dock-height', `${h}px`);
+            const h = Math.max(115, Math.min(window.innerHeight * 0.65, startDockH - (ev.clientY - startY)));
+            this.uiLayout.bottomDockHeight = h;
+            setVar('--bottom-dock-height', `${Math.round(h)}px`);
           } else if (kind === 'sources-properties' && leftColEl) {
             const colH = leftColEl.getBoundingClientRect().height || 500;
             const deltaPct = ((ev.clientY - startY) / colH) * 100;
             const pct = Math.max(25, Math.min(78, startRatio + deltaPct));
-            rootStyle.setProperty('--sources-pane-ratio', `${pct.toFixed(1)}%`);
+            this.uiLayout.sourcesPaneRatio = Number(pct.toFixed(1));
+            setVar('--sources-pane-ratio', `${pct.toFixed(1)}%`);
           }
         };
         const onUp = () => {
+          handle.classList.remove('is-dragging');
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
+          this._saveUiLayoutState();
+          if (this._isUiLayoutCustomized()) {
+            const sel = $('layout-preset-select');
+            if (sel && sel.value === 'default') sel.value = 'custom';
+          }
+          if (this.activeWorkspacePanel === 'panel-hardware') {
+            requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+          }
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
@@ -3559,6 +4261,16 @@ class VivadoWebStudioApp {
   _bindKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
       const key = e.key.toLowerCase();
+      if (e.key === 'Escape') {
+        const hasModal = Boolean($('vivado-modal-root')?.children?.length);
+        if (!hasModal && this.uiLayout.maximizedPane) {
+          e.preventDefault();
+          this.uiLayout.maximizedPane = null;
+          this._applyUiLayoutState({ persist: false, markCustom: false });
+          this._setStatusHint('Restored pane layout.');
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && key === 's') {
         e.preventDefault();
         this.saveProjectToStorage();

@@ -76,7 +76,7 @@
   --viv-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", "Liberation Mono", monospace;
 
   /* Adjustable Workbench Geometry (Driven by [data-resizer] or Layout Presets) */
-  --flow-nav-width: 222px;
+  --flow-nav-width: 228px;
   --left-col-width: 300px;
   --sources-pane-ratio: 56%;
   --bottom-dock-height: 235px;
@@ -395,6 +395,14 @@ textarea.code-input,
   font-family: var(--viv-font-mono);
 }
 
+.menu-cmd-check {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--viv-accent);
+  min-width: 14px;
+  text-align: right;
+}
+
 .menu-sep {
   height: 1px;
   background: var(--viv-border-subtle);
@@ -514,8 +522,20 @@ textarea.code-input,
   animation: vivado-spin 1s linear infinite;
 }
 
+#top-status-badge[data-state="warn"]::after,
+#top-status-badge.is-warn::after {
+  content: "▲";
+  color: var(--viv-amber-warn);
+  font-size: 11px;
+}
+
+#top-status-badge.is-warn {
+  color: var(--viv-amber-warn);
+}
+
 #top-status-badge[data-state="error"]::after,
-#top-status-badge.is-error::after {
+#top-status-badge.is-error::after,
+#top-status-badge.is-err::after {
   content: "✕";
   color: var(--viv-red-err);
 }
@@ -976,13 +996,48 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 .pane-window-controls {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   color: var(--viv-text-muted);
   font-size: 11px;
 }
 
 .pane-window-controls span {
   cursor: default;
+}
+
+.pane-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+
+.pane-ctrl-btn:hover {
+  background: var(--viv-bg-flow-hover);
+  border-color: var(--viv-border-strong);
+  color: var(--viv-text-primary);
+}
+
+.pane-ctrl-btn.is-active {
+  background: var(--viv-accent-soft);
+  border-color: var(--viv-accent);
+  color: var(--viv-link);
+}
+
+.pane-ctrl-btn[data-pane-action="close"]:hover {
+  background: var(--viv-red-bg);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--viv-red-err);
 }
 
 /* Upper Split Area (Left Column: Sources + Properties | Right Workspace) */
@@ -1413,14 +1468,30 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   overflow: hidden;
 }
 
-#workspace-tabbar {
+.workspace-tabbar-header {
   display: flex;
   align-items: stretch;
+  justify-content: space-between;
   height: 27px;
   background: var(--viv-bg-tab-strip);
   border-bottom: 1px solid var(--viv-border);
+  flex-shrink: 0;
+}
+
+#workspace-tabbar {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+.workspace-pane-controls {
+  padding: 0 6px;
+  border-left: 1px solid var(--viv-border-subtle);
   flex-shrink: 0;
 }
 
@@ -2158,6 +2229,7 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   height: 22px;
   padding: 0 10px;
   background: var(--viv-bg-statusbar);
@@ -2165,6 +2237,63 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   font-size: 11px;
   color: var(--viv-text-secondary);
   flex-shrink: 0;
+}
+
+#statusbar-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#statusbar-hint.is-warn {
+  color: var(--viv-amber-warn);
+  font-weight: 600;
+}
+
+#statusbar-hint.is-ok {
+  color: var(--viv-green-ok);
+  font-weight: 600;
+}
+
+.statusbar-pane-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.statusbar-pane-chips:empty {
+  display: none;
+}
+
+.pane-restore-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 6px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background: var(--viv-bg-panel);
+  color: var(--viv-link);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pane-restore-chip:hover {
+  background: var(--viv-accent-soft);
+  border-color: var(--viv-accent);
+}
+
+.pane-restore-chip.is-restore-max {
+  color: var(--viv-amber-warn);
+  background: var(--viv-amber-bg);
+  border-color: rgba(217, 119, 6, 0.4);
 }
 
 .statusbar-right {
@@ -2498,6 +2627,139 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 [data-layout="hardware"] {
   --flow-nav-width: 196px;
   --bottom-dock-height: 175px;
+}
+
+/* ============================================================================
+ * 14B. Flexible Window / Pane Visibility, Maximize & Swap Controls
+ * ============================================================================ */
+#vivado-app.pane-hidden-flow #flow-navigator,
+#vivado-app.pane-hidden-flow [data-resizer="flow-navigator"],
+.vivado-workbench.pane-hidden-flow #flow-navigator,
+.vivado-workbench.pane-hidden-flow [data-resizer="flow-navigator"] {
+  display: none !important;
+}
+
+#vivado-app.pane-hidden-sources #sources-pane,
+#vivado-app.pane-hidden-sources [data-resizer="sources-properties"],
+.vivado-workbench.pane-hidden-sources #sources-pane,
+.vivado-workbench.pane-hidden-sources [data-resizer="sources-properties"] {
+  display: none !important;
+}
+
+#vivado-app.pane-hidden-sources #properties-pane,
+.vivado-workbench.pane-hidden-sources #properties-pane {
+  height: 100%;
+  flex: 1 1 auto;
+}
+
+#vivado-app.pane-hidden-properties #properties-pane,
+#vivado-app.pane-hidden-properties [data-resizer="sources-properties"],
+.vivado-workbench.pane-hidden-properties #properties-pane,
+.vivado-workbench.pane-hidden-properties [data-resizer="sources-properties"] {
+  display: none !important;
+}
+
+#vivado-app.pane-hidden-properties #sources-pane,
+.vivado-workbench.pane-hidden-properties #sources-pane {
+  height: 100% !important;
+  flex: 1 1 auto;
+}
+
+#vivado-app.pane-hidden-sources.pane-hidden-properties .vivado-left-column,
+#vivado-app.pane-hidden-sources.pane-hidden-properties [data-resizer="left-column"],
+.vivado-workbench.pane-hidden-sources.pane-hidden-properties .vivado-left-column,
+.vivado-workbench.pane-hidden-sources.pane-hidden-properties [data-resizer="left-column"] {
+  display: none !important;
+}
+
+#vivado-app.pane-hidden-dock #bottom-dock,
+#vivado-app.pane-hidden-dock [data-resizer="bottom-dock"],
+.vivado-workbench.pane-hidden-dock #bottom-dock,
+.vivado-workbench.pane-hidden-dock [data-resizer="bottom-dock"] {
+  display: none !important;
+}
+
+#vivado-app.pane-hidden-dock .vivado-upper-area,
+.vivado-workbench.pane-hidden-dock .vivado-upper-area {
+  padding-bottom: 4px;
+}
+
+/* Swap Sources/Properties Column to the Right of Center Workspace */
+#vivado-app.layout-sources-right .vivado-upper-area,
+.vivado-workbench.layout-sources-right .vivado-upper-area {
+  flex-direction: row-reverse;
+}
+
+/* Maximized Pane Modes (Esc or □ restores) */
+#vivado-app.pane-maximized-workspace #flow-navigator,
+#vivado-app.pane-maximized-workspace [data-resizer="flow-navigator"],
+#vivado-app.pane-maximized-workspace .vivado-left-column,
+#vivado-app.pane-maximized-workspace [data-resizer="left-column"],
+#vivado-app.pane-maximized-workspace [data-resizer="bottom-dock"],
+#vivado-app.pane-maximized-workspace #bottom-dock {
+  display: none !important;
+}
+
+#vivado-app.pane-maximized-workspace .vivado-upper-area {
+  padding: 2px;
+}
+
+#vivado-app.pane-maximized-dock #flow-navigator,
+#vivado-app.pane-maximized-dock [data-resizer="flow-navigator"],
+#vivado-app.pane-maximized-dock .vivado-upper-area,
+#vivado-app.pane-maximized-dock [data-resizer="bottom-dock"] {
+  display: none !important;
+}
+
+#vivado-app.pane-maximized-dock #bottom-dock {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  max-height: none !important;
+  margin: 4px;
+}
+
+#vivado-app.pane-maximized-sources #flow-navigator,
+#vivado-app.pane-maximized-sources [data-resizer="flow-navigator"],
+#vivado-app.pane-maximized-sources .vivado-workspace-column,
+#vivado-app.pane-maximized-sources [data-resizer="left-column"],
+#vivado-app.pane-maximized-sources #properties-pane,
+#vivado-app.pane-maximized-sources [data-resizer="sources-properties"],
+#vivado-app.pane-maximized-sources [data-resizer="bottom-dock"],
+#vivado-app.pane-maximized-sources #bottom-dock {
+  display: none !important;
+}
+
+#vivado-app.pane-maximized-sources .vivado-left-column {
+  width: 100% !important;
+  max-width: none !important;
+  flex: 1 1 auto;
+}
+
+#vivado-app.pane-maximized-sources #sources-pane {
+  height: 100% !important;
+  flex: 1 1 auto;
+}
+
+#vivado-app.pane-maximized-properties #flow-navigator,
+#vivado-app.pane-maximized-properties [data-resizer="flow-navigator"],
+#vivado-app.pane-maximized-properties .vivado-workspace-column,
+#vivado-app.pane-maximized-properties [data-resizer="left-column"],
+#vivado-app.pane-maximized-properties #sources-pane,
+#vivado-app.pane-maximized-properties [data-resizer="sources-properties"],
+#vivado-app.pane-maximized-properties [data-resizer="bottom-dock"],
+#vivado-app.pane-maximized-properties #bottom-dock {
+  display: none !important;
+}
+
+#vivado-app.pane-maximized-properties .vivado-left-column {
+  width: 100% !important;
+  max-width: none !important;
+  flex: 1 1 auto;
+}
+
+#vivado-app.pane-maximized-properties #properties-pane {
+  height: 100% !important;
+  flex: 1 1 auto;
 }
 
 /* Responsive Safeguards for Smaller Laptop Screens */

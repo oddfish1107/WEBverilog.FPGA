@@ -94,9 +94,134 @@
   max-width: 100%;
 }
 
+.vb3-target-pill.is-disconnected {
+  border-color: rgba(255, 176, 32, 0.42);
+  background: rgba(255, 176, 32, 0.09);
+  color: #f3c978;
+}
+
+.vb3-target-pill.is-usb-only {
+  border-color: rgba(255, 176, 32, 0.58);
+  background: rgba(255, 176, 32, 0.14);
+  color: #ffd479;
+}
+
+.vb3-target-pill.is-connected {
+  border-color: rgba(43, 140, 255, 0.55);
+  background: rgba(43, 140, 255, 0.12);
+  color: #8cc4ff;
+}
+
 .vb3-target-pill.is-programmed {
   border-color: rgba(46, 229, 107, 0.45);
   background: rgba(46, 229, 107, 0.08);
+}
+
+[data-theme="light"] .vb3-target-pill.is-disconnected,
+.light-theme .vb3-target-pill.is-disconnected,
+.theme-light .vb3-target-pill.is-disconnected {
+  color: #8a5600;
+  background: rgba(255, 176, 32, 0.15);
+}
+
+[data-theme="light"] .vb3-target-pill.is-usb-only,
+.light-theme .vb3-target-pill.is-usb-only,
+.theme-light .vb3-target-pill.is-usb-only {
+  color: #8a4f00;
+  background: rgba(255, 176, 32, 0.2);
+}
+
+[data-theme="light"] .vb3-target-pill.is-connected,
+.light-theme .vb3-target-pill.is-connected,
+.theme-light .vb3-target-pill.is-connected {
+  color: #0e58b8;
+  background: rgba(43, 140, 255, 0.13);
+}
+
+.vb3-btn-usb {
+  gap: 5px;
+  border-color: rgba(154, 167, 189, 0.45);
+}
+
+.vb3-btn-usb.is-connected {
+  border-color: rgba(46, 229, 107, 0.55);
+  background: rgba(46, 229, 107, 0.12);
+  color: #6df29a;
+}
+
+[data-theme="light"] .vb3-btn-usb.is-connected,
+.light-theme .vb3-btn-usb.is-connected,
+.theme-light .vb3-btn-usb.is-connected {
+  color: #0f7634;
+}
+
+.vb3-usb-btn-icon {
+  flex-shrink: 0;
+  display: block;
+}
+
+.vb3-hw-callout {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+}
+
+.vb3-hw-callout.is-step-usb {
+  background: rgba(255, 176, 32, 0.16);
+  border: 1px solid rgba(255, 176, 32, 0.6);
+  color: #ffd06b;
+}
+
+.vb3-hw-callout.is-step-usb:hover {
+  background: rgba(255, 176, 32, 0.28);
+  border-color: #ffc54d;
+}
+
+.vb3-hw-callout.is-step-power {
+  background: rgba(43, 140, 255, 0.18);
+  border: 1px solid rgba(43, 140, 255, 0.65);
+  color: #8cc4ff;
+}
+
+.vb3-hw-callout.is-step-power:hover {
+  background: rgba(43, 140, 255, 0.3);
+  border-color: #6ab0ff;
+}
+
+.vb3-hw-callout.is-ready {
+  background: rgba(46, 229, 107, 0.12);
+  border: 1px solid rgba(46, 229, 107, 0.45);
+  color: #4ee884;
+  cursor: default;
+}
+
+[data-theme="light"] .vb3-hw-callout.is-step-usb,
+.light-theme .vb3-hw-callout.is-step-usb,
+.theme-light .vb3-hw-callout.is-step-usb {
+  color: #8a5200;
+}
+
+[data-theme="light"] .vb3-hw-callout.is-step-power,
+.light-theme .vb3-hw-callout.is-step-power,
+.theme-light .vb3-hw-callout.is-step-power {
+  color: #0e58b8;
+}
+
+[data-theme="light"] .vb3-hw-callout.is-ready,
+.light-theme .vb3-hw-callout.is-ready,
+.theme-light .vb3-hw-callout.is-ready {
+  color: #107634;
+}
+
+.vb3-btn.is-board-offline {
+  opacity: 0.65;
 }
 
 .vb3-done-dot {
@@ -351,19 +476,139 @@
 }
 
 /* ==========================================================================
-   2. Photorealistic Digilent Basys 3 (Rev C) Blue PCB Stage
+   2. Photorealistic Digilent Basys 3 (Rev C) Zoom & Pan Stage Viewport
    ========================================================================== */
 
-.vb3-board-stage {
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 6px 4px;
-  background: radial-gradient(circle at 50% 45%, rgba(22, 65, 114, 0.22), rgba(7, 10, 15, 0.35));
+.vb3-board-stage,
+.vb3-stage-viewport {
+  position: relative;
+  width: 100%;
+  height: clamp(460px, 60vh, 660px);
+  min-height: 410px;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(22, 65, 114, 0.24), rgba(7, 10, 15, 0.44)),
+    repeating-radial-gradient(circle at 0 0, rgba(255, 255, 255, 0.03) 0, rgba(255, 255, 255, 0.03) 1px, transparent 1px, transparent 22px);
   border: 1px solid var(--vb3-border);
   border-radius: 8px;
-  overflow-x: auto;
+  overflow: hidden;
   flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  box-sizing: border-box;
+}
+
+.vb3-stage-viewport.is-space-pan {
+  cursor: grab;
+}
+
+.vb3-stage-viewport.is-panning,
+.vb3-stage-viewport.is-panning * {
+  cursor: grabbing !important;
+}
+
+.vb3-stage-transform {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.vb3-board-wrap {
+  display: inline-block;
+  padding: 82px 28px 24px 28px;
+  box-sizing: border-box;
+}
+
+/* Floating Compact Zoom Control Bar */
+.vb3-zoom-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 5px;
+  border-radius: 7px;
+  background: rgba(18, 23, 32, 0.86);
+  border: 1px solid rgba(130, 150, 180, 0.32);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(8px);
+  cursor: default;
+}
+
+[data-theme="light"] .vb3-zoom-controls,
+.light-theme .vb3-zoom-controls,
+.theme-light .vb3-zoom-controls {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(120, 136, 160, 0.38);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+
+.vb3-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vb3-border);
+  background: var(--vb3-surface-alt);
+  color: var(--vb3-text);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.vb3-zoom-btn-text {
+  font-size: 10.5px;
+  padding: 0 7px;
+}
+
+.vb3-zoom-btn:hover {
+  border-color: var(--vb3-accent);
+  background: rgba(43, 140, 255, 0.18);
+}
+
+.vb3-zoom-btn:active {
+  transform: translateY(1px);
+}
+
+.vb3-zoom-readout {
+  min-width: 44px;
+  text-align: center;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--vb3-text);
+  padding: 0 3px;
+}
+
+.vb3-stage-hint {
+  position: absolute;
+  bottom: 8px;
+  right: 10px;
+  z-index: 15;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(14, 18, 26, 0.68);
+  border: 1px solid rgba(130, 150, 180, 0.22);
+  color: var(--vb3-text-muted);
+  font-size: 10px;
+  font-family: "Segoe UI", sans-serif;
+  pointer-events: none;
+}
+
+[data-theme="light"] .vb3-stage-hint,
+.light-theme .vb3-stage-hint,
+.theme-light .vb3-stage-hint {
+  background: rgba(255, 255, 255, 0.85);
 }
 
 .vb3-pcb {
@@ -486,6 +731,25 @@
   align-items: center;
   gap: 2px;
   cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.vb3-pwr-switch:focus-visible {
+  outline: 2px solid #ffd24d;
+  outline-offset: 1px;
+}
+
+.vb3-pwr-switch.needs-power-on {
+  background: rgba(255, 176, 32, 0.14);
+  box-shadow: 0 0 0 1.5px rgba(255, 176, 32, 0.8), 0 0 12px rgba(255, 176, 32, 0.45);
+  animation: vb3-power-nudge 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes vb3-power-nudge {
+  from { box-shadow: 0 0 0 1.5px rgba(255, 176, 32, 0.55), 0 0 6px rgba(255, 176, 32, 0.25); }
+  to { box-shadow: 0 0 0 2px rgba(255, 196, 61, 0.95), 0 0 14px rgba(255, 176, 32, 0.65); }
 }
 
 .vb3-pwr-track {
@@ -553,8 +817,9 @@
   box-shadow: 0 0 7px #ffb020;
 }
 
-/* Micro-USB PROG / UART Port */
+/* Interactive Micro-USB PROG / UART (J1) Port & Plug/Cable Assembly */
 .vb3-micro-usb {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -563,9 +828,101 @@
   background: rgba(4, 22, 43, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 5px;
+  overflow: visible;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.vb3-micro-usb.is-usb-connected {
+  border-color: rgba(46, 229, 107, 0.45);
+  box-shadow: 0 0 10px rgba(46, 229, 107, 0.16);
+}
+
+.vb3-usb-cable-assembly {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-22px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
+}
+
+.vb3-usb-cable-assembly:hover {
+  filter: brightness(1.14) drop-shadow(0 0 6px rgba(94, 165, 255, 0.55));
+}
+
+.vb3-usb-cable-assembly:focus-visible {
+  outline: 2px solid #ffd24d;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.vb3-usb-cable-assembly.is-connected {
+  transform: translateX(-50%) translateY(10px);
+}
+
+.vb3-usb-cable-svg {
+  display: block;
+  filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.58));
+  pointer-events: none;
+}
+
+.vb3-usb-cable-tag {
+  position: absolute;
+  left: calc(100% - 10px);
+  top: 36px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(255, 176, 32, 0.2);
+  border: 1px dashed rgba(255, 196, 61, 0.78);
+  color: #ffe08a;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.vb3-usb-cable-assembly.is-connected .vb3-usb-cable-tag {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.vb3-usb-guide {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 50%;
+  width: 14px;
+  height: 22px;
+  transform: translateX(-50%);
+  border-left: 1.5px dashed rgba(255, 196, 61, 0.72);
+  border-right: 1.5px dashed rgba(255, 196, 61, 0.72);
+  background: linear-gradient(180deg, rgba(255, 196, 61, 0.06), rgba(255, 196, 61, 0.2));
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.92;
+  transition: opacity 0.22s ease;
+}
+
+.vb3-micro-usb.is-usb-connected .vb3-usb-guide {
+  opacity: 0;
 }
 
 .vb3-usb-shell {
+  position: relative;
+  z-index: 5;
   width: 44px;
   height: 15px;
   margin-top: -8px;
@@ -576,6 +933,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
+  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.vb3-usb-shell:hover {
+  border-color: #6ab0ff;
+  box-shadow: inset 0 -2px 3px rgba(0, 0, 0, 0.45), 0 0 8px rgba(43, 140, 255, 0.65);
 }
 
 .vb3-usb-slot {

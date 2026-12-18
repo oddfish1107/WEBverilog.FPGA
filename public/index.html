@@ -133,6 +133,9 @@
               <button type="button" class="menu-cmd" data-menu-cmd="open-hw-manager">
                 <span>Open Hardware Manager</span>
               </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="program-device">
+                <span>Program Device (Virtual Basys 3)</span>
+              </button>
             </div>
           </li>
 
@@ -197,6 +200,10 @@
               <button type="button" class="menu-cmd" data-menu-cmd="layout-simulation"><span>Simulation</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="layout-schematic"><span>Schematic Analysis</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="layout-hardware"><span>Hardware Manager</span></button>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-sources-right">
+                <span>Swap Sources Left / Right</span><span class="menu-cmd-check" data-pane-check="sourcesRight"></span>
+              </button>
             </div>
           </li>
 
@@ -204,6 +211,23 @@
             <button type="button" class="menu-trigger" role="menuitem"><u>V</u>iew</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="toggle-theme"><span>Toggle Light / Dark Theme</span></button>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-pane-flow">
+                <span>Toggle Flow Navigator</span><span class="menu-cmd-check" data-pane-check="flow">&#10003;</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-pane-sources">
+                <span>Toggle Sources Pane</span><span class="menu-cmd-check" data-pane-check="sources">&#10003;</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-pane-properties">
+                <span>Toggle Properties Pane</span><span class="menu-cmd-check" data-pane-check="properties">&#10003;</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-pane-dock">
+                <span>Toggle Bottom Dock</span><span class="menu-cmd-check" data-pane-check="dock">&#10003;</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="toggle-sources-right">
+                <span>Swap Sources Left / Right</span><span class="menu-cmd-check" data-pane-check="sourcesRight"></span>
+              </button>
+              <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="dock-tcl"><span>Tcl Console</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="dock-messages"><span>Messages</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="dock-runs"><span>Design Runs</span></button>
@@ -372,12 +396,13 @@
             <rect x="1.5" y="2" width="13" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/>
             <path d="M5.5 2v12M5.5 9.5h9" stroke="currentColor" stroke-width="1.2"/>
           </svg>
-          <select id="layout-preset-select" aria-label="Workspace Layout Preset" title="Switch Vivado Window Layout">
+          <select id="layout-preset-select" aria-label="Workspace Layout Preset" title="Switch Vivado Window Layout (Select Default Layout to reset panes)">
             <option value="default">Default Layout</option>
             <option value="io-planning">I/O Planning</option>
             <option value="simulation">Simulation</option>
             <option value="schematic">Schematic Analysis</option>
             <option value="hardware">Hardware Manager</option>
+            <option value="custom" hidden>Custom Layout</option>
           </select>
         </div>
 
@@ -400,11 +425,11 @@
       <aside id="flow-navigator" aria-label="Flow Navigator">
         <div class="flow-nav-titlebar">
           <span>Flow Navigator</span>
-          <div class="flow-nav-controls" aria-hidden="true">
-            <button type="button" title="Expand / Collapse Flow Groups">&#8661;</button>
-            <button type="button" title="Flow Settings">&#9881;</button>
-            <button type="button" title="Flow Help">?</button>
-            <button type="button" title="Minimize">&minus;</button>
+          <div class="flow-nav-controls">
+            <button type="button" data-flow-toggle-all="true" title="Expand / Collapse Flow Groups">&#8661;</button>
+            <button type="button" data-flow-action="settings" title="Project Settings">&#9881;</button>
+            <button type="button" data-pane-target="flow" data-pane-action="minimize" title="Hide Flow Navigator">&minus;</button>
+            <button type="button" data-pane-target="flow" data-pane-action="close" title="Close Flow Navigator">&#10005;</button>
           </div>
         </div>
 
@@ -570,6 +595,9 @@
                 <button type="button" class="flow-subitem" data-flow-action="open-hw-manager" data-flow-sub="basys3">
                   <span>&#9635; Virtual Basys 3 Board</span>
                 </button>
+                <button type="button" class="flow-subitem" data-flow-action="program-device">
+                  <span>&#9889; Program Device (xc7a35t_0)</span>
+                </button>
               </div>
             </div>
           </section>
@@ -598,9 +626,9 @@
           </div>
           <div class="context-banner-right">
             <span class="banner-board-tag">Digilent Basys 3 • W5 100 MHz • LVCMOS33</span>
-            <div class="pane-window-controls" aria-hidden="true">
-              <span>?</span>
-              <span>&#10005;</span>
+            <div class="pane-window-controls">
+              <button type="button" class="pane-ctrl-btn" data-menu-cmd="about-vivado-web" title="About Vivado Web Studio">?</button>
+              <button type="button" class="pane-ctrl-btn" data-pane-target="workspace" data-pane-action="maximize" title="Maximize / Restore Workspace (Esc)">&#9633;</button>
             </div>
           </div>
         </div>
@@ -615,8 +643,11 @@
             <section id="sources-pane" class="vivado-pane" aria-label="Sources">
               <div class="vivado-pane-header">
                 <span>Sources</span>
-                <div class="pane-window-controls" aria-hidden="true">
-                  <span>?</span><span>&minus;</span><span>&#9633;</span><span>&#10064;</span><span>&#10005;</span>
+                <div class="pane-window-controls">
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="swap" title="Swap Sources / Properties Left or Right">&#8646;</button>
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="minimize" title="Minimize / Hide Sources">&minus;</button>
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="maximize" title="Maximize / Restore Sources">&#9633;</button>
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="close" title="Close Sources Pane">&#10005;</button>
                 </div>
               </div>
 
@@ -708,8 +739,10 @@
             <section id="properties-pane" class="vivado-pane" aria-label="Properties">
               <div class="vivado-pane-header">
                 <span>Properties</span>
-                <div class="pane-window-controls" aria-hidden="true">
-                  <span>?</span><span>&minus;</span><span>&#9633;</span><span>&#10064;</span><span>&#10005;</span>
+                <div class="pane-window-controls">
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="properties" data-pane-action="minimize" title="Minimize / Hide Properties">&minus;</button>
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="properties" data-pane-action="maximize" title="Maximize / Restore Properties">&#9633;</button>
+                  <button type="button" class="pane-ctrl-btn" data-pane-target="properties" data-pane-action="close" title="Close Properties Pane">&#10005;</button>
                 </div>
               </div>
 
@@ -764,7 +797,8 @@
                MULTI-TAB MAIN WORKSPACE (#workspace-tabbar + #workspace-panels)
                ================================================================ -->
           <section class="vivado-workspace-column" aria-label="Main Design Workspace">
-            <div id="workspace-tabbar" role="tablist" aria-label="Workspace Views">
+            <div class="workspace-tabbar-header">
+              <div id="workspace-tabbar" role="tablist" aria-label="Workspace Views">
               <button
                 type="button"
                 id="tab-btn-summary"
@@ -862,6 +896,10 @@
                 <span class="workspace-tab-icon">&#9641;</span>
                 <span>Block Design</span>
               </button>
+              </div>
+              <div class="pane-window-controls workspace-pane-controls">
+                <button type="button" class="pane-ctrl-btn" data-pane-target="workspace" data-pane-action="maximize" title="Maximize / Restore Workspace (Esc)">&#9633;</button>
+              </div>
             </div>
 
             <div id="workspace-panels">
@@ -878,8 +916,8 @@
                       Dashboard
                     </button>
                   </div>
-                  <div class="pane-window-controls" aria-hidden="true">
-                    <span>?</span><span>&#9633;</span><span>&#10064;</span><span>&#10005;</span>
+                  <div class="pane-window-controls">
+                    <button type="button" class="pane-ctrl-btn" data-pane-target="workspace" data-pane-action="maximize" title="Maximize / Restore Workspace (Esc)">&#9633;</button>
                   </div>
                 </div>
 
@@ -901,7 +939,7 @@
                             </tr>
                             <tr>
                               <td>Project location:</td>
-                              <td class="mono">/codespace/WEBverilog.FPGA/project_1</td>
+                              <td id="summary-project-location" class="mono">/codespace/WEBverilog.FPGA/project_1</td>
                             </tr>
                             <tr>
                               <td>Product family:</td>
@@ -1303,8 +1341,10 @@
               >Design Runs &times;</button>
             </div>
 
-            <div class="pane-window-controls" aria-hidden="true">
-              <span>?</span><span>&minus;</span><span>&#9633;</span><span>&#10064;</span>
+            <div class="pane-window-controls">
+              <button type="button" class="pane-ctrl-btn" data-pane-target="dock" data-pane-action="minimize" title="Minimize / Hide Bottom Dock">&minus;</button>
+              <button type="button" class="pane-ctrl-btn" data-pane-target="dock" data-pane-action="maximize" title="Maximize / Restore Bottom Dock">&#9633;</button>
+              <button type="button" class="pane-ctrl-btn" data-pane-target="dock" data-pane-action="close" title="Close Bottom Dock">&#10005;</button>
             </div>
           </div>
 
@@ -1441,6 +1481,7 @@
          ==================================================================== -->
     <footer id="vivado-statusbar" class="vivado-statusbar">
       <span id="statusbar-hint">Ready — Target: AMD Artix-7 xc7a35tcpg236-1 (Digilent Basys 3)</span>
+      <div id="statusbar-pane-chips" class="statusbar-pane-chips" aria-label="Restore Hidden Panes"></div>
       <div class="statusbar-right">
         <span id="statusbar-engine">Toolchain: Yosys XC7 + Dual IEEE-1364 Sim</span>
         <span>Clock: 100.0 MHz (W5)</span>

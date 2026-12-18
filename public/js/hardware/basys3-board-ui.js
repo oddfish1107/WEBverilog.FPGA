@@ -68,6 +68,28 @@ const SEVEN_SEG_POLYGONS = [
 const ILA_CAPACITY = 256;
 const MAX_ILA_CHANNELS = 8;
 
+const MIN_BOARD_ZOOM = 0.4;
+const MAX_BOARD_ZOOM = 2.8;
+const STAGE_INTERACTIVE_SELECTOR = [
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'a',
+  '[role="switch"]',
+  '[role="button"]',
+  '.vb3-zoom-controls',
+  '.vb3-sw-housing',
+  '.vb3-tactile-body',
+  '.vb3-pwr-switch',
+  '.vb3-micro-usb',
+  '.vb3-usb-cable-assembly',
+  '.vb3-prog-btn',
+  '.vb3-pmod-card',
+  '.vb3-pmod-hole',
+  '.vb3-pin-badge',
+].join(', ');
+
 const BUILTIN_ILA_CHANNELS = [
   { name: 'SW[15:0]',  width: 16, builtin: 'sw' },
   { name: 'LD[15:0]',  width: 16, builtin: 'led' },
@@ -128,6 +150,7 @@ export class VirtualBasys3Board {
    * @param {object} [callbacks]
    * @param {(info: { role: string, pin: string }) => void} [callbacks.onPinClick]
    * @param {(state: object) => void} [callbacks.onStateChange]
+   * @param {(connState: object) => void} [callbacks.onConnectionChange]
    * @param {(msg: string, level?: string) => void} [callbacks.onLog]
    * @param {(snapshot: object) => void} [callbacks.onSnapshot]
    */
@@ -140,15 +163,31 @@ export class VirtualBasys3Board {
     this.synthesisResult = null;
     this.peripherals = { vga: null, uart: null, pmod: null };
 
-    // Hardware state
-    this.powerOn = true;
+    // Realistic 3-state hardware connection state (unplugged & powered OFF by default)
+    this.usbConnected = false;
+    this.powerSwitchOn = false;
+    this.powerOn = false;
     this.bitfileLoaded = false;
+    this.pendingBitfile = null;
     this.designName = '';
     this.running = false;
     this.speedPreset = 'max_rt';
     this.turboMode = false;
     this.bounceEnabled = false;
     this.switchesWord = 0x0000;
+
+    // Stage viewport Zoom & Pan state
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this._hasInitialStageFit = false;
+    this._isPanningStage = false;
+    this._panPointerId = null;
+    this._panStartClientX = 0;
+    this._panStartClientY = 0;
+    this._panOriginX = 0;
+    this._panOriginY = 0;
+    this._spacePanHeld = false;
 
     // Button states: momentary press + sticky latch
     this.buttonMomentary = { btnU: false, btnL: false, btnC: false, btnR: false, btnD: false };
@@ -262,42 +301,211 @@ export class VirtualBasys3Board {
   }
 
   /**
+   * Plug or unplug the top-left Micro-USB (PROG / UART J1) cable.
+   * Unplugging while powered immediately cuts board power and clears volatile Artix-7 SRAM.
+   */
+  setUsbConnected(connected) {
+    const nextUsb = Boolean(connected);
+    const prevUsb = this.usbConnected;
+    const prevPowered = this.isPoweredAndConnected();
+    const prevBitfile = this.bitfileLoaded;
+
+    this.usbConnected = nextUsb;
+    const nextPowered = Boolean(this.usbConnected && this.powerSwitchOn);
+    this.powerOn = nextPowered;
+
+    if (prevPowered && !nextPowered) {
+      if (this.running) {
+        this.pause();
+      }
+      this.bitfileLoaded = false;
+      this.pendingBitfile = null;
+      this._clearVisualOutputs();
+      this._log(
+        'Micro-USB (J1) disconnected — board power lost, Artix-7 SRAM bitstream cleared.',
+        'warn'
+      );
+    } else if (!prevUsb && nextUsb) {
+      if (nextPowered) {
+        this._syncInputsToSim();
+        this._log(
+          'Micro-USB (J1) connected with POWER (SW16) ON — JTAG target enumerated: localhost:3121 / xc7a35t_0.',
+          'info'
+        );
+      } else {
+        this._log(
+          'Micro-USB (J1) connected — flip POWER switch (SW16) ON to power Artix-7 xc7a35t_0.',
+          'info'
+        );
+      }
+    } else if (prevUsb && !nextUsb) {
+      this._log('Micro-USB (J1) disconnected.', 'info');
+    }
+
+    this._syncHardwareConnectionDom();
+    if (prevUsb !== nextUsb || prevPowered !== nextPowered || prevBitfile !== this.bitfileLoaded) {
+      this._emitConnectionChange();
+    }
+    this._emitStateChange();
+    return this.usbConnected;
+  }
+
+  isUsbConnected() {
+    return Boolean(this.usbConnected);
+  }
+
+  /**
+   * Flip the physical Basys 3 master POWER slide switch (SW16) ON or OFF.
+   * Turning POWER OFF while running immediately pauses the clock and clears volatile Artix-7 SRAM.
+   */
+  setPowerSwitch(on) {
+    const nextSwitch = Boolean(on);
+    const prevSwitch = this.powerSwitchOn;
+    const prevPowered = this.isPoweredAndConnected();
+    const prevBitfile = this.bitfileLoaded;
+
+    this.powerSwitchOn = nextSwitch;
+    const nextPowered = Boolean(this.usbConnected && this.powerSwitchOn);
+    this.powerOn = nextPowered;
+
+    if (prevPowered && !nextPowered) {
+      if (this.running) {
+        this.pause();
+      }
+      this.bitfileLoaded = false;
+      this.pendingBitfile = null;
+      this._clearVisualOutputs();
+      this._log(
+        'POWER switch (SW16) turned OFF — board powered down, Artix-7 SRAM bitstream cleared.',
+        'warn'
+      );
+    } else if (!prevSwitch && nextSwitch) {
+      if (nextPowered) {
+        this._syncInputsToSim();
+        this._log(
+          'POWER switch (SW16) turned ON — rails active, JTAG target enumerated: localhost:3121 / xc7a35t_0.',
+          'info'
+        );
+      } else {
+        this._log(
+          'POWER switch (SW16) set to ON — plug Micro-USB (J1) cable to supply 5V USB power.',
+          'warn'
+        );
+      }
+    } else if (prevSwitch && !nextSwitch) {
+      this._log('POWER switch (SW16) turned OFF.', 'info');
+    }
+
+    this._syncHardwareConnectionDom();
+    if (prevSwitch !== nextSwitch || prevPowered !== nextPowered || prevBitfile !== this.bitfileLoaded) {
+      this._emitConnectionChange();
+    }
+    this._emitStateChange();
+    return this.powerSwitchOn;
+  }
+
+  isPoweredAndConnected() {
+    return Boolean(this.usbConnected && this.powerSwitchOn);
+  }
+
+  getHardwareConnectionState() {
+    const isPowered = this.isPoweredAndConnected();
+    return {
+      usbConnected: Boolean(this.usbConnected),
+      powerSwitchOn: Boolean(this.powerSwitchOn),
+      isPowered,
+      bitfileLoaded: Boolean(isPowered && this.bitfileLoaded),
+      targetLabel: this._getTargetLabel(),
+    };
+  }
+
+  /**
    * Light or extinguish the green DONE LED and update target programmed status.
+   * Safe to call when disconnected/unpowered: stages pendingBitfile and keeps DONE low until powered.
    */
   setBitfileLoaded(loaded, designName = '') {
-    this.bitfileLoaded = Boolean(loaded);
+    const wantLoaded = Boolean(loaded);
+    const prevBitfile = this.bitfileLoaded;
+
     if (designName) {
       this.designName = String(designName);
-    } else if (!this.bitfileLoaded && !designName) {
+    } else if (!wantLoaded && !designName) {
       this.designName = '';
     }
 
-    if (!this.bitfileLoaded && this.running) {
-      this.pause();
+    if (!wantLoaded) {
+      this.bitfileLoaded = false;
+      this.pendingBitfile = null;
+      if (this.running) {
+        this.pause();
+      }
+      this._clearVisualOutputs();
+      this._syncHardwareConnectionDom();
+      this._log('Target xc7a35t_0 unprogrammed — DONE low.', 'info');
+      if (prevBitfile !== this.bitfileLoaded) {
+        this._emitConnectionChange();
+      }
+      this._emitStateChange();
+      return false;
     }
 
-    this._updateRibbonStatus();
+    if (!this.isPoweredAndConnected()) {
+      this.bitfileLoaded = false;
+      this.pendingBitfile = { designName: this.designName || String(designName || '') };
+      this._clearVisualOutputs();
+      this._syncHardwareConnectionDom();
+      this._log(
+        !this.usbConnected
+          ? `Cannot program xc7a35t_0: Micro-USB (J1) is disconnected. Bitstream "${this.designName || 'design'}.bit" staged.`
+          : `Cannot program xc7a35t_0: POWER switch (SW16) is OFF. Bitstream "${this.designName || 'design'}.bit" staged.`,
+        'warn'
+      );
+      this._emitConnectionChange();
+      this._emitStateChange();
+      return false;
+    }
+
+    this.bitfileLoaded = true;
+    this.pendingBitfile = null;
+    this._syncInputsToSim();
+    this._nudgeCombinationalPreview();
+
+    this._syncHardwareConnectionDom();
     this._log(
-      this.bitfileLoaded
-        ? `Bitstream programmed to xc7a35t_0${this.designName ? ` (${this.designName})` : ''} — DONE high.`
-        : 'Target xc7a35t_0 unprogrammed — DONE low.',
+      `Bitstream programmed to xc7a35t_0${this.designName ? ` (${this.designName})` : ''} — DONE high.`,
       'info'
     );
+    this._emitConnectionChange();
     this._emitStateChange();
+    return true;
   }
 
   /**
    * Start 60 FPS continuous simulation loop (100 MHz target clock).
+   * Respects physical Micro-USB (J1) cable and POWER (SW16) switch — returns false if offline.
    */
   start() {
-    if (this._destroyed) return;
-    if (!this.powerOn) {
-      this._setPowerState(true);
+    if (this._destroyed) return false;
+    if (!this.isPoweredAndConnected()) {
+      this._log(
+        !this.usbConnected
+          ? 'Cannot start clock: Plug Micro-USB (J1) cable and turn POWER (SW16) ON first.'
+          : 'Cannot start clock: Flip POWER switch (SW16) ON first.',
+        'warn'
+      );
+      this._syncHardwareConnectionDom();
+      return false;
     }
     if (this.sim && !this.bitfileLoaded) {
+      if (this.pendingBitfile?.designName) {
+        this.designName = this.pendingBitfile.designName;
+      }
+      this.pendingBitfile = null;
       this.bitfileLoaded = true;
+      this._syncInputsToSim();
+      this._emitConnectionChange();
     }
-    if (this.running) return;
+    if (this.running) return true;
 
     this.running = true;
     this._lastFrameMs = nowMs();
@@ -305,10 +513,11 @@ export class VirtualBasys3Board {
     this._rateAccumMs = 0;
     this.fractionalCycleCarry = 0;
 
-    this._updateRibbonStatus();
+    this._syncHardwareConnectionDom();
     this._scheduleNextFrame();
     this._log('Hardware clock started (100.000 MHz oscillator W5).', 'info');
     this._emitStateChange();
+    return true;
   }
 
   /**
@@ -347,8 +556,14 @@ export class VirtualBasys3Board {
     this._clearIlaBuffer();
     this._clearVisualOutputs();
 
-    // Perform 1 single evaluation cycle if simulator is present and paused so combinational outputs reflect switches
-    if (this.sim && !this.running && this.powerOn && typeof this.sim.stepCycles === 'function') {
+    // Perform 1 single evaluation cycle if powered, programmed, and paused so combinational outputs reflect switches
+    if (
+      this.sim &&
+      !this.running &&
+      this.isPoweredAndConnected() &&
+      this.bitfileLoaded &&
+      typeof this.sim.stepCycles === 'function'
+    ) {
       const snap = this.sim.stepCycles(1);
       this._applySnapshot(snap);
     } else {
@@ -356,7 +571,12 @@ export class VirtualBasys3Board {
       this._drawIlaCanvas();
     }
 
-    this._log('Global Set/Reset (GSR) asserted on xc7a35t_0.', 'info');
+    this._log(
+      this.isPoweredAndConnected()
+        ? 'Global Set/Reset (GSR) asserted on xc7a35t_0.'
+        : 'Board is currently unpowered — GSR skipped until Micro-USB (J1) and POWER (SW16) are active.',
+      this.isPoweredAndConnected() ? 'info' : 'warn'
+    );
     this._emitStateChange();
   }
 
@@ -369,16 +589,28 @@ export class VirtualBasys3Board {
     if (this.running) {
       this.pause();
     }
-    if (!this.powerOn) {
-      this._setPowerState(true);
+    if (!this.isPoweredAndConnected()) {
+      this._log(
+        !this.usbConnected
+          ? 'Cannot step clock: Plug Micro-USB (J1) cable and turn POWER (SW16) ON first.'
+          : 'Cannot step clock: Flip POWER switch (SW16) ON first.',
+        'warn'
+      );
+      return null;
     }
     if (!this.sim || typeof this.sim.stepCycles !== 'function') {
       this._log(`Step +${count.toLocaleString()} clk requested (no compiled simulator attached).`, 'warn');
       return null;
     }
     if (!this.bitfileLoaded) {
+      if (this.pendingBitfile?.designName) {
+        this.designName = this.pendingBitfile.designName;
+      }
+      this.pendingBitfile = null;
       this.bitfileLoaded = true;
-      this._updateRibbonStatus();
+      this._syncInputsToSim();
+      this._syncHardwareConnectionDom();
+      this._emitConnectionChange();
     }
 
     const t0 = nowMs();
@@ -392,6 +624,13 @@ export class VirtualBasys3Board {
   }
 
   /**
+   * Backwards-compatible single-cycle step alias.
+   */
+  stepSingleCycle() {
+    return this.step(1);
+  }
+
+  /**
    * Return peripheral expansion mount containers for Agent 06 components.
    */
   getMounts() {
@@ -400,6 +639,104 @@ export class VirtualBasys3Board {
       uartMount: this.uartMount,
       pmodMount: this.pmodMount,
     };
+  }
+
+  /**
+   * Backwards-compatible alias for getMounts().
+   */
+  getExpansionMounts() {
+    return this.getMounts();
+  }
+
+  /**
+   * Smoothly zoom the Basys 3 board stage viewport anchored at an optional client coordinate.
+   * @param {number} nextZoom
+   * @param {number} [anchorClientX]
+   * @param {number} [anchorClientY]
+   */
+  setBoardZoom(nextZoom, anchorClientX, anchorClientY) {
+    const clampedZoom = Math.min(MAX_BOARD_ZOOM, Math.max(MIN_BOARD_ZOOM, Number(nextZoom) || 1));
+    const viewport = this.dom.stageViewport;
+
+    if (viewport && typeof viewport.getBoundingClientRect === 'function') {
+      const rect = viewport.getBoundingClientRect();
+      const vw = rect.width || viewport.clientWidth || 960;
+      const vh = rect.height || viewport.clientHeight || 560;
+      const ax = Number.isFinite(anchorClientX) ? anchorClientX - rect.left : vw / 2;
+      const ay = Number.isFinite(anchorClientY) ? anchorClientY - rect.top : vh / 2;
+
+      const boardX = (ax - this.panX) / (this.zoom || 1);
+      const boardY = (ay - this.panY) / (this.zoom || 1);
+
+      this.zoom = clampedZoom;
+      this.panX = ax - boardX * clampedZoom;
+      this.panY = ay - boardY * clampedZoom;
+      this._clampPanToViewport();
+    } else {
+      this.zoom = clampedZoom;
+    }
+
+    this._applyStageTransform();
+    return this.zoom;
+  }
+
+  /**
+   * Auto-scale and center the Basys 3 PCB cleanly inside the stage viewport.
+   */
+  fitBoardView() {
+    const viewport = this.dom.stageViewport;
+    const boardWrap = this.dom.boardWrap;
+    if (!viewport || !boardWrap) {
+      this.zoom = 1;
+      this.panX = 0;
+      this.panY = 0;
+      this._applyStageTransform();
+      return { zoom: this.zoom, panX: this.panX, panY: this.panY };
+    }
+
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight;
+    if (vw <= 0 || vh <= 0) {
+      return { zoom: this.zoom, panX: this.panX, panY: this.panY };
+    }
+
+    const bw = boardWrap.offsetWidth || 976;
+    const bh = boardWrap.offsetHeight || 660;
+    const padX = 24;
+    const padY = 20;
+
+    const rawScale = Math.min((vw - padX) / bw, (vh - padY) / bh);
+    const fitScale = Math.min(1.15, Math.max(MIN_BOARD_ZOOM, rawScale));
+
+    this.zoom = fitScale;
+    this.panX = Math.round((vw - bw * fitScale) / 2);
+    this.panY = Math.round((vh - bh * fitScale) / 2);
+    this._applyStageTransform();
+    return { zoom: this.zoom, panX: this.panX, panY: this.panY };
+  }
+
+  /**
+   * Reset stage zoom to 100% (1:1) centered inside the viewport.
+   */
+  resetBoardZoom() {
+    const viewport = this.dom.stageViewport;
+    const boardWrap = this.dom.boardWrap;
+    this.zoom = 1;
+
+    if (viewport && boardWrap && viewport.clientWidth > 0 && viewport.clientHeight > 0) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      const bw = boardWrap.offsetWidth || 976;
+      const bh = boardWrap.offsetHeight || 660;
+      this.panX = Math.round((vw - bw) / 2);
+      this.panY = Math.round(Math.max(8, (vh - bh) / 2));
+    } else {
+      this.panX = 0;
+      this.panY = 0;
+    }
+
+    this._applyStageTransform();
+    return { zoom: this.zoom, panX: this.panX, panY: this.panY };
   }
 
   /**
@@ -418,7 +755,9 @@ export class VirtualBasys3Board {
   setSwitchesWord(uint16) {
     const next = (Number(uint16) || 0) & 0xffff;
     this.switchesWord = next;
-    this._pushSwitchesToSim();
+    if (this.isPoweredAndConnected()) {
+      this._pushSwitchesToSim();
+    }
     this._syncSwitchesDom();
     this._nudgeCombinationalPreview();
     this._emitStateChange();
@@ -439,7 +778,7 @@ export class VirtualBasys3Board {
     const next = isOn ? (this.switchesWord | bit) : (this.switchesWord & ~bit);
     this.switchesWord = next & 0xffff;
 
-    if (this.sim) {
+    if (this.sim && this.isPoweredAndConnected()) {
       if (typeof this.sim.setSwitch === 'function') {
         this.sim.setSwitch(idx, isOn);
       } else {
@@ -500,9 +839,14 @@ export class VirtualBasys3Board {
   }
 
   getState() {
+    const isPowered = this.isPoweredAndConnected();
     return {
-      powerOn: this.powerOn,
-      bitfileLoaded: this.bitfileLoaded,
+      usbConnected: Boolean(this.usbConnected),
+      powerSwitchOn: Boolean(this.powerSwitchOn),
+      isPowered,
+      powerOn: isPowered,
+      bitfileLoaded: Boolean(isPowered && this.bitfileLoaded),
+      targetLabel: this._getTargetLabel(),
       designName: this.designName,
       running: this.running,
       speedPreset: this.speedPreset,
@@ -514,6 +858,9 @@ export class VirtualBasys3Board {
       cycles: this.totalCycles,
       simTimeNs: this.simTimeNs,
       measuredHz: this.measuredHz,
+      zoom: this.zoom,
+      panX: this.panX,
+      panY: this.panY,
     };
   }
 
@@ -562,11 +909,31 @@ export class VirtualBasys3Board {
     // 1. Control Ribbon
     root.appendChild(this._buildControlRibbon());
 
-    // 2. Photorealistic Basys 3 Blue PCB Stage
-    const stage = document.createElement('div');
-    stage.className = 'vb3-board-stage';
-    stage.appendChild(this._buildBasys3Pcb());
-    root.appendChild(stage);
+    // 2. Photorealistic Basys 3 Blue PCB Zoom & Pan Stage Viewport
+    const stageViewport = document.createElement('div');
+    stageViewport.className = 'vb3-board-stage vb3-stage-viewport';
+    stageViewport.setAttribute('aria-label', 'Basys 3 PCB Viewport — scroll to zoom, drag background to pan');
+
+    const stageTransform = document.createElement('div');
+    stageTransform.className = 'vb3-stage-transform';
+
+    const boardWrap = document.createElement('div');
+    boardWrap.className = 'vb3-board-wrap';
+    boardWrap.appendChild(this._buildBasys3Pcb());
+
+    stageTransform.appendChild(boardWrap);
+    stageViewport.appendChild(stageTransform);
+    stageViewport.appendChild(this._buildZoomControls());
+
+    const stageHint = document.createElement('div');
+    stageHint.className = 'vb3-stage-hint';
+    stageHint.textContent = 'Wheel: Zoom  |  Drag background / Middle-click / Space+Drag: Pan  |  Double-click: Fit';
+    stageViewport.appendChild(stageHint);
+
+    this.dom.stageViewport = stageViewport;
+    this.dom.stageTransform = stageTransform;
+    this.dom.boardWrap = boardWrap;
+    root.appendChild(stageViewport);
 
     // 3. Built-in Virtual ILA Live Logic Analyzer Strip
     root.appendChild(this._buildIlaStrip());
@@ -607,11 +974,11 @@ export class VirtualBasys3Board {
 
     // Target connection status pill + green DONE LED
     const targetPill = document.createElement('div');
-    targetPill.className = 'vb3-target-pill';
+    targetPill.className = 'vb3-target-pill is-disconnected';
     const doneDot = document.createElement('span');
     doneDot.className = 'vb3-done-dot';
     const targetText = document.createElement('span');
-    targetText.textContent = 'xilinx_tcf/Digilent/210183B3_VIRTUAL (xc7a35t_0) — Unprogrammed';
+    targetText.textContent = 'Target Disconnected (Plug Micro-USB J1)';
     const doneTag = document.createElement('span');
     doneTag.className = 'vb3-done-tag';
     doneTag.textContent = 'DONE';
@@ -620,6 +987,30 @@ export class VirtualBasys3Board {
     this.dom.ribbonDoneDot = doneDot;
     this.dom.targetText = targetText;
     this.dom.ribbonDoneTag = doneTag;
+
+    // Micro-USB Cable Plug / Unplug Toggle Button
+    const usbToggleBtn = document.createElement('button');
+    usbToggleBtn.type = 'button';
+    usbToggleBtn.className = 'vb3-btn vb3-btn-usb';
+    usbToggleBtn.title = 'Plug or unplug the Micro-USB cable at PROG / UART (J1)';
+    usbToggleBtn.innerHTML = `
+      <svg class="vb3-usb-btn-icon" viewBox="0 0 18 14" width="15" height="12" aria-hidden="true">
+        <rect x="1" y="3.5" width="7" height="7" rx="1.4" fill="currentColor" opacity="0.9"/>
+        <rect x="8" y="4.8" width="5.5" height="4.4" rx="0.6" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <line x1="13.5" y1="7" x2="17" y2="7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>
+      <span class="vb3-usb-btn-label">Plug Micro-USB</span>
+    `;
+    this.dom.usbToggleBtn = usbToggleBtn;
+    this.dom.usbToggleLabel = usbToggleBtn.querySelector('.vb3-usb-btn-label');
+
+    // Guided 3-state Hardware Bring-up Callout Button (1. Plug Micro-USB -> 2. Turn POWER ON -> Ready)
+    const hwCalloutBtn = document.createElement('button');
+    hwCalloutBtn.type = 'button';
+    hwCalloutBtn.className = 'vb3-hw-callout is-step-usb';
+    hwCalloutBtn.textContent = '1. Plug Micro-USB';
+    hwCalloutBtn.title = 'Step 1: Plug Micro-USB cable into PROG / UART (J1)';
+    this.dom.hwCalloutBtn = hwCalloutBtn;
 
     // Transport buttons: Run/Pause, Step +1, Step +1,000, Reset (GSR)
     const transportGroup = document.createElement('div');
@@ -723,6 +1114,8 @@ export class VirtualBasys3Board {
 
     topRow.append(
       targetPill,
+      usbToggleBtn,
+      hwCalloutBtn,
       this._makeDivider(),
       transportGroup,
       speedSelect,
@@ -801,9 +1194,56 @@ export class VirtualBasys3Board {
     return badge;
   }
 
+  _buildZoomControls() {
+    const bar = document.createElement('div');
+    bar.className = 'vb3-zoom-controls';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Board viewport zoom controls');
+
+    const zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.className = 'vb3-zoom-btn';
+    zoomOutBtn.textContent = '-';
+    zoomOutBtn.title = 'Zoom Out';
+    zoomOutBtn.setAttribute('aria-label', 'Zoom Out');
+
+    const readout = document.createElement('span');
+    readout.className = 'vb3-zoom-readout';
+    readout.textContent = '100%';
+    readout.title = 'Current board zoom level';
+
+    const zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.className = 'vb3-zoom-btn';
+    zoomInBtn.textContent = '+';
+    zoomInBtn.title = 'Zoom In';
+    zoomInBtn.setAttribute('aria-label', 'Zoom In');
+
+    const fitBtn = document.createElement('button');
+    fitBtn.type = 'button';
+    fitBtn.className = 'vb3-zoom-btn vb3-zoom-btn-text';
+    fitBtn.textContent = 'Fit';
+    fitBtn.title = 'Auto-scale and center Basys 3 board to fit viewport';
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'vb3-zoom-btn vb3-zoom-btn-text';
+    resetBtn.textContent = '1:1';
+    resetBtn.title = 'Reset zoom to 100% centered';
+
+    bar.append(zoomOutBtn, readout, zoomInBtn, fitBtn, resetBtn);
+    this.dom.zoomControls = bar;
+    this.dom.zoomOutBtn = zoomOutBtn;
+    this.dom.zoomReadout = readout;
+    this.dom.zoomInBtn = zoomInBtn;
+    this.dom.zoomFitBtn = fitBtn;
+    this.dom.zoomResetBtn = resetBtn;
+    return bar;
+  }
+
   _buildBasys3Pcb() {
     const pcb = document.createElement('div');
-    pcb.className = 'vb3-pcb';
+    pcb.className = 'vb3-pcb is-powered-off';
     this.dom.pcb = pcb;
 
     // 4 Corner gold-plated mounting holes
@@ -843,18 +1283,22 @@ export class VirtualBasys3Board {
     pwrCluster.className = 'vb3-power-cluster';
 
     const pwrSwitch = document.createElement('div');
-    pwrSwitch.className = 'vb3-pwr-switch is-on';
-    pwrSwitch.title = 'Basys 3 Master Power Switch (SW_PWR)';
+    pwrSwitch.className = 'vb3-pwr-switch';
+    pwrSwitch.tabIndex = 0;
+    pwrSwitch.setAttribute('role', 'switch');
+    pwrSwitch.setAttribute('aria-checked', 'false');
+    pwrSwitch.setAttribute('aria-label', 'Basys 3 Master Power Switch SW16');
+    pwrSwitch.title = 'Basys 3 Master Power Switch (SW16) — Click to flip POWER ON/OFF';
     pwrSwitch.innerHTML = `
       <div class="vb3-pwr-track"><div class="vb3-pwr-knob"></div></div>
-      <span class="vb3-silk-tiny">POWER</span>
+      <span class="vb3-silk-tiny">POWER SW16</span>
     `;
     this.dom.pwrSwitch = pwrSwitch;
 
     const pwrLedWrap = document.createElement('div');
     pwrLedWrap.className = 'vb3-smd-indicator';
     const pwrPip = document.createElement('span');
-    pwrPip.className = 'vb3-smd-pip pwr-on';
+    pwrPip.className = 'vb3-smd-pip';
     const pwrText = document.createElement('span');
     pwrText.className = 'vb3-silk-tiny';
     pwrText.textContent = 'PWR';
@@ -863,16 +1307,84 @@ export class VirtualBasys3Board {
 
     pwrCluster.append(pwrSwitch, pwrLedWrap);
 
-    // Micro-USB PROG / UART J4
+    // Interactive Micro-USB PROG / UART J1 Port + Plug/Cable Assembly
     const usbBox = document.createElement('div');
     usbBox.className = 'vb3-micro-usb';
+    this.dom.usbBox = usbBox;
+
+    const usbCableAssembly = document.createElement('button');
+    usbCableAssembly.type = 'button';
+    usbCableAssembly.className = 'vb3-usb-cable-assembly';
+    usbCableAssembly.setAttribute('aria-pressed', 'false');
+    usbCableAssembly.setAttribute('aria-label', 'Micro-USB Cable PROG UART J1');
+    usbCableAssembly.title = 'Click to Plug Micro-USB Cable (PROG/UART J1)';
+    usbCableAssembly.innerHTML = `
+      <svg class="vb3-usb-cable-svg" viewBox="0 0 68 72" width="68" height="72" aria-hidden="true">
+        <defs>
+          <linearGradient id="vb3-usb-plug-body" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#191d24"/>
+            <stop offset="28%" stop-color="#323844"/>
+            <stop offset="55%" stop-color="#222730"/>
+            <stop offset="100%" stop-color="#111419"/>
+          </linearGradient>
+          <linearGradient id="vb3-usb-metal-tip" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#9ca6b4"/>
+            <stop offset="35%" stop-color="#eef3f8"/>
+            <stop offset="70%" stop-color="#aeb8c5"/>
+            <stop offset="100%" stop-color="#7c8796"/>
+          </linearGradient>
+          <linearGradient id="vb3-usb-cord" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#14181f"/>
+            <stop offset="50%" stop-color="#2f3642"/>
+            <stop offset="100%" stop-color="#11141a"/>
+          </linearGradient>
+        </defs>
+        <!-- Braided USB cable curving out from top-left -->
+        <path d="M 14 0 C 14 14, 34 10, 34 24" fill="none" stroke="url(#vb3-usb-cord)" stroke-width="8.5" stroke-linecap="round"/>
+        <path d="M 14 0 C 14 14, 34 10, 34 24" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="6.2" stroke-dasharray="2.2 3.2" stroke-linecap="round"/>
+        <path d="M 14 0 C 14 14, 34 10, 34 24" fill="none" stroke="rgba(0,0,0,0.45)" stroke-width="6.2" stroke-dasharray="1.8 3.6" stroke-dashoffset="2.4" stroke-linecap="round"/>
+        <!-- Flexible ribbed strain-relief boot -->
+        <rect x="28.5" y="21" width="11" height="4.2" rx="1.4" fill="#1d222b" stroke="#3c4452" stroke-width="0.7"/>
+        <rect x="27" y="25.2" width="14" height="4.2" rx="1.4" fill="#1a1f27" stroke="#3c4452" stroke-width="0.7"/>
+        <rect x="25.5" y="29.4" width="17" height="4.6" rx="1.4" fill="#171b22" stroke="#3c4452" stroke-width="0.7"/>
+        <!-- Molded matte-black Micro-USB plug housing -->
+        <rect x="20" y="33.5" width="28" height="23.5" rx="3.2" fill="url(#vb3-usb-plug-body)" stroke="#4d5768" stroke-width="1"/>
+        <!-- Side grip ribs -->
+        <line x1="22.5" y1="38" x2="22.5" y2="52" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
+        <line x1="45.5" y1="38" x2="45.5" y2="52" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
+        <!-- Embossed USB trident emblem -->
+        <g stroke="#92a0b5" stroke-width="1.15" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="34" y1="51.5" x2="34" y2="39.5"/>
+          <polygon points="34,37.8 32.3,40.4 35.7,40.4" fill="#92a0b5" stroke="none"/>
+          <path d="M 34 48.5 L 30.2 46.2 L 30.2 43.2"/>
+          <circle cx="30.2" cy="42.4" r="1.2" fill="#92a0b5" stroke="none"/>
+          <path d="M 34 46.5 L 37.8 44.3 L 37.8 41.8"/>
+          <rect x="36.7" y="40.5" width="2.2" height="2.2" fill="#92a0b5" stroke="none"/>
+          <circle cx="34" cy="52" r="1.5" fill="#92a0b5" stroke="none"/>
+        </g>
+        <!-- Brushed steel Micro-USB Type-B metal tip with retention hooks -->
+        <rect x="26" y="57" width="16" height="12" rx="1.2" fill="url(#vb3-usb-metal-tip)" stroke="#4f5968" stroke-width="0.9"/>
+        <rect x="28.5" y="61" width="3" height="2.6" rx="0.5" fill="#414b59"/>
+        <rect x="36.5" y="61" width="3" height="2.6" rx="0.5" fill="#414b59"/>
+      </svg>
+      <span class="vb3-usb-cable-tag">PLUG J1</span>
+    `;
+    this.dom.usbCableAssembly = usbCableAssembly;
+
+    const usbGuide = document.createElement('div');
+    usbGuide.className = 'vb3-usb-guide';
+    usbGuide.setAttribute('aria-hidden', 'true');
+    this.dom.usbGuide = usbGuide;
+
     const usbShell = document.createElement('div');
     usbShell.className = 'vb3-usb-shell';
+    usbShell.title = 'Click to Plug Micro-USB Cable (PROG/UART J1)';
     usbShell.innerHTML = '<div class="vb3-usb-slot"></div>';
+    this.dom.usbShell = usbShell;
 
     const usbLabel = document.createElement('span');
     usbLabel.className = 'vb3-silk-tiny';
-    usbLabel.textContent = 'J4 PROG / UART';
+    usbLabel.textContent = 'J1 PROG / UART';
 
     const uartPins = document.createElement('div');
     uartPins.className = 'vb3-uart-pins-row';
@@ -886,7 +1398,7 @@ export class VirtualBasys3Board {
       this._makePinBadge('B18', 'RsRx', 'RX:B18')
     );
 
-    usbBox.append(usbShell, usbLabel, uartPins);
+    usbBox.append(usbCableAssembly, usbGuide, usbShell, usbLabel, uartPins);
     topLeft.append(pwrCluster, usbBox);
 
     // Top-Center: 15-Pin Blue VGA D-Sub Connector
@@ -1388,7 +1900,19 @@ export class VirtualBasys3Board {
   }
 
   _bindEvents() {
-    // 1. Control Ribbon transport & options
+    // 1. Control Ribbon transport, USB connection, guided bring-up & options
+    this._on(this.dom.usbToggleBtn, 'click', () => {
+      this.setUsbConnected(!this.usbConnected);
+    });
+
+    this._on(this.dom.hwCalloutBtn, 'click', () => {
+      if (!this.usbConnected) {
+        this.setUsbConnected(true);
+      } else if (!this.powerSwitchOn) {
+        this.setPowerSwitch(true);
+      }
+    });
+
     this._on(this.dom.runBtn, 'click', () => {
       if (this.running) this.pause();
       else this.start();
@@ -1438,10 +1962,24 @@ export class VirtualBasys3Board {
     });
     this._on(this.dom.hexInput, 'change', commitHexInput);
 
-    // 2. PCB Master Power Switch
+    // 2. PCB Master Power Switch (SW16) & Interactive Micro-USB Cable (J1)
     this._on(this.dom.pwrSwitch, 'click', () => {
-      this._setPowerState(!this.powerOn);
+      this.setPowerSwitch(!this.powerSwitchOn);
     });
+    this._on(this.dom.pwrSwitch, 'keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setPowerSwitch(!this.powerSwitchOn);
+      }
+    });
+
+    const toggleUsbFromBoard = (e) => {
+      e.stopPropagation();
+      this.setUsbConnected(!this.usbConnected);
+    };
+    this._on(this.dom.usbCableAssembly, 'click', toggleUsbFromBoard);
+    this._on(this.dom.usbShell, 'click', toggleUsbFromBoard);
 
     // 3. Universal Pin Badge & PMOD Hole Click Delegation
     this._on(this.dom.pcb, 'click', (e) => {
@@ -1672,11 +2210,217 @@ export class VirtualBasys3Board {
       this._drawIlaCanvas();
     });
 
-    // High-DPI ResizeObserver for ILA Canvas
-    if (typeof ResizeObserver !== 'undefined' && this.dom.ilaCanvasWrap) {
-      this._resizeObserver = new ResizeObserver(() => this._drawIlaCanvas());
-      this._resizeObserver.observe(this.dom.ilaCanvasWrap);
+    // 8. Stage Viewport Zoom & Pan (Wheel zoom-to-cursor, Drag Pan, Floating Controls, Auto-Fit)
+    this._bindStageZoomPanEvents();
+
+    // High-DPI ResizeObserver for ILA Canvas + Auto-Fit Stage Viewport on First Visible Mount
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target === this.dom.ilaCanvasWrap) {
+            this._drawIlaCanvas();
+          } else if (entry.target === this.dom.stageViewport) {
+            const w = this.dom.stageViewport?.clientWidth || 0;
+            const h = this.dom.stageViewport?.clientHeight || 0;
+            if (!this._hasInitialStageFit && w > 0 && h > 0) {
+              this._hasInitialStageFit = true;
+              this.fitBoardView();
+            } else if (w > 0 && h > 0) {
+              this._clampPanToViewport();
+              this._applyStageTransform();
+            }
+          }
+        }
+      });
+      if (this.dom.ilaCanvasWrap) {
+        this._resizeObserver.observe(this.dom.ilaCanvasWrap);
+      }
+      if (this.dom.stageViewport) {
+        this._resizeObserver.observe(this.dom.stageViewport);
+      }
     }
+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (this._destroyed || this._hasInitialStageFit) return;
+        const vw = this.dom.stageViewport?.clientWidth || 0;
+        const vh = this.dom.stageViewport?.clientHeight || 0;
+        if (vw > 0 && vh > 0) {
+          this._hasInitialStageFit = true;
+          this.fitBoardView();
+        }
+      });
+    }
+  }
+
+  _bindStageZoomPanEvents() {
+    const viewport = this.dom.stageViewport;
+    if (!viewport) return;
+
+    // Floating zoom bar controls
+    this._on(this.dom.zoomOutBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setBoardZoom(this.zoom / 1.18);
+    });
+    this._on(this.dom.zoomInBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setBoardZoom(this.zoom * 1.18);
+    });
+    this._on(this.dom.zoomFitBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.fitBoardView();
+    });
+    this._on(this.dom.zoomResetBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.resetBoardZoom();
+    });
+
+    // Smooth mouse-wheel zoom anchored at cursor
+    this._on(
+      viewport,
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        let deltaY = e.deltaY;
+        if (e.deltaMode === 1) deltaY *= 16;
+        else if (e.deltaMode === 2) deltaY *= 120;
+        const clampedDelta = Math.max(-240, Math.min(240, deltaY));
+        const factor = Math.exp(-clampedDelta * 0.0016);
+        this.setBoardZoom(this.zoom * factor, e.clientX, e.clientY);
+      },
+      { passive: false }
+    );
+
+    // Prevent browser middle-click autoscroll icon on viewport
+    this._on(viewport, 'mousedown', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    });
+    this._on(viewport, 'auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    });
+
+    // Double-click on empty stage background calls fitBoardView()
+    this._on(viewport, 'dblclick', (e) => {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest(STAGE_INTERACTIVE_SELECTOR)) {
+        return;
+      }
+      e.preventDefault();
+      this.fitBoardView();
+    });
+
+    // Spacebar hold detection for Space + Left-drag panning anywhere on the stage
+    this._pointerInStage = false;
+    this._on(viewport, 'pointerenter', () => {
+      this._pointerInStage = true;
+    });
+    this._on(viewport, 'pointerleave', () => {
+      this._pointerInStage = false;
+    });
+
+    const winTarget = typeof window !== 'undefined' ? window : null;
+    this._on(winTarget, 'keydown', (e) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (this._pointerInStage) {
+        e.preventDefault();
+      }
+      this._spacePanHeld = true;
+      viewport.classList.add('is-space-pan');
+    });
+
+    const releaseSpacePan = () => {
+      if (!this._spacePanHeld) return;
+      this._spacePanHeld = false;
+      viewport.classList.remove('is-space-pan');
+    };
+    this._on(winTarget, 'keyup', (e) => {
+      if (e.code === 'Space' || e.key === ' ') {
+        releaseSpacePan();
+      }
+    });
+    this._on(winTarget, 'blur', releaseSpacePan);
+
+    // Drag pan start (capture phase so Space+Left-drag and Middle-drag work anywhere without triggering controls)
+    this._on(
+      viewport,
+      'pointerdown',
+      (e) => {
+        const target = e.target;
+        const inZoomBar = Boolean(target && typeof target.closest === 'function' && target.closest('.vb3-zoom-controls'));
+        if (inZoomBar) return;
+
+        const isMiddleDrag = e.button === 1;
+        const isSpaceLeftDrag = e.button === 0 && this._spacePanHeld;
+        const isInteractiveHit = Boolean(
+          target && typeof target.closest === 'function' && target.closest(STAGE_INTERACTIVE_SELECTOR)
+        );
+        const isEmptyBgLeftDrag = e.button === 0 && !isInteractiveHit;
+
+        if (!isMiddleDrag && !isSpaceLeftDrag && !isEmptyBgLeftDrag) {
+          return;
+        }
+
+        e.preventDefault();
+        if (isSpaceLeftDrag || isMiddleDrag) {
+          e.stopPropagation();
+        }
+        // Release momentary BTNC if Space was used to initiate stage pan
+        if (isSpaceLeftDrag && this.buttonMomentary.btnC) {
+          this.buttonMomentary.btnC = false;
+          this._recomputeButtonOutput('btnC');
+        }
+
+        this._isPanningStage = true;
+        this._panPointerId = e.pointerId;
+        this._panStartClientX = e.clientX;
+        this._panStartClientY = e.clientY;
+        this._panOriginX = this.panX;
+        this._panOriginY = this.panY;
+        viewport.classList.add('is-panning');
+        try {
+          viewport.setPointerCapture?.(e.pointerId);
+        } catch (_err) {
+          // ignore if synthetic pointer event
+        }
+      },
+      { capture: true }
+    );
+
+    this._on(winTarget, 'pointermove', (e) => {
+      if (!this._isPanningStage) return;
+      if (this._panPointerId !== null && e.pointerId !== this._panPointerId) return;
+      const dx = e.clientX - this._panStartClientX;
+      const dy = e.clientY - this._panStartClientY;
+      this.panX = this._panOriginX + dx;
+      this.panY = this._panOriginY + dy;
+      this._clampPanToViewport();
+      this._applyStageTransform();
+    });
+
+    const endStagePan = (e) => {
+      if (!this._isPanningStage) return;
+      if (e && this._panPointerId !== null && e.pointerId !== undefined && e.pointerId !== this._panPointerId) {
+        return;
+      }
+      this._isPanningStage = false;
+      try {
+        if (this._panPointerId !== null) {
+          viewport.releasePointerCapture?.(this._panPointerId);
+        }
+      } catch (_err) {
+        // ignore
+      }
+      this._panPointerId = null;
+      viewport.classList.remove('is-panning');
+    };
+    this._on(winTarget, 'pointerup', endStagePan);
+    this._on(winTarget, 'pointercancel', endStagePan);
+    this._on(viewport, 'lostpointercapture', endStagePan);
   }
 
   /* ========================================================================
@@ -1710,7 +2454,12 @@ export class VirtualBasys3Board {
     this._timerFallbackId = null;
     if (!this.running || this._destroyed) return;
 
-    if (!this.powerOn || !this.sim || typeof this.sim.stepCycles !== 'function') {
+    if (!this.isPoweredAndConnected()) {
+      this.pause();
+      return;
+    }
+
+    if (!this.sim || typeof this.sim.stepCycles !== 'function') {
       this._scheduleNextFrame();
       return;
     }
@@ -2346,22 +3095,131 @@ export class VirtualBasys3Board {
   }
 
   _setPowerState(on) {
-    this.powerOn = Boolean(on);
-    if (!this.powerOn && this.running) {
-      this.pause();
-    }
-    this.dom.pwrSwitch?.classList.toggle('is-on', this.powerOn);
-    this.dom.pcbPwrPip?.classList.toggle('pwr-on', this.powerOn);
-    this.dom.pcb?.classList.toggle('is-powered-off', !this.powerOn);
+    return this.setPowerSwitch(on);
+  }
 
-    if (!this.powerOn) {
-      this._clearVisualOutputs();
-    } else if (this._lastSnapshot) {
-      this._renderLedsFromSnapshot(this._lastSnapshot);
-      this._renderSevenSegFromSnapshot(this._lastSnapshot);
+  _syncInputsToSim() {
+    if (!this.sim) return;
+    this._pushSwitchesToSim();
+    for (const def of BUTTON_DEFS) {
+      this.sim.setButton?.(def.role, this.buttonActive[def.role], { bounce: false });
     }
+    for (const hdr of Object.keys(this.pmodInputMask)) {
+      const mask = this.pmodInputMask[hdr];
+      for (let b = 0; b < 8; b++) {
+        this.sim.setPmodInput?.(hdr, b, (mask >>> b) & 1);
+      }
+    }
+    this.sim.setTurboMode?.(this.turboMode, 1000);
+  }
+
+  _getTargetLabel() {
+    if (!this.usbConnected) {
+      return 'Target Disconnected (Plug Micro-USB J1)';
+    }
+    if (!this.powerSwitchOn) {
+      return 'USB Connected (J1) — Flip POWER (SW16) ON';
+    }
+    if (this.bitfileLoaded) {
+      const suffix = this.designName ? ` [${this.designName}.bit]` : '';
+      return `Connected: localhost:3121 / xc7a35t_0 — Programmed${suffix}`;
+    }
+    return 'Connected: localhost:3121 / xc7a35t_0';
+  }
+
+  _syncHardwareConnectionDom() {
+    const isPowered = this.isPoweredAndConnected();
+    this.powerOn = isPowered;
+
+    // Micro-USB Cable + J1 Port DOM
+    if (this.dom.usbBox) {
+      this.dom.usbBox.classList.toggle('is-usb-connected', this.usbConnected);
+    }
+    const cableTooltip = this.usbConnected
+      ? 'Micro-USB Connected (J1) — Click to Unplug'
+      : 'Click to Plug Micro-USB Cable (PROG/UART J1)';
+    if (this.dom.usbCableAssembly) {
+      this.dom.usbCableAssembly.classList.toggle('is-connected', this.usbConnected);
+      this.dom.usbCableAssembly.setAttribute('aria-pressed', this.usbConnected ? 'true' : 'false');
+      this.dom.usbCableAssembly.title = cableTooltip;
+    }
+    if (this.dom.usbShell) {
+      this.dom.usbShell.title = cableTooltip;
+    }
+
+    // Master POWER Switch (SW16) & Red PWR LED
+    if (this.dom.pwrSwitch) {
+      this.dom.pwrSwitch.classList.toggle('is-on', this.powerSwitchOn);
+      this.dom.pwrSwitch.classList.toggle('needs-power-on', this.usbConnected && !this.powerSwitchOn);
+      this.dom.pwrSwitch.setAttribute('aria-checked', this.powerSwitchOn ? 'true' : 'false');
+    }
+    this.dom.pcbPwrPip?.classList.toggle('pwr-on', isPowered);
+    this.dom.pcb?.classList.toggle('is-powered-off', !isPowered);
+
+    // Top bar Plug / Unplug Micro-USB toggle button
+    if (this.dom.usbToggleBtn) {
+      this.dom.usbToggleBtn.classList.toggle('is-connected', this.usbConnected);
+      this.dom.usbToggleBtn.title = cableTooltip;
+    }
+    if (this.dom.usbToggleLabel) {
+      this.dom.usbToggleLabel.textContent = this.usbConnected ? 'Unplug Micro-USB' : 'Plug Micro-USB';
+    }
+
+    // Guided 3-state hardware bring-up callout button
+    if (this.dom.hwCalloutBtn) {
+      const btn = this.dom.hwCalloutBtn;
+      btn.classList.remove('is-step-usb', 'is-step-power', 'is-ready');
+      if (!this.usbConnected) {
+        btn.classList.add('is-step-usb');
+        btn.textContent = '1. Plug Micro-USB';
+        btn.title = 'Step 1: Plug Micro-USB cable into PROG / UART (J1)';
+        btn.disabled = false;
+      } else if (!this.powerSwitchOn) {
+        btn.classList.add('is-step-power');
+        btn.textContent = '2. Turn POWER ON';
+        btn.title = 'Step 2: Flip Basys 3 POWER switch (SW16) ON';
+        btn.disabled = false;
+      } else {
+        btn.classList.add('is-ready');
+        btn.textContent = 'Connected: xc7a35t_0 (Ready)';
+        btn.title = 'Hardware target xc7a35t_0 is powered and connected via JTAG';
+        btn.disabled = true;
+      }
+    }
+
     this._updateRibbonStatus();
-    this._emitStateChange();
+  }
+
+  _clampPanToViewport() {
+    const viewport = this.dom.stageViewport;
+    const boardWrap = this.dom.boardWrap;
+    if (!viewport || !boardWrap) return;
+    const vw = viewport.clientWidth || 0;
+    const vh = viewport.clientHeight || 0;
+    if (vw <= 0 || vh <= 0) return;
+
+    const scaledW = (boardWrap.offsetWidth || 976) * this.zoom;
+    const scaledH = (boardWrap.offsetHeight || 660) * this.zoom;
+    const margin = 80;
+
+    const minPanX = margin - scaledW;
+    const maxPanX = vw - margin;
+    const minPanY = margin - scaledH;
+    const maxPanY = vh - margin;
+
+    if (this.panX < minPanX) this.panX = minPanX;
+    if (this.panX > maxPanX) this.panX = maxPanX;
+    if (this.panY < minPanY) this.panY = minPanY;
+    if (this.panY > maxPanY) this.panY = maxPanY;
+  }
+
+  _applyStageTransform() {
+    if (this.dom.stageTransform) {
+      this.dom.stageTransform.style.transform = `translate(${this.panX.toFixed(1)}px, ${this.panY.toFixed(1)}px) scale(${this.zoom.toFixed(4)})`;
+    }
+    if (this.dom.zoomReadout) {
+      this.dom.zoomReadout.textContent = `${Math.round(this.zoom * 100)}%`;
+    }
   }
 
   _recomputeButtonOutput(role) {
@@ -2375,7 +3233,7 @@ export class VirtualBasys3Board {
       btnEl.classList.toggle('is-latched', Boolean(this.buttonLatched[role]));
     }
 
-    if (nextActive !== prevActive && this.sim) {
+    if (nextActive !== prevActive && this.sim && this.isPoweredAndConnected()) {
       this.sim.setButton?.(role, nextActive, { bounce: this.bounceEnabled });
       this._nudgeCombinationalPreview();
     }
@@ -2395,7 +3253,7 @@ export class VirtualBasys3Board {
 
   _nudgeCombinationalPreview() {
     // If simulator provides a non-clock combinational peek while paused, refresh LEDs/7-seg immediately
-    if (!this.running && this.powerOn && this.sim) {
+    if (!this.running && this.isPoweredAndConnected() && this.bitfileLoaded && this.sim) {
       const previewFn = this.sim.peekSnapshot || this.sim.evalCombinational;
       if (typeof previewFn === 'function') {
         const snap = previewFn.call(this.sim);
@@ -2426,32 +3284,36 @@ export class VirtualBasys3Board {
   }
 
   _updateRibbonStatus() {
-    const doneLit = Boolean(this.powerOn && this.bitfileLoaded);
-    this.dom.targetPill?.classList.toggle('is-programmed', doneLit);
+    const isPowered = this.isPoweredAndConnected();
+    const doneLit = Boolean(isPowered && this.bitfileLoaded);
+
+    if (this.dom.targetPill) {
+      this.dom.targetPill.classList.toggle('is-disconnected', !this.usbConnected);
+      this.dom.targetPill.classList.toggle('is-usb-only', this.usbConnected && !this.powerSwitchOn);
+      this.dom.targetPill.classList.toggle('is-connected', isPowered && !doneLit);
+      this.dom.targetPill.classList.toggle('is-programmed', doneLit);
+    }
     this.dom.ribbonDoneDot?.classList.toggle('is-lit', doneLit);
     this.dom.ribbonDoneTag?.classList.toggle('is-lit', doneLit);
     this.dom.pcbDonePip?.classList.toggle('done-on', doneLit);
 
     if (this.dom.targetText) {
-      if (!this.powerOn) {
-        this.dom.targetText.textContent = 'xilinx_tcf/Digilent/210183B3_VIRTUAL (xc7a35t_0) — Powered Off';
-      } else if (this.bitfileLoaded) {
-        const suffix = this.designName ? ` [${this.designName}.bit]` : '';
-        this.dom.targetText.textContent = `xilinx_tcf/Digilent/210183B3_VIRTUAL (xc7a35t_0) — Programmed${suffix}`;
-      } else {
-        this.dom.targetText.textContent = 'xilinx_tcf/Digilent/210183B3_VIRTUAL (xc7a35t_0) — Unprogrammed';
-      }
+      this.dom.targetText.textContent = this._getTargetLabel();
     }
 
     if (this.dom.runBtn) {
       this.dom.runBtn.classList.toggle('is-running', this.running);
+      this.dom.runBtn.classList.toggle('is-board-offline', !isPowered);
       this.dom.runBtn.textContent = this.running ? '⏸ Pause' : '▶ Run (100 MHz)';
     }
+    this.dom.step1Btn?.classList.toggle('is-board-offline', !isPowered);
+    this.dom.step1kBtn?.classList.toggle('is-board-offline', !isPowered);
   }
 
   _syncAllControls() {
     this._syncSwitchesDom();
-    this._updateRibbonStatus();
+    this._syncHardwareConnectionDom();
+    this._applyStageTransform();
     this._updateTelemetryDom(null);
   }
 
@@ -2499,6 +3361,10 @@ export class VirtualBasys3Board {
 
   _log(message, level = 'info') {
     this.callbacks.onLog?.(message, level);
+  }
+
+  _emitConnectionChange() {
+    this.callbacks.onConnectionChange?.(this.getHardwareConnectionState());
   }
 
   _emitStateChange(snapshot = null) {

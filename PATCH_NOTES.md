@@ -4,6 +4,31 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.2.5 - 2026-12-18 (Sơ Đồ RTL Chuẩn Vivado, Cáp Micro-USB Thực Tế, Zoom/Pan Hardware Manager, Sạch Lỗi DRC & Quản Lý Cửa Sổ)
+
+### Tính năng & Sửa lỗi lớn
+- **Sơ đồ Elaborated RTL chuẩn AMD Vivado 2025.2 (`public/js/ui/schematic-viewer.js`):**
+  - Tự rút gọn hằng số nguyên 32-bit thừa trong Verilog (ví dụ `? 1 : 0` không còn hiện `32'h00000001` / `32'h00000000` khi đầu ra chỉ dùng 1-bit).
+  - Chuyển hằng `1'b1` / `1'b0` thành ký hiệu nguồn **VCC** (thanh ngang trên đỉnh) và đất **GND** (3 gạch ngang) giống Vivado Desktop.
+  - Gộp mẫu so sánh + bộ chọn (`$logic_not` / `$eq` / `$ne` + `$mux`) thành khối **`RTL_MUX`** hình thang màu vàng nhạt chuẩn Vivado có chân chọn `S[...]` ở cạnh dưới, chân `I0` / `I1` / `O` rõ ràng và nhãn điều kiện trên dây (`S=2'b00`, `S=default`), dây RTL màu xanh lá đậm/nhạt theo độ rộng bus.
+  - Sửa triệt để lỗi chữ **`MUX` bị đè lên nhãn chân `B[31:0]`** trên cả chế độ Elaborated RTL và Synthesized Artix-7.
+- **Tương tác cáp Micro-USB (`J1`) thực tế 3 trạng thái trên Virtual Digilent Basys 3 (`public/js/hardware/basys3-board-ui.js`, `public/styles/basys3-board.css`):**
+  - Bổ sung đầu cắm và dây cáp **Micro-USB PROG/UART (`J1`)** tương tác trực tiếp trên bo ảo (mặc định **đã rút** giống bo thật ngoài đời, có nút **Plug / Unplug Micro-USB** trên thanh Hardware Manager).
+  - Mô phỏng đúng 3 trạng thái phần cứng: **Chưa cắm cáp** (mất nguồn hoàn toàn, JTAG ngắt kết nối) -> **Cắm cáp, công tắc `POWER (SW16)` tắt** -> **Cắm cáp + `POWER ON`** (sáng đèn đỏ `PWR`, nhận chip `xc7a35t_0`, cho phép **Program Device** bật đèn xanh `DONE`).
+  - Rút cáp Micro-USB hoặc tắt công tắc `POWER` giữa chừng sẽ ngắt nguồn và tự xóa cấu hình SRAM trên FPGA (`DONE` tắt) đúng vật lý mạch thật.
+- **Phóng to / thu nhỏ bằng con lăn chuột & Kéo di chuyển (Pan) trong Hardware Manager (`public/js/hardware/basys3-board-ui.js`, `public/styles/basys3-board.css`):**
+  - Lăn chuột (`wheel`) phóng to/thu nhỏ mượt từ **40% đến 280%** bám đúng vị trí con trỏ chuột.
+  - Kéo di chuyển tự do bằng kéo chuột trái vùng nền trống, kéo chuột giữa ở bất kỳ đâu, hoặc giữ `Space` + kéo chuột trái (không ảnh hưởng thao tác gạt Switch hay bấm Button), kèm thanh công cụ mini `- / % / + / Fit / 1:1` và double-click vùng nền để tự `Fit`.
+- **Khử trùng lặp Messages, chuẩn hóa DRC & tự đồng bộ Top Module (`public/js/ui/app-main.js`):**
+  - Sửa lỗi nhân đôi tin nhắn DRC trong bảng `Messages` và bổ sung bộ khử trùng lặp tự động.
+  - Chuẩn hóa DRC đúng hành vi Vivado Desktop: ở bước **Lint / Elaborate / Synthesis**, thiếu chân `.xdc` (`DRC NSTD-1`, `DRC UCIO-1`) chỉ hiển thị `INFO` nhắc nhẹ (0 lỗi đỏ khi đang viết code mà chưa cắm bo); chỉ khóa lỗi `ERROR` khi chạy **Implementation / Generate Bitstream / Program Device**.
+  - Tự động cập nhật `Top Module` và `Sim Top` khi người dùng đổi/dán tên `module` mới trong Editor, và sửa tiêu đề xanh `PROJECT MANAGER - <tên project>` luôn hiển thị đúng tên dự án đang mở.
+- **Quản lý cửa sổ linh hoạt & nâng cấp `Default Layout` (`public/index.html`, `public/styles/vivado-theme.css`, `public/js/ui/app-main.js`):**
+  - Kích hoạt thật các nút thu gọn / đóng (`-`, `x`) và phóng to (`Maximize` / `Esc` để khôi phục) trên các pane (`Flow Navigator`, `Sources`, `Properties`, `Workspace`, `Bottom Dock`), thêm tùy chọn hoán đổi cột trái/phải và khôi phục pane ẩn ngay từ thanh trạng thái hoặc menu `View` / `Layout`.
+  - Tự lưu bố cục cửa sổ vào `localStorage`; chọn lại **`Default Layout`** sẵn có sẽ tự đặt lại toàn bộ kích thước chia khung, bật lại mọi pane bị ẩn, thoát phóng to và tự `Fit` bo Basys 3.
+
+---
+
 ## v2025.2.4 - 2026-12-18 (Smart-Port 1-Click Launcher & Chống Đụng Cổng IPv4/IPv6)
 
 ### Tính năng & Sửa lỗi linh động cho file `.bat` / `.sh` / Server
