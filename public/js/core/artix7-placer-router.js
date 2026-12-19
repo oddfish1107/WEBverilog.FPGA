@@ -2070,7 +2070,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       const rDelay = route ? route.routeDelayNs : 0.16;
       const netName = route ? route.netName : `net_${out.netId}`;
       for (const sink of sinksByNet.get(out.netId) || []) {
-        if (sink.cell.cellName === cell.cellName) continue;
+        if (sink.cell.cellName === cell.cellName && cell.category !== 'FF' && cell.category !== 'LATCH') continue;
         edges.push({
           to: sink.cell,
           netId: out.netId,
@@ -2089,35 +2089,54 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     (c) => c.category === 'FF' || c.category === 'LATCH' || (c.category === 'IOB' && c.direction !== 'output')
   );
 
+  let bestConstrainedRegToReg = null;
   let bestRegToReg = null;
   let bestAnyPath = null;
-  const perClockWorst = new Map(); // clockName -> { worstTotalNs, endpoints, failingEndpoints, worstPath, paths }
+  let globalMinIntraRouteNs = Infinity;
+  let globalMinRegToRegDelayNs = Infinity;
+  const perClockWorst = new Map(); // clockName -> { clock, periodNs, worstTotalNs, minRouteNs, endpoints, failingEndpoints, worstPath, endpointWorstSlack, pairWorstPath }
   const unconstrainedMap = new Map(); // `${sp}->${nxt}` -> pathRecord
 
-  const recordClockEndpoint = (clkName, totalNs, periodNs, pathObj) => {
+  const recordClockEndpoint = (clkName, totalNs, periodNs, pathObj, minRouteForPair = null) => {
     if (!perClockWorst.has(clkName)) {
       perClockWorst.set(clkName, {
         clock: clkName,
         periodNs,
         worstTotalNs: 0,
+        minRouteNs: Infinity,
         endpoints: 0,
         failingEndpoints: 0,
         worstPath: null,
-        paths: []
+        endpointWorstSlack: new Map(),
+        pairWorstPath: new Map()
       });
     }
     const rec = perClockWorst.get(clkName);
-    rec.endpoints++;
     const slack = Number((periodNs - totalNs).toFixed(3));
-    if (slack < 0) rec.failingEndpoints++;
+    const epKey = pathObj.endCell.cellName || pathObj.endCell.portName;
+    if (!rec.endpointWorstSlack.has(epKey) || slack < rec.endpointWorstSlack.get(epKey)) {
+      rec.endpointWorstSlack.set(epKey, slack);
+    }
+    rec.endpoints = rec.endpointWorstSlack.size;
+
+    const routeCandidate = Number.isFinite(minRouteForPair) ? minRouteForPair : pathObj.routeDelayNs;
+    if (Number.isFinite(routeCandidate) && routeCandidate < rec.minRouteNs) {
+      rec.minRouteNs = routeCandidate;
+    }
+
     if (totalNs > rec.worstTotalNs) {
       rec.worstTotalNs = totalNs;
       rec.worstPath = pathObj;
     }
-    if (rec.paths.length < 24) {
-      rec.paths.push({
-        source: pathObj.startCell.portName || pathObj.startCell.cellName,
-        destination: pathObj.endCell.portName || pathObj.endCell.cellName,
+
+    const srcName = pathObj.startCell.portName || pathObj.startCell.cellName;
+    const dstName = pathObj.endCell.portName || pathObj.endCell.cellName;
+    const pairKey = `${srcName}-->${dstName}`;
+    const prevPair = rec.pairWorstPath.get(pairKey);
+    if (!prevPair || slack < prevPair.slackNs) {
+      rec.pairWorstPath.set(pairKey, {
+        source: srcName,
+        destination: dstName,
         sourceClock: clkName,
         destClock: clkName,
         slackNs: slack,
@@ -2131,130 +2150,289 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     }
   };
 
-  // Bounded DAG longest-path search from each startpoint
+  // Exact topological DAG longest-path (Setup) & shortest-path (Hold) search from each startpoint
   for (const sp of startpoints) {
     const spDelay = getCellDelay(sp);
     const spIsReg = sp.category === 'FF' || sp.category === 'LATCH';
     const spClk = spIsReg ? clockDomainByFf.get(sp.cellName) : null;
 
-    // DFS with memoized best depth per node from this startpoint (bounded to prevent combinatorial explosion)
-    const bestArrival = new Map();
-    const stack = [
-      {
-        cell: sp,
-        logicSum: spDelay,
-        routeSum: 0,
-        hops: [{ cell: sp, netId: null, netName: null, logicNs: spDelay, routeNs: 0 }]
+    const coneCells = new Map(); // cellName -> cell
+    const directEdgesToCone = [];
+    const epMax = new Map(); // endCellName -> { cell, logicSum, routeSum, total, prevCellName, edge }
+    const epMin = new Map(); // endCellName -> { logicSum, routeSum, total }
+
+    const recordEndpointCandidate = (nxt, prevCellName, edge, maxLogic, maxRoute, minLogic, minRoute) => {
+      const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
+      const setupOrBufDelay = nxtIsReg ? 0.095 : getCellDelay(nxt);
+
+      const totalMaxLogic = maxLogic + setupOrBufDelay;
+      const totalMaxRoute = maxRoute + edge.routeDelayNs;
+      const totalMax = totalMaxLogic + totalMaxRoute;
+      const prevMax = epMax.get(nxt.cellName);
+      if (!prevMax || totalMax > prevMax.total) {
+        epMax.set(nxt.cellName, {
+          cell: nxt,
+          logicSum: totalMaxLogic,
+          routeSum: totalMaxRoute,
+          total: totalMax,
+          prevCellName,
+          edge
+        });
       }
-    ];
-    let expansions = 0;
 
-    while (stack.length > 0 && expansions < 600) {
-      expansions++;
-      const cur = stack.pop();
-      const edges = outEdgesByCell.get(cur.cell.cellName) || [];
+      const totalMinLogic = minLogic + setupOrBufDelay;
+      const totalMinRoute = minRoute + edge.routeDelayNs;
+      const totalMin = totalMinLogic + totalMinRoute;
+      const prevMin = epMin.get(nxt.cellName);
+      if (!prevMin || totalMin < prevMin.total) {
+        epMin.set(nxt.cellName, {
+          logicSum: totalMinLogic,
+          routeSum: totalMinRoute,
+          total: totalMin
+        });
+      }
+    };
 
-      for (const edge of edges) {
+    // Step 1: Collect reachable combinational cone from `sp` via BFS (stops at FF/LATCH/IOB/BUFG)
+    const bfsQueue = [];
+    for (const edge of outEdgesByCell.get(sp.cellName) || []) {
+      const nxt = edge.to;
+      const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
+      const nxtIsOutIob = nxt.category === 'IOB' && nxt.direction === 'output';
+      if (nxtIsReg || nxtIsOutIob) {
+        recordEndpointCandidate(nxt, null, edge, spDelay, 0, spDelay, 0);
+      } else if (nxt.category !== 'BUFG' && nxt.category !== 'IOB') {
+        directEdgesToCone.push(edge);
+        if (!coneCells.has(nxt.cellName) && coneCells.size < 4000) {
+          coneCells.set(nxt.cellName, nxt);
+          bfsQueue.push(nxt);
+        }
+      }
+    }
+
+    let qIdx = 0;
+    while (qIdx < bfsQueue.length) {
+      const cur = bfsQueue[qIdx++];
+      for (const edge of outEdgesByCell.get(cur.cellName) || []) {
         const nxt = edge.to;
-        // Avoid revisiting cells already in current path (breaks comb loops safely)
-        if (cur.hops.some((h) => h.cell.cellName === nxt.cellName)) continue;
+        if (nxt.category === 'FF' || nxt.category === 'LATCH' || nxt.category === 'BUFG' || nxt.category === 'IOB') {
+          continue;
+        }
+        if (!coneCells.has(nxt.cellName) && coneCells.size < 4000) {
+          coneCells.set(nxt.cellName, nxt);
+          bfsQueue.push(nxt);
+        }
+      }
+    }
 
+    // Step 2: Topological relaxation (Kahn's algorithm) across the combinational cone
+    const inDeg = new Map();
+    for (const cname of coneCells.keys()) inDeg.set(cname, 0);
+    for (const cur of coneCells.values()) {
+      for (const edge of outEdgesByCell.get(cur.cellName) || []) {
+        if (coneCells.has(edge.to.cellName)) {
+          inDeg.set(edge.to.cellName, inDeg.get(edge.to.cellName) + 1);
+        }
+      }
+    }
+
+    const maxState = new Map(); // cellName -> { logicSum, routeSum, total, depth, prevCellName, edge }
+    const minState = new Map(); // cellName -> { logicSum, routeSum, total }
+
+    for (const edge of directEdgesToCone) {
+      const nxt = edge.to;
+      if (!coneCells.has(nxt.cellName)) continue;
+      const nxtLogic = getCellDelay(nxt);
+      const logicSum = spDelay + nxtLogic;
+      const routeSum = edge.routeDelayNs;
+      const total = logicSum + routeSum;
+
+      const prevMax = maxState.get(nxt.cellName);
+      if (!prevMax || total > prevMax.total) {
+        maxState.set(nxt.cellName, { logicSum, routeSum, total, depth: 1, prevCellName: null, edge });
+      }
+      const prevMin = minState.get(nxt.cellName);
+      if (!prevMin || total < prevMin.total) {
+        minState.set(nxt.cellName, { logicSum, routeSum, total });
+      }
+    }
+
+    const topoQueue = [];
+    for (const [cname, deg] of inDeg.entries()) {
+      if (deg === 0) topoQueue.push(cname);
+    }
+
+    let tIdx = 0;
+    while (tIdx < topoQueue.length) {
+      const curName = topoQueue[tIdx++];
+      const curMax = maxState.get(curName);
+      const curMin = minState.get(curName);
+
+      for (const edge of outEdgesByCell.get(curName) || []) {
+        const nxt = edge.to;
         const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
         const nxtIsOutIob = nxt.category === 'IOB' && nxt.direction === 'output';
 
         if (nxtIsReg || nxtIsOutIob) {
-          const setupOrBufDelay = nxtIsReg ? 0.095 : getCellDelay(nxt);
-          const totalLogic = Number((cur.logicSum + setupOrBufDelay).toFixed(3));
-          const totalRoute = Number((cur.routeSum + edge.routeDelayNs).toFixed(3));
-          const totalNs = Number((totalLogic + totalRoute).toFixed(3));
-          const pathObj = {
-            startCell: sp,
-            endCell: nxt,
-            isRegToReg: spIsReg && nxtIsReg,
-            srcClock: spClk,
-            dstClock: nxtIsReg ? clockDomainByFf.get(nxt.cellName) : null,
-            logicDelayNs: totalLogic,
-            routeDelayNs: totalRoute,
-            totalPathNs: totalNs,
-            hops: [
-              ...cur.hops,
-              {
-                cell: nxt,
-                netId: edge.netId,
-                netName: edge.netName,
-                logicNs: setupOrBufDelay,
-                routeNs: edge.routeDelayNs
-              }
-            ]
-          };
-
-          if (spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock) {
-            const domInfo = domainsMap.get(spClk);
-            const pNs = domInfo?.periodNs || 10.0;
-            if (domInfo?.constrained) {
-              recordClockEndpoint(spClk, totalNs, pNs, pathObj);
-            }
-            if (!bestRegToReg || totalNs > bestRegToReg.totalPathNs) {
-              bestRegToReg = pathObj;
-            }
-          }
-          // Record unconstrained combinational / unclocked I/O or reg paths
-          const isConstrainedRegPath = Boolean(
-            spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock && domainsMap.get(spClk)?.constrained
-          );
-          if (!isConstrainedRegPath) {
-            const uKey = `${sp.portName || sp.cellName}-->${nxt.portName || nxt.cellName}`;
-            const prevU = unconstrainedMap.get(uKey);
-            if (!prevU || totalNs > prevU.delayNs) {
-              unconstrainedMap.set(uKey, {
-                source: sp.portName || sp.cellName,
-                destination: nxt.portName || nxt.cellName,
-                sourceClock: spClk || 'NONE',
-                destClock: pathObj.dstClock || 'NONE',
-                delayNs: totalNs,
-                logicDelayNs: totalLogic,
-                routeDelayNs: totalRoute,
-                levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
-                hops: pathObj.hops
-              });
-            }
-          }
-          if (!bestAnyPath || totalNs > bestAnyPath.totalPathNs) {
-            bestAnyPath = pathObj;
+          if (curMax && curMin) {
+            recordEndpointCandidate(
+              nxt,
+              curName,
+              edge,
+              curMax.logicSum,
+              curMax.routeSum,
+              curMin.logicSum,
+              curMin.routeSum
+            );
           }
           continue;
         }
 
-        if (nxt.category === 'BUFG' || nxt.category === 'IOB') continue;
-        if (cur.hops.length >= 24) continue;
+        if (!coneCells.has(nxt.cellName)) continue;
 
-        const nxtLogic = getCellDelay(nxt);
-        const newTotal = cur.logicSum + nxtLogic + cur.routeSum + edge.routeDelayNs;
-        const prevBest = bestArrival.get(nxt.cellName) || 0;
-        if (newTotal <= prevBest + 0.001) continue;
-        bestArrival.set(nxt.cellName, newTotal);
+        if (curMax && curMax.depth < 64) {
+          const nxtLogic = getCellDelay(nxt);
+          const candMaxLogic = curMax.logicSum + nxtLogic;
+          const candMaxRoute = curMax.routeSum + edge.routeDelayNs;
+          const candMaxTotal = candMaxLogic + candMaxRoute;
+          const prevMax = maxState.get(nxt.cellName);
+          if (!prevMax || candMaxTotal > prevMax.total) {
+            maxState.set(nxt.cellName, {
+              logicSum: candMaxLogic,
+              routeSum: candMaxRoute,
+              total: candMaxTotal,
+              depth: curMax.depth + 1,
+              prevCellName: curName,
+              edge
+            });
+          }
+        }
+        if (curMin) {
+          const nxtLogic = getCellDelay(nxt);
+          const candMinLogic = curMin.logicSum + nxtLogic;
+          const candMinRoute = curMin.routeSum + edge.routeDelayNs;
+          const candMinTotal = candMinLogic + candMinRoute;
+          const prevMin = minState.get(nxt.cellName);
+          if (!prevMin || candMinTotal < prevMin.total) {
+            minState.set(nxt.cellName, {
+              logicSum: candMinLogic,
+              routeSum: candMinRoute,
+              total: candMinTotal
+            });
+          }
+        }
 
-        stack.push({
-          cell: nxt,
-          logicSum: cur.logicSum + nxtLogic,
-          routeSum: cur.routeSum + edge.routeDelayNs,
-          hops: [
-            ...cur.hops,
-            {
-              cell: nxt,
-              netId: edge.netId,
-              netName: edge.netName,
-              logicNs: nxtLogic,
-              routeNs: edge.routeDelayNs
-            }
-          ]
+        const nextDeg = inDeg.get(nxt.cellName) - 1;
+        inDeg.set(nxt.cellName, nextDeg);
+        if (nextDeg === 0) topoQueue.push(nxt.cellName);
+      }
+    }
+
+    const buildHops = (epEntry) => {
+      const rev = [];
+      const nxt = epEntry.cell;
+      const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
+      const setupOrBufDelay = nxtIsReg ? 0.095 : getCellDelay(nxt);
+      rev.push({
+        cell: nxt,
+        netId: epEntry.edge.netId,
+        netName: epEntry.edge.netName,
+        logicNs: setupOrBufDelay,
+        routeNs: epEntry.edge.routeDelayNs
+      });
+      let cursor = epEntry.prevCellName;
+      const seen = new Set();
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        const st = maxState.get(cursor);
+        const cObj = coneCells.get(cursor);
+        if (!st || !cObj) break;
+        rev.push({
+          cell: cObj,
+          netId: st.edge.netId,
+          netName: st.edge.netName,
+          logicNs: getCellDelay(cObj),
+          routeNs: st.edge.routeDelayNs
         });
+        cursor = st.prevCellName;
+      }
+      rev.push({ cell: sp, netId: null, netName: null, logicNs: spDelay, routeNs: 0 });
+      rev.reverse();
+      return rev;
+    };
+
+    for (const [endName, epEntry] of epMax.entries()) {
+      const nxt = epEntry.cell;
+      const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
+      const totalLogic = Number(epEntry.logicSum.toFixed(3));
+      const totalRoute = Number(epEntry.routeSum.toFixed(3));
+      const totalNs = Number((totalLogic + totalRoute).toFixed(3));
+      const minEntry = epMin.get(endName);
+      const minPairRouteNs = minEntry ? Number(minEntry.routeSum.toFixed(3)) : totalRoute;
+      const minPairTotalNs = minEntry ? Number(minEntry.total.toFixed(3)) : totalNs;
+
+      const pathObj = {
+        startCell: sp,
+        endCell: nxt,
+        isRegToReg: spIsReg && nxtIsReg,
+        srcClock: spClk,
+        dstClock: nxtIsReg ? clockDomainByFf.get(nxt.cellName) : null,
+        logicDelayNs: totalLogic,
+        routeDelayNs: totalRoute,
+        totalPathNs: totalNs,
+        hops: buildHops(epEntry)
+      };
+
+      const isSameClockReg = Boolean(spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock);
+      const domInfo = isSameClockReg ? domainsMap.get(spClk) : null;
+      const isConstrainedRegPath = Boolean(isSameClockReg && domInfo?.constrained);
+
+      if (isSameClockReg) {
+        const pNs = domInfo?.periodNs || 10.0;
+        if (domInfo?.constrained) {
+          recordClockEndpoint(spClk, totalNs, pNs, pathObj, minPairRouteNs);
+          if (minPairRouteNs < globalMinIntraRouteNs) globalMinIntraRouteNs = minPairRouteNs;
+          if (minPairTotalNs < globalMinRegToRegDelayNs) globalMinRegToRegDelayNs = minPairTotalNs;
+          const slack = Number((pNs - totalNs).toFixed(3));
+          if (
+            !bestConstrainedRegToReg ||
+            slack < bestConstrainedRegToReg.slack ||
+            (slack === bestConstrainedRegToReg.slack && totalNs > bestConstrainedRegToReg.path.totalPathNs)
+          ) {
+            bestConstrainedRegToReg = { slack, periodNs: pNs, path: pathObj };
+          }
+        }
+        if (!bestRegToReg || totalNs > bestRegToReg.totalPathNs) {
+          bestRegToReg = pathObj;
+        }
+      }
+
+      // Record unconstrained combinational / unclocked I/O or reg paths
+      if (!isConstrainedRegPath) {
+        const uKey = `${sp.portName || sp.cellName}-->${nxt.portName || nxt.cellName}`;
+        const prevU = unconstrainedMap.get(uKey);
+        if (!prevU || totalNs > prevU.delayNs) {
+          unconstrainedMap.set(uKey, {
+            source: sp.portName || sp.cellName,
+            destination: nxt.portName || nxt.cellName,
+            sourceClock: spClk || 'NONE',
+            destClock: pathObj.dstClock || 'NONE',
+            delayNs: totalNs,
+            logicDelayNs: totalLogic,
+            routeDelayNs: totalRoute,
+            levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
+            hops: pathObj.hops
+          });
+        }
+      }
+      if (!bestAnyPath || totalNs > bestAnyPath.totalPathNs) {
+        bestAnyPath = pathObj;
       }
     }
   }
 
-  // Prefer intra-clock reg-to-reg critical path; fall back to I/O combinational path (e.g. Divisible_by_4)
-  const chosenPath = bestRegToReg || bestAnyPath;
+  // Prefer constrained intra-clock reg-to-reg worst-slack path; fall back to any reg-to-reg or I/O path
+  const chosenPath = bestConstrainedRegToReg?.path || bestRegToReg || bestAnyPath;
   const primaryClkPeriod =
     Number(parsedXdc?.clocks?.[0]?.periodNs) > 0
       ? Number(parsedXdc.clocks[0].periodNs)
@@ -2262,8 +2440,9 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
         ? Number(synthesisResult.timing.clockPeriodNs)
         : 10.0;
 
-  const activeClockPeriodNs =
-    chosenPath?.srcClock && domainsMap.get(chosenPath.srcClock)?.periodNs
+  const activeClockPeriodNs = bestConstrainedRegToReg?.periodNs
+    ? bestConstrainedRegToReg.periodNs
+    : chosenPath?.srcClock && domainsMap.get(chosenPath.srcClock)?.constrained && domainsMap.get(chosenPath.srcClock)?.periodNs
       ? domainsMap.get(chosenPath.srcClock).periodNs
       : primaryClkPeriod;
 
@@ -2309,6 +2488,8 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   const constrainedDomains = [...domainsMap.values()].filter((d) => d.constrained);
   const ffCells = cells.filter((c) => c.category === 'FF' || c.category === 'LATCH');
   const latchCells = cells.filter((c) => c.category === 'LATCH');
+  const bramCells = cells.filter((c) => c.category === 'BRAM');
+  const dspCells = cells.filter((c) => c.category === 'DSP');
   const bufgCells = cells.filter((c) => c.category === 'BUFG');
   const inputIobs = cells.filter((c) => c.category === 'IOB' && c.direction !== 'output');
   const outputIobs = cells.filter((c) => c.category === 'IOB' && c.direction === 'output');
@@ -2338,35 +2519,71 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
 
   // Build intra-clock summary rows & populate diagonal of Clock Interaction Matrix
   const intraClockPaths = [];
+  const constrainedEndpointSet = new Set();
   let totalTns = 0;
   let totalIntraEndpoints = 0;
   let totalIntraFailing = 0;
+  let minConstrainedWns = Infinity;
+  let minConstrainedWhs = Infinity;
+  let minConstrainedWpws = Infinity;
   const minPulseWidthNs = 0.5; // Artix-7 -1 FDRE/FDCE minimum clock pulse width (DS181)
-  const rawWhs = Number((0.172 + Math.min(0.14, routeDelayNs * 0.08)).toFixed(3));
+  const minRouteNs = Number.isFinite(globalMinIntraRouteNs) ? globalMinIntraRouteNs : routeDelayNs;
+  const rawWhs = Number((0.168 + Math.min(0.065, minRouteNs * 0.06)).toFixed(3));
 
   for (const dom of domainsMap.values()) {
     const rec = perClockWorst.get(dom.name);
     const worstNs = rec ? rec.worstTotalNs : 0;
-    const clkWns = dom.constrained && rec && rec.endpoints > 0
-      ? Number((dom.periodNs - worstNs).toFixed(3))
-      : dom.constrained
-        ? Number((dom.periodNs - totalPathNs).toFixed(3))
-        : null;
-    const clkTns =
-      clkWns !== null && clkWns < 0
-        ? Number((clkWns * Math.max(1, rec?.failingEndpoints || 1)).toFixed(3))
-        : 0.0;
-    totalTns += clkTns;
-    const epCount = rec ? rec.endpoints : dom.loadFfCount;
-    const failCount = rec ? rec.failingEndpoints : (clkWns !== null && clkWns < 0 ? 1 : 0);
+
+    let epCount = 0;
+    let failCount = 0;
+    let clkTns = 0.0;
+    let clkWns = null;
+
+    if (rec && rec.endpointWorstSlack.size > 0) {
+      epCount = rec.endpointWorstSlack.size;
+      let domMinSlack = Infinity;
+      let negSlackSum = 0;
+      for (const [epKey, epSlack] of rec.endpointWorstSlack.entries()) {
+        if (dom.constrained) constrainedEndpointSet.add(epKey);
+        if (epSlack < domMinSlack) domMinSlack = epSlack;
+        if (epSlack < 0) {
+          failCount++;
+          negSlackSum += epSlack;
+        }
+      }
+      rec.endpoints = epCount;
+      rec.failingEndpoints = failCount;
+      if (dom.constrained) {
+        clkWns = Number(domMinSlack.toFixed(3));
+        clkTns = negSlackSum < 0 ? Number(negSlackSum.toFixed(3)) : 0.0;
+      }
+    } else {
+      epCount = dom.loadFfCount;
+      if (dom.constrained && dom.loadFfCount > 0) {
+        clkWns = Number((dom.periodNs - totalPathNs).toFixed(3));
+        failCount = clkWns < 0 ? Math.max(1, epCount) : 0;
+        clkTns = clkWns < 0 ? Number((clkWns * failCount).toFixed(3)) : 0.0;
+      }
+    }
+
     if (dom.constrained) {
+      totalTns += clkTns;
       totalIntraEndpoints += epCount;
       totalIntraFailing += failCount;
+      if (clkWns !== null && clkWns < minConstrainedWns) minConstrainedWns = clkWns;
     }
+
+    const domMinRouteNs = rec && Number.isFinite(rec.minRouteNs) ? rec.minRouteNs : minRouteNs;
+    const clkWhs = dom.constrained
+      ? Number((0.168 + Math.min(0.065, domMinRouteNs * 0.06)).toFixed(3))
+      : null;
+    if (clkWhs !== null && clkWhs < minConstrainedWhs) minConstrainedWhs = clkWhs;
+
     const clkWpws = dom.constrained ? Number((dom.periodNs / 2 - minPulseWidthNs).toFixed(3)) : null;
+    if (clkWpws !== null && clkWpws < minConstrainedWpws) minConstrainedWpws = clkWpws;
+
     const clkFmax = worstNs > 0 ? Number((1000 / worstNs).toFixed(2)) : Number((1000 / dom.periodNs).toFixed(2));
-    const sortedPaths = (rec?.paths || [])
-      .slice()
+    const sortedPaths = [...(rec?.pairWorstPath?.values() || [])]
       .sort((a, b) => a.slackNs - b.slackNs)
       .slice(0, 12)
       .map((p, idx) => ({
@@ -2391,7 +2608,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       constrained: dom.constrained,
       wns: clkWns,
       tns: clkTns,
-      whs: dom.constrained ? rawWhs : null,
+      whs: clkWhs,
       ths: dom.constrained ? 0.0 : null,
       wpws: clkWpws,
       tpws: clkWpws !== null ? (clkWpws < 0 ? clkWpws : 0.0) : null,
@@ -2429,20 +2646,28 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   let timingStatusText;
 
   if (hasClockConstraints) {
-    wns = Number((activeClockPeriodNs - totalPathNs).toFixed(3));
+    wns = Number.isFinite(minConstrainedWns)
+      ? minConstrainedWns
+      : Number((activeClockPeriodNs - totalPathNs).toFixed(3));
     tns = wns < 0 ? Number((totalTns < 0 ? totalTns : wns).toFixed(3)) : 0.0;
     setupTotalEndpoints = Math.max(1, totalIntraEndpoints || ffCells.length || outputIobs.length);
     setupFailingEndpoints = wns < 0 ? Math.max(1, totalIntraFailing) : 0;
 
-    whs = rawWhs;
+    whs = Number.isFinite(minConstrainedWhs) ? minConstrainedWhs : rawWhs;
     ths = whs < 0 ? Number(whs.toFixed(3)) : 0.0;
     holdFailingEndpoints = whs < 0 ? 1 : 0;
     holdTotalEndpoints = setupTotalEndpoints;
 
-    wpws = Number((activeClockPeriodNs / 2 - minPulseWidthNs).toFixed(3));
+    wpws = Number.isFinite(minConstrainedWpws)
+      ? minConstrainedWpws
+      : Number((activeClockPeriodNs / 2 - minPulseWidthNs).toFixed(3));
     tpws = wpws < 0 ? Number(wpws.toFixed(3)) : 0.0;
     pulseWidthFailingEndpoints = wpws < 0 ? 1 : 0;
-    pulseWidthTotalEndpoints = Math.max(1, ffCells.length + bufgCells.length + Math.max(1, xdcClocks.length));
+    const clockBufferOrRootCount = bufgCells.length > 0 ? bufgCells.length : Math.max(1, xdcClocks.length);
+    pulseWidthTotalEndpoints = Math.max(
+      1,
+      ffCells.length + bramCells.length + dspCells.length + clockBufferOrRootCount
+    );
 
     met = wns >= 0 && whs >= 0 && wpws >= 0;
     timingStatusText = met
@@ -2475,11 +2700,15 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     [...xdcClocks.map((c) => c.port), ...clockNetworks.allClocks.map((c) => c.portName)].filter(Boolean)
   );
   const unclockedFfItems = [];
+  const unconstrainedInternalEndpointItems = [];
   for (const ff of ffCells) {
     const domName = clockDomainByFf.get(ff.cellName);
     const dom = domName ? domainsMap.get(domName) : null;
     if (!dom || !dom.constrained) {
       unclockedFfItems.push(`${ff.cellName}/C`);
+      unconstrainedInternalEndpointItems.push(`${ff.cellName}/D`);
+    } else if (!constrainedEndpointSet.has(ff.cellName) && !exceptions.hasInputDelay) {
+      unconstrainedInternalEndpointItems.push(`${ff.cellName}/D`);
     }
   }
   const noInputDelayItems = hasClockConstraints && !exceptions.hasInputDelay
@@ -2521,10 +2750,10 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     {
       id: 'unconstrained_internal_endpoints',
       label: 'unconstrained_internal_endpoints',
-      count: unclockedFfItems.length,
-      severity: unclockedFfItems.length > 0 ? 'HIGH' : 'LOW',
+      count: unconstrainedInternalEndpointItems.length,
+      severity: unclockedFfItems.length > 0 ? 'HIGH' : unconstrainedInternalEndpointItems.length > 0 ? 'MEDIUM' : 'LOW',
       description: 'Maximum number of unconstrained internal endpoints',
-      items: unclockedFfItems.slice(0, 64)
+      items: unconstrainedInternalEndpointItems.slice(0, 64)
     },
     {
       id: 'no_input_delay',

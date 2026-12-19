@@ -2335,7 +2335,164 @@ export function renderDataflowView(
  * 4. VIVADO ANALYSIS REPORTS VIEWER (All 7 Reports: synth & impl)
  * ============================================================================ */
 
-function normalizeAnalysisMetrics(ctx = {}) {
+const SYNTH_FF_CELL_RE =
+  /^(FDRE|FDCE|FDPE|FDSE|FDRE_1|FDCE_1|FDPE_1|FDSE_1|LDCE|LDPE|LDCE_1|LDPE_1|\$dff|\$adff|\$sdff|\$dffe|\$adffe|\$sdffe)$/i;
+const SYNTH_IOB_CELL_RE = /^(IBUF|IBUFDS|IBUFG|IOBUF|OBUF|OBUFT|OBUFDS)$/i;
+const SYNTH_OBUF_CELL_RE = /^(OBUF|OBUFT|OBUFDS)$/i;
+const SYNTH_BUFG_CELL_RE = /^(BUFG|BUFGCTRL|BUFH|BUFMR|BUFR|BUFIO)$/i;
+const SYNTH_KNOWN_OUT_PIN_RE = /^(Q|O|Y|CO|LO|DO|DOUT|P|CLKOUT\d*|LOCKED)$/i;
+const SYNTH_FF_NON_DATA_PIN_RE = /^(C|CLK|G|GE|CP|CLR|PRE|ARST|ALOAD)$/i;
+
+/**
+ * Estimates exact Synthesis-stage unique intra-clock Setup/Hold endpoints by
+ * inspecting `xc7Json.modules[topModule]` (recursively flattening any non-blackbox
+ * submodules) and counting unique FF cells that have at least one FF startpoint
+ * in the combinational fanin cone of their synchronous data/control inputs.
+ *
+ * Returns null if `xc7Json` is unavailable or has no FF cells; returns 0 if
+ * FF cells exist but none have an FF startpoint in their fanin cone.
+ */
+export function estimateSynthIntraClockEndpoints(xc7Json, topModule = '') {
+  const modules = xc7Json?.modules;
+  if (!modules || typeof modules !== 'object') return null;
+
+  const cleanName = (s) => String(s || '').replace(/^\\/, '');
+  const resolvedTop = modules[topModule]
+    ? topModule
+    : Object.keys(modules).find((m) => cleanName(m) === topModule) ||
+      Object.keys(modules).find((m) => Number(modules[m]?.attributes?.top) === 1 || modules[m]?.attributes?.top === '00000000000000000000000000000001') ||
+      Object.keys(modules)[0];
+
+  const topMod = resolvedTop ? modules[resolvedTop] : null;
+  if (!topMod || !topMod.cells) return null;
+
+  const leafCells = [];
+  let syntheticNetId = 1_000_000;
+
+  const visitModule = (modData, prefix, netRemap) => {
+    const rawCells = modData?.cells || {};
+    for (const [rawCellName, cellDef] of Object.entries(rawCells)) {
+      if (!cellDef || typeof cellDef !== 'object') continue;
+      const rawType = String(cellDef.type || '');
+      const cellType = cleanName(rawType);
+      const subMod =
+        (modules[rawType] && !modules[rawType]?.attributes?.blackbox && modules[rawType]) ||
+        (modules[cellType] && !modules[cellType]?.attributes?.blackbox && modules[cellType]) ||
+        null;
+
+      if (subMod) {
+        const subRemap = new Map();
+        for (const [pName, pBits] of Object.entries(cellDef.connections || {})) {
+          const subPortBits = subMod.ports?.[pName]?.bits || [];
+          const parentBits = Array.isArray(pBits) ? pBits : [pBits];
+          for (let bi = 0; bi < Math.min(subPortBits.length, parentBits.length); bi++) {
+            const sb = subPortBits[bi];
+            const pb = parentBits[bi];
+            if (typeof sb === 'number') {
+              const mappedParent = typeof pb === 'number' && netRemap ? (netRemap.get(pb) ?? pb) : pb;
+              subRemap.set(sb, mappedParent);
+            }
+          }
+        }
+        visitModule(subMod, prefix ? `${prefix}/${cleanName(rawCellName)}` : cleanName(rawCellName), subRemap);
+        continue;
+      }
+
+      const dirs = cellDef.port_directions || {};
+      const inputs = [];
+      const outputs = [];
+      for (const [pin, rawBits] of Object.entries(cellDef.connections || {})) {
+        const bits = Array.isArray(rawBits) ? rawBits : [rawBits];
+        const dir = String(dirs[pin] || '').toLowerCase();
+        const isOut = dir === 'output' || (!dir && SYNTH_KNOWN_OUT_PIN_RE.test(pin));
+        for (const b of bits) {
+          if (typeof b !== 'number') continue;
+          let netId = b;
+          if (netRemap) {
+            if (!netRemap.has(b)) netRemap.set(b, syntheticNetId++);
+            netId = netRemap.get(b);
+          }
+          if (isOut) outputs.push({ pin, netId });
+          else inputs.push({ pin, netId });
+        }
+      }
+
+      leafCells.push({
+        id: leafCells.length,
+        name: prefix ? `${prefix}/${cleanName(rawCellName)}` : cleanName(rawCellName),
+        cellType,
+        isFf: SYNTH_FF_CELL_RE.test(cellType),
+        isIob: SYNTH_IOB_CELL_RE.test(cellType),
+        isObuf: SYNTH_OBUF_CELL_RE.test(cellType),
+        isBufg: SYNTH_BUFG_CELL_RE.test(cellType),
+        inputs,
+        outputs,
+      });
+    }
+  };
+
+  visitModule(topMod, '', null);
+
+  const ffCells = leafCells.filter((c) => c.isFf);
+  if (ffCells.length === 0) return null;
+
+  const driverByNetId = new Map();
+  for (const cell of leafCells) {
+    if (cell.isObuf) continue;
+    for (const out of cell.outputs) {
+      const prev = driverByNetId.get(out.netId);
+      if (!prev || (prev.isIob && !cell.isIob)) {
+        driverByNetId.set(out.netId, cell);
+      }
+    }
+  }
+
+  let ffDrivenEndpoints = 0;
+  for (const ffCell of ffCells) {
+    const syncInputNets = ffCell.inputs
+      .filter((inp) => !SYNTH_FF_NON_DATA_PIN_RE.test(inp.pin))
+      .map((inp) => inp.netId);
+    if (syncInputNets.length === 0) continue;
+
+    const visitedNets = new Set();
+    const visitedCombCells = new Set();
+    const queue = [];
+    for (const nid of syncInputNets) {
+      if (!visitedNets.has(nid)) {
+        visitedNets.add(nid);
+        queue.push(nid);
+      }
+    }
+
+    let hasFfFanin = false;
+    let steps = 0;
+    while (queue.length > 0 && steps < 2000) {
+      steps++;
+      const nid = queue.shift();
+      const drv = driverByNetId.get(nid);
+      if (!drv) continue;
+      if (drv.isFf) {
+        hasFfFanin = true;
+        break;
+      }
+      if (drv.isIob || drv.isBufg) continue;
+      if (visitedCombCells.has(drv.id)) continue;
+      visitedCombCells.add(drv.id);
+      for (const inp of drv.inputs) {
+        if (!visitedNets.has(inp.netId)) {
+          visitedNets.add(inp.netId);
+          queue.push(inp.netId);
+        }
+      }
+    }
+
+    if (hasFfFanin) ffDrivenEndpoints++;
+  }
+
+  return ffDrivenEndpoints;
+}
+
+export function normalizeAnalysisMetrics(ctx = {}) {
   const stage = ctx.stage === 'impl' ? 'impl' : 'synth';
   const topModule = ctx.topModule || ctx.implResult?.topModule || ctx.synthResult?.topModule || ctx.synthesisResult?.topModule || 'top';
   const synthRes = ctx.synthResult || ctx.synthesisResult || null;
@@ -2405,7 +2562,25 @@ function normalizeAnalysisMetrics(ctx = {}) {
     tns = srcTiming.tns !== undefined && Number.isFinite(Number(srcTiming.tns))
       ? Number(srcTiming.tns)
       : (wns < 0 ? Number((wns * Math.max(1, Math.min(ff || 1, 16))).toFixed(3)) : 0.0);
-    setupTotalEndpoints = Number(srcTiming.setupTotalEndpoints ?? srcTiming.totalEndpoints ?? Math.max(1, ff || outputPortBits.length || iob));
+    const hasExplicitSetupEp =
+      srcTiming.setupTotalEndpoints !== undefined &&
+      srcTiming.setupTotalEndpoints !== null &&
+      Number.isFinite(Number(srcTiming.setupTotalEndpoints));
+    const hasExplicitTotalEp =
+      srcTiming.totalEndpoints !== undefined &&
+      srcTiming.totalEndpoints !== null &&
+      Number.isFinite(Number(srcTiming.totalEndpoints));
+    const synthEstimatedEp =
+      stage === 'synth' && !hasExplicitSetupEp && !hasExplicitTotalEp
+        ? estimateSynthIntraClockEndpoints(synthRes?.xc7Json, topModule)
+        : null;
+    setupTotalEndpoints = hasExplicitSetupEp
+      ? Number(srcTiming.setupTotalEndpoints)
+      : hasExplicitTotalEp
+        ? Number(srcTiming.totalEndpoints)
+        : (synthEstimatedEp !== null && synthEstimatedEp > 0
+            ? synthEstimatedEp
+            : Math.max(1, ff || outputPortBits.length || iob));
     setupFailingEndpoints = Number(srcTiming.setupFailingEndpoints ?? srcTiming.failingEndpoints ?? (wns < 0 ? Math.max(1, Math.min(setupTotalEndpoints, 8)) : 0));
 
     whs = srcTiming.whs !== undefined && Number.isFinite(Number(srcTiming.whs))
@@ -2428,7 +2603,7 @@ function normalizeAnalysisMetrics(ctx = {}) {
       : (wpws < 0 ? 1 : 0);
     pulseWidthTotalEndpoints = srcTiming.pulseWidthTotalEndpoints !== undefined && srcTiming.pulseWidthTotalEndpoints !== null
       ? Number(srcTiming.pulseWidthTotalEndpoints)
-      : Math.max(1, ff + bufg + Math.max(1, xdcClocks.length));
+      : Math.max(1, ff + bram + dsp + (bufg > 0 ? bufg : Math.max(1, xdcClocks.length)));
 
     met = wns >= 0 && whs >= 0 && wpws >= 0;
     timingStatusText = srcTiming.timingStatusText || (
@@ -3055,20 +3230,29 @@ export function renderAnalysisReportView(mountEl, reportKind, ctx = {}) {
     const intraRows = primaryList.length > 0
       ? primaryList
           .map((c) => {
+            const ic = t.intraClockPaths.find((p) => p.clock === c.name) || null;
             const half = Number((c.periodNs / 2).toFixed(3));
-            const wpwsStr = fmtSlackNs(t.wpws);
+            const rowWns = ic && ic.wns !== undefined && ic.wns !== null ? ic.wns : t.wns;
+            const rowTns = ic && ic.tns !== undefined && ic.tns !== null ? ic.tns : t.tns;
+            const rowFail = ic && ic.failingEndpoints !== undefined && ic.failingEndpoints !== null ? ic.failingEndpoints : t.setupFailingEndpoints;
+            const rowTot = ic && ic.endpoints !== undefined && ic.endpoints !== null ? ic.endpoints : t.setupTotalEndpoints;
+            const rowWhs = ic && ic.whs !== undefined && ic.whs !== null ? ic.whs : t.whs;
+            const rowThs = ic && ic.ths !== undefined && ic.ths !== null ? ic.ths : t.ths;
+            const rowWpws = ic && ic.wpws !== undefined && ic.wpws !== null ? ic.wpws : t.wpws;
+            const rowMet = (!Number.isFinite(rowWns) || rowWns >= 0) && (!Number.isFinite(rowWhs) || rowWhs >= 0) && (rowWpws === null || !Number.isFinite(rowWpws) || rowWpws >= 0);
+            const wpwsStr = fmtSlackNs(rowWpws);
             return `
               <tr>
                 <td class="vana-mono"><strong>${escapeHtml(c.name)}</strong></td>
                 <td class="vana-mono">{0.000 ${half.toFixed(3)}}</td>
                 <td class="vana-num">${fmtNum(c.periodNs, 3)}</td>
-                <td class="vana-num" style="color:${Number.isFinite(t.wns) && t.wns < 0 ? 'var(--vda-err)' : 'var(--vda-ok)'};font-weight:700;">${fmtSlackNs(t.wns)}</td>
-                <td class="vana-num">${fmtSlackNs(t.tns)}</td>
-                <td class="vana-num">${t.setupFailingEndpoints} / ${t.setupTotalEndpoints}</td>
-                <td class="vana-num" style="color:var(--vda-ok);">${fmtSlackNs(t.whs)}</td>
-                <td class="vana-num">${fmtSlackNs(t.ths)}</td>
+                <td class="vana-num" style="color:${Number.isFinite(rowWns) && rowWns < 0 ? 'var(--vda-err)' : 'var(--vda-ok)'};font-weight:700;">${fmtSlackNs(rowWns)}</td>
+                <td class="vana-num">${fmtSlackNs(rowTns)}</td>
+                <td class="vana-num">${rowFail} / ${rowTot}</td>
+                <td class="vana-num" style="color:var(--vda-ok);">${fmtSlackNs(rowWhs)}</td>
+                <td class="vana-num">${fmtSlackNs(rowThs)}</td>
                 <td class="vana-num">${wpwsStr}</td>
-                <td><span class="vana-badge ${t.met ? 'vana-badge-ok' : 'vana-badge-err'}">${t.met ? 'MET' : 'VIOLATED'}</span></td>
+                <td><span class="vana-badge ${rowMet ? 'vana-badge-ok' : 'vana-badge-err'}">${rowMet ? 'MET' : 'VIOLATED'}</span></td>
               </tr>
             `;
           })
@@ -4878,11 +5062,16 @@ export function renderVivadoTimingDockPanel(mountEl, options = {}) {
         if (selectedPathIdx >= activePathsList.length) selectedPathIdx = 0;
         const activePath = activePathsList[selectedPathIdx] || null;
         const modeLabel = mode === 'pw' ? 'Pulse Width' : mode === 'hold' ? 'Hold' : 'Setup';
+        const intraEntry = intraClocks.find((ic) => ic.clock === clkName) || null;
+        const modeEndpoints =
+          mode === 'pw'
+            ? t.pulseWidthTotalEndpoints
+            : (intraEntry?.endpoints ?? (mode === 'hold' ? t.holdTotalEndpoints : t.setupTotalEndpoints));
 
         detailHtml = `
           <div class="vtd-detail-hdr">
             <h3 class="vtd-detail-title">Intra-Clock Paths &mdash; ${escapeHtml(clkName)} (${modeLabel})</h3>
-            <span class="vtd-detail-sub">Click a path row to highlight on Device / Schematic</span>
+            <span class="vtd-detail-sub">${fmtEp(modeEndpoints)} endpoint(s) &middot; Click a path row to highlight on Device / Schematic</span>
           </div>
           <table class="vtd-table">
             <thead>

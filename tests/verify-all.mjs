@@ -53,6 +53,7 @@ import {
   renderIpSymbolSvg,
 } from '../public/js/ui/manage-ip-studio.js';
 import { renderStartPageMarkup } from '../public/js/ui/start-page.js';
+import { normalizeAnalysisMetrics } from '../public/js/ui/design-analysis-tools.js';
 import { runArtix7Implementation } from '../public/js/core/artix7-placer-router.js';
 import { startVivadoWebServer } from '../server/index.js';
 
@@ -455,17 +456,41 @@ endmodule`,
     preferBackend: false,
   });
   assert.equal(synthUart.ok, true);
+  const parsedUartXdc = parseXdc(uartXdc, synthUart.topPorts);
   const implUart = runArtix7Implementation({
     xc7Json: synthUart.xc7Json,
     rtlJson: synthUart.rtlJson,
     topModule: uartDemo.topModule,
     topPorts: synthUart.topPorts,
     xdcText: uartXdc,
-    parsedXdc: parseXdc(uartXdc, synthUart.topPorts),
+    parsedXdc: parsedUartXdc,
     synthesisResult: synthUart,
   });
   assert.equal(implUart.ok, true);
   assert.ok(implUart.clockInteraction?.clocks?.length >= 2, 'Expected primary + derived clock in Clock Interaction Matrix');
+
+  // Strict STA endpoint invariants on voicebridge_uart_rx (never explode to path count or double-count BUFG+clock)
+  const uartFfCount = implUart.utilization.ff;
+  const uartBramCount = (implUart.utilization.ramb36 || 0) + (implUart.utilization.ramb18 || 0);
+  const uartDspCount = implUart.utilization.dsp || 0;
+  const uartBufgCount = implUart.utilization.bufg || 0;
+  const uartClockCount = Math.max(1, (parsedUartXdc.clocks || []).length);
+  assert.ok(
+    Number.isFinite(implUart.timing.setupTotalEndpoints) &&
+      implUart.timing.setupTotalEndpoints > 0 &&
+      implUart.timing.setupTotalEndpoints <= uartFfCount,
+    `UART setupTotalEndpoints (${implUart.timing.setupTotalEndpoints}) must be finite, >0, and <= FF count (${uartFfCount})`
+  );
+  assert.equal(
+    implUart.timing.holdTotalEndpoints,
+    implUart.timing.setupTotalEndpoints,
+    'UART holdTotalEndpoints must match setupTotalEndpoints'
+  );
+  assert.equal(
+    implUart.timing.pulseWidthTotalEndpoints,
+    uartFfCount + uartBramCount + uartDspCount + (uartBufgCount > 0 ? uartBufgCount : uartClockCount),
+    'UART pulseWidthTotalEndpoints must equal FF + BRAM + DSP + (BUFG > 0 ? BUFG : clockCount)'
+  );
 });
 
 // 12. Vivado >90% Elaborated RTL Parity (Lab 2 PMUX -> RTL_MUX, RTL_REG_ASYNC, RTL_ADD, RTL_EQ) (v2025.2.8)
@@ -524,21 +549,49 @@ await test('13. Vivado Timing Summary STA (Setup/Hold/Pulse Width WPWS + inf/NA 
     { topModule: lab2.topModule, forceLocalWasm: true, preferBackend: false }
   );
   assert.equal(synthLab2.ok, true);
+  const parsedLab2Xdc = parseXdc(lab2Xdc, synthLab2.topPorts);
   const implLab2 = runArtix7Implementation({
     xc7Json: synthLab2.xc7Json,
     rtlJson: synthLab2.rtlJson,
     topModule: lab2.topModule,
     topPorts: synthLab2.topPorts,
     xdcText: lab2Xdc,
-    parsedXdc: parseXdc(lab2Xdc, synthLab2.topPorts),
+    parsedXdc: parsedLab2Xdc,
     synthesisResult: synthLab2,
   });
   assert.equal(implLab2.timing.hasClockConstraints, true, 'Clocked Lab 2 must report hasClockConstraints=true');
   assert.ok(Number.isFinite(implLab2.timing.wns) && implLab2.timing.wns > 0, 'Clocked Lab 2 WNS must be finite positive');
   assert.ok(Number.isFinite(implLab2.timing.whs) && implLab2.timing.whs > 0, 'Clocked Lab 2 WHS must be finite positive');
-  assert.ok(Number.isFinite(implLab2.timing.wpws) && Math.abs(implLab2.timing.wpws - 4.5) < 0.01, '100 MHz Artix-7 WPWS must be ~4.500 ns');
+  assert.ok(Number.isFinite(implLab2.timing.wpws) && Math.abs(implLab2.timing.wpws - 4.5) < 0.001, '100 MHz Artix-7 WPWS must be 4.500 ns');
   assert.equal(implLab2.timing.tpws, 0, 'TPWS must be 0');
+  assert.equal(implLab2.timing.setupTotalEndpoints, 29, 'Lab 2 Setup Total Endpoints must match Vivado Desktop (29 unique FF endpoints)');
+  assert.equal(implLab2.timing.holdTotalEndpoints, 29, 'Lab 2 Hold Total Endpoints must match Vivado Desktop (29 unique FF endpoints)');
+  assert.equal(implLab2.timing.pulseWidthTotalEndpoints, 32, 'Lab 2 Pulse Width Total Endpoints must match Vivado Desktop (31 FF + 1 BUFG = 32)');
   assert.equal(implLab2.timing.timingStatusText, 'All user specified timing constraints are met.');
+
+  // 13c. Synthesis-stage & Implementation-stage UI Timing Summary parity (v2025.3.1)
+  const synthLab2Ui = normalizeAnalysisMetrics({
+    stage: 'synth',
+    topModule: lab2.topModule,
+    synthResult: synthLab2,
+    xdcText: lab2Xdc,
+    parsedXdc: parsedLab2Xdc,
+  });
+  assert.equal(synthLab2Ui.timing.setupTotalEndpoints, 29, 'Synth-stage UI Setup Total Endpoints on Lab 2 must be 29');
+  assert.equal(synthLab2Ui.timing.holdTotalEndpoints, 29, 'Synth-stage UI Hold Total Endpoints on Lab 2 must be 29');
+  assert.equal(synthLab2Ui.timing.pulseWidthTotalEndpoints, 32, 'Synth-stage UI Pulse Width Total Endpoints on Lab 2 must be 32');
+
+  const implLab2Ui = normalizeAnalysisMetrics({
+    stage: 'impl',
+    topModule: lab2.topModule,
+    synthResult: synthLab2,
+    implResult: implLab2,
+    xdcText: lab2Xdc,
+    parsedXdc: parsedLab2Xdc,
+  });
+  assert.equal(implLab2Ui.timing.setupTotalEndpoints, 29, 'Impl-stage UI Setup Total Endpoints on Lab 2 must be 29');
+  assert.equal(implLab2Ui.timing.holdTotalEndpoints, 29, 'Impl-stage UI Hold Total Endpoints on Lab 2 must be 29');
+  assert.equal(implLab2Ui.timing.pulseWidthTotalEndpoints, 32, 'Impl-stage UI Pulse Width Total Endpoints on Lab 2 must be 32');
 });
 
 // 14. v2025.3.0 Icarus Verilog WASM + Self-Hosted Surfer WASM Assets & Edge Cases

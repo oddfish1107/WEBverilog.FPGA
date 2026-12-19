@@ -4,6 +4,21 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.3.1 - 2026-12-19 (Chuan Hoa 100% So Endpoint STA Setup/Hold/Pulse Width & TNS Giong AMD Vivado Desktop)
+
+### Sua loi & Chuan hoa STA Timing
+- **Dem chinh xac theo tung diem dich FF duy nhat (`unique destination FF endpoints`) va tinh TNS dung chuan Vivado (`public/js/core/artix7-placer-router.js`):**
+  - Sua loi bo dem STA tang theo tung duong truyen (path) thay vi tung chan dich FF duy nhat trong `computePostRouteTiming(...)` (truoc day dem chong cheo nhieu path cung di toi 1 FF lam `Total Number of Endpoints` bi phong dai len hang tram thay vi dung so FF dich).
+  - Tinh **Total Negative Slack (TNS)** va **Number of Failing Endpoints** theo muc slack xau nhat tai moi FF dich duy nhat, loai bo hoan toan hien tuong nhan doi sai so endpoint va sai so TNS.
+- **Loai bo loi dem trung BUFG + Clock trong Pulse Width & Dong bo giai doan Synthesis (`public/js/ui/design-analysis-tools.js`):**
+  - Sua cong thuc `pulseWidthTotalEndpoints` tu `ff + bufg + xdcClocks.length` (dem trung BUFG va clock root, vi du 33 thay vi 32) sang cong thuc chuan Vivado: `ff + bram + dsp + (bufg > 0 ? bufg : Math.max(1, xdcClocks.length))`.
+  - Bo sung ham `estimateSynthIntraClockEndpoints(xc7Json, topModule)` phan tich truc tiep netlist `xc7Json` ngay tu giai doan **Synthesis** de dem chinh xac so FF dich co nguon FF trong non fanin to hop (loai tru cac FF ngo vao chi nhan truc tiep tu `IBUF`), giup **Design Timing Summary** va **Intra-Clock Paths** khop 100% o ca `synth_1` lan `impl_1`.
+  - Tren bai mau Lab 2 (`voicebridge_led_multi_freq`, 31 FF + 1 BUFG): Setup = `29` endpoints, Hold = `29` endpoints, Pulse Width = `32` endpoints, `WPWS = 4.500 ns` — khop tuyet doi voi AMD Vivado 2025.2 Desktop o ca Synthesis va Implementation.
+- **Bo sung rao chan kiem thu hoi quy vinh vien (`tests/verify-all.mjs`):**
+  - Bo sung kiem dinh bat buoc trong Test #11 (`voicebridge_uart_rx`) va Test #13 (`voicebridge_led_multi_freq`) cho `setupTotalEndpoints`, `holdTotalEndpoints`, `pulseWidthTotalEndpoints`, `WPWS` va tinh nhat quan giua `synth` va `impl` de loi dem trung endpoint khong bao gio tai phat.
+
+---
+
 ## v2025.3.0 - 2026-12-19 (Tich Hop Engine Mo Phong Icarus Verilog WASM/Native & Trinh Xem Song Surfer WASM Tu Host)
 
 ### Tinh nang & Nang cap lon
