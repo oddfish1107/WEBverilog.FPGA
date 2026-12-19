@@ -4,6 +4,27 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.3.0 - 2026-12-19 (Tich Hop Engine Mo Phong Icarus Verilog WASM/Native & Trinh Xem Song Surfer WASM Tu Host)
+
+### Tinh nang & Nang cap lon
+- **Engine mo phong Icarus Verilog (Native + WebAssembly) (`public/vendor/iverilog/`, `public/js/core/iverilog-sim.js`, `public/js/core/iverilog-worker.js`, `public/js/core/behavioral-sim.js`, `server/toolchains.js`):**
+  - Dong goi tron bo 3 module WebAssembly cua **Icarus Verilog** (`ivlpp.wasm`, `ivl.wasm`, `vvp.wasm` — tong 3.0 MB) chay trong **Web Worker rieng** de khong lam do giao dien, hoat dong 100% ca tren **GitHub Pages** lan **Localhost**.
+  - Thu tu uu tien 3 tang tu dong (hien thi ro tren thanh trang thai va tab Waveform):
+    1. **Native `iverilog -g2012` + `vvp`** (khi server local / Codespace co cai san Icarus Verilog).
+    2. **Icarus Verilog WASM (`iverilog-wasm`)** (mac dinh tren trinh duyet va server khong cai native `iverilog`).
+    3. **Built-in JS Simulator (`builtin-behavioral-js`)** (du phong khi nguoi dung chon thu cong hoac moi truong chan tai WASM; loi cu phap Verilog that tu Icarus duoc bao thang ra Messages, khong bi an).
+  - Ho tro day du chuan mo phong phan cung: da file & thu muc con, `` `include `` qua `-F`, `$readmemh` / `$readmemb`, thu vien stub Xilinx 7-Series co ban (`BUFG`, `IBUF`, `OBUF`, `FDRE`, `LUT1`..`LUT6`, `MMCME2_BASE`...), tu dong tiem `$dumpfile` / `$dumpvars` neu testbench quen viet, va co che **watchdog timeout** chong treo vong lap vo han.
+- **Trinh xem song Surfer WASM tu host (`public/vendor/surfer/`, `public/js/ui/surfer-waveform-viewer.js`):**
+  - Dong goi ban build tinh **Surfer WASM** (`surfer.js`, `surfer_bg.wasm`, `index.html`, `integration.js`) cung origin (khong CORS, khong analytics ngoai, khong service worker cu, tai luoi khi mo Waveform).
+  - Tu dong nap file `.vcd` tu Icarus Verilog qua same-origin Blob URL / `postMessage`, tu dong mo tat ca tin hieu trong module testbench (`scope_add_recursive`), tu dong `Zoom Fit`, va dong bo giao dien **Dark / Light Mode** (`dark+` / `light+`) voi IDE.
+- **Thanh cong cu Waveform kep & Bo chon Engine (`public/index.html`, `public/styles/vivado-theme.css`, `public/js/ui/app-main.js`):**
+  - Bo sung nut chuyen nhanh **`Surfer WASM`** (mac dinh, tu dong chuyen ve Classic neu khong co WebGL2) <-> **`Vivado Classic`**.
+  - Bo sung menu chon Simulator (`Auto (Icarus Verilog)`, `Icarus Verilog (WASM)`, `Built-in JS`), huy hieu hien thi engine & so tin hieu, nut **`Zoom Fit`**, **`Download .vcd`**, va **`Re-run Sim`**.
+- **Sua 2 loi khoi tao RTL theo chuan IEEE-1364 trong bo bai mau (`public/js/examples/demo-projects.js`):**
+  - Khoi tao gia tri `t = 0` cho cac khoi to hop `always @(*)` (`lights`, `char3_seg`, `char2_seg`, `ones_seg` trong `basys3_traffic_fsm` va `rom_data` trong `microblaze_v_basys3_soc`) do Icarus Verilog phat hien, giup 10/10 bai mau (bao gom ca SoC RISC-V MicroBlaze-V) chay **PASS 100%** tren Icarus Verilog.
+
+---
+
 ## v2025.2.9 - 2026-12-18 (Cua So Timing Bottom Dock Chuan Vivado 11 Muc + Pulse Width, Luu Ket Qua Synth/Impl Khi Close Project, Sua Post-Route Schematic & Context Menu Start Page)
 
 ### Tinh nang & Sua loi lon

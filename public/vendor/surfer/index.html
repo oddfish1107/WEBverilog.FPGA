@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Surfer Waveform Viewer</title>
+  <!-- Inline empty favicon prevents browser /favicon.ico 404 requests -->
+  <link rel="icon" href="data:," />
+  <script>
+    (function applyInitialTheme() {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var t = (params.get('theme') || 'dark').toLowerCase();
+        var isLight = t === 'light' || t === 'light+';
+        document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+      } catch (_) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
+  <style>
+    :root {
+      --sf-bg: #1b2027;
+      --sf-panel: #222831;
+      --sf-border: #343d4b;
+      --sf-text: #e6edf5;
+      --sf-muted: #8695a8;
+      --sf-accent: #3b82f6;
+      --sf-error: #f87171;
+      --sf-error-bg: rgba(248, 113, 113, 0.12);
+      color-scheme: dark;
+    }
+
+    :root[data-theme="light"] {
+      --sf-bg: #ffffff;
+      --sf-panel: #f8f9fb;
+      --sf-border: #cfd4dc;
+      --sf-text: #181c23;
+      --sf-muted: #667085;
+      --sf-accent: #1d6fd8;
+      --sf-error: #dc2626;
+      --sf-error-bg: #fee2e2;
+      color-scheme: light;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: var(--sf-bg);
+      color: var(--sf-text);
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    #the_canvas_id {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+      background-color: var(--sf-bg);
+    }
+
+    #loading_overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background-color: var(--sf-bg);
+      color: var(--sf-text);
+      transition: opacity 0.22s ease;
+      pointer-events: none;
+    }
+
+    #loading_overlay.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+    }
+
+    .sf-spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid var(--sf-border);
+      border-top-color: var(--sf-accent);
+      border-radius: 50%;
+      animation: sf-spin 0.8s linear infinite;
+    }
+
+    .sf-loading-title {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .sf-loading-sub {
+      font-size: 11px;
+      color: var(--sf-muted);
+    }
+
+    @keyframes sf-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    #error_container {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background-color: var(--sf-bg);
+      box-sizing: border-box;
+    }
+
+    #error_container.is-visible {
+      display: flex;
+    }
+
+    .sf-error-card {
+      max-width: 520px;
+      width: 100%;
+      padding: 18px 20px;
+      border-radius: 6px;
+      border: 1px solid var(--sf-border);
+      background-color: var(--sf-panel);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    }
+
+    .sf-error-heading {
+      margin: 0 0 8px 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--sf-error);
+    }
+
+    #error_message {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 4px;
+      background-color: var(--sf-error-bg);
+      color: var(--sf-text);
+      font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="the_canvas_id"></canvas>
+
+  <div id="loading_overlay" role="status" aria-live="polite">
+    <div class="sf-spinner" aria-hidden="true"></div>
+    <div class="sf-loading-title">Starting Surfer WASM Engine…</div>
+    <div class="sf-loading-sub" id="loading_status">Loading WebAssembly waveform renderer</div>
+  </div>
+
+  <div id="error_container" role="alert">
+    <div class="sf-error-card">
+      <h2 class="sf-error-heading">Surfer WASM Waveform Viewer Error</h2>
+      <pre id="error_message"></pre>
+    </div>
+  </div>
+
+  <!-- Define error handler BEFORE integration.js and module startup -->
+  <script>
+    window.__surferReady = false;
+    window.__surferPendingMessages = window.__surferPendingMessages || [];
+
+    function notifyParent(payload) {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(payload, '*');
+        }
+      } catch (_) {
+        // Ignore postMessage failures when opened standalone
+      }
+    }
+
+    window.on_surfer_error = function on_surfer_error(message) {
+      var text = message != null ? String(message) : 'Unknown Surfer WASM error';
+      try {
+        var loading = document.getElementById('loading_overlay');
+        if (loading) loading.classList.add('is-hidden');
+
+        var container = document.getElementById('error_container');
+        var msgEl = document.getElementById('error_message');
+        if (msgEl) msgEl.textContent = text;
+        if (container) container.classList.add('is-visible');
+      } catch (_) {
+        // Ignore DOM errors
+      }
+      notifyParent({ type: 'surfer_error', message: text });
+    };
+
+    window.addEventListener('error', function (ev) {
+      if (!window.__surferReady) {
+        var detail = (ev && (ev.message || (ev.error && ev.error.message))) || 'Unexpected script error';
+        window.on_surfer_error(detail);
+      }
+    });
+
+    window.addEventListener('unhandledrejection', function (ev) {
+      if (!window.__surferReady) {
+        var reason = ev && ev.reason;
+        var detail = (reason && reason.message) ? reason.message : String(reason || 'Unhandled promise rejection');
+        window.on_surfer_error(detail);
+      }
+    });
+  </script>
+
+  <script src="./integration.js"></script>
+  <script>
+    if (typeof window.register_message_listener === 'function') {
+      window.register_message_listener();
+    }
+  </script>
+
+  <script type="module">
+    import init, {
+      WebHandle,
+      inject_message,
+      id_of_name,
+      index_of_name,
+      draw_text_arrow,
+      waves_loaded,
+      get_state
+    } from './surfer.js';
+
+    function waitForCanvasReady(canvas, timeoutMs = 600) {
+      return new Promise((resolve) => {
+        const start = performance.now();
+        let frames = 0;
+
+        function tick() {
+          frames += 1;
+          const elapsed = performance.now() - start;
+          const sized = canvas && canvas.width > 0 && canvas.height > 0;
+          if ((sized && frames >= 2) || elapsed >= timeoutMs) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(tick);
+        }
+
+        requestAnimationFrame(tick);
+      });
+    }
+
+    async function bootSurfer() {
+      const statusEl = document.getElementById('loading_status');
+      const loadingOverlay = document.getElementById('loading_overlay');
+      const canvas = document.getElementById('the_canvas_id');
+
+      if (!canvas) {
+        window.on_surfer_error('Canvas element #the_canvas_id not found.');
+        return;
+      }
+
+      // Quick WebGL2 preflight so unsupported GPUs fail cleanly instead of panicking inside WASM
+      try {
+        const testCanvas = document.createElement('canvas');
+        const gl = testCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false });
+        if (!gl) {
+          window.on_surfer_error('WebGL2 is not available in this browser or GPU context.');
+          return;
+        }
+        const loseCtx = gl.getExtension('WEBGL_lose_context');
+        if (loseCtx) loseCtx.loseContext();
+      } catch (err) {
+        window.on_surfer_error('WebGL2 capability check failed: ' + (err && err.message ? err.message : String(err)));
+        return;
+      }
+
+      try {
+        if (statusEl) statusEl.textContent = 'Instantiating surfer_bg.wasm…';
+
+        // surfer.js __wbg_finalize_init invokes wasm.__wbindgen_start(), which
+        // auto-mounts Surfer's eframe WebRunner onto #the_canvas_id.
+        await init({ module_or_path: './surfer_bg.wasm' });
+
+        window.WebHandle = WebHandle;
+        window.inject_message = inject_message;
+        window.id_of_name = id_of_name;
+        window.index_of_name = index_of_name;
+        window.draw_text_arrow = draw_text_arrow;
+        window.waves_loaded = waves_loaded;
+        window.get_state = get_state;
+
+        if (statusEl) statusEl.textContent = 'Initializing WebGL2 canvas…';
+        await waitForCanvasReady(canvas, 600);
+
+        window.__surferReady = true;
+
+        // Flush any commands queued from parent before WASM finished initializing
+        if (typeof window.__surferFlushPending === 'function') {
+          window.__surferFlushPending();
+        }
+
+        // Apply requested theme via SelectTheme when not already specified in startup_commands
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const startupCmds = params.get('startup_commands') || '';
+          const reqTheme = (params.get('theme') || '').toLowerCase();
+          if (reqTheme && !startupCmds.includes('theme_select')) {
+            const themeName = (reqTheme === 'light' || reqTheme === 'light+') ? 'light+' : 'dark+';
+            inject_message(JSON.stringify({ SelectTheme: themeName }));
+          }
+        } catch (_) {
+          // Non-fatal
+        }
+
+        if (loadingOverlay) {
+          loadingOverlay.classList.add('is-hidden');
+        }
+
+        notifyParent({ type: 'surfer_ready' });
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err || 'Failed to initialize Surfer WASM');
+        window.on_surfer_error(msg);
+      }
+    }
+
+    bootSurfer();
+  </script>
+</body>
+</html>

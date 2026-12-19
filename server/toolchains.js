@@ -206,6 +206,7 @@ endmodule`
 let _basys3DbPromise = null;
 let _yosysCompilePromise = null;
 let _behavioralSimPromise = null;
+let _iverilogWasmPromise = null;
 
 async function loadBasys3Db() {
   if (!_basys3DbPromise) {
@@ -226,6 +227,13 @@ async function loadBehavioralSim() {
     _behavioralSimPromise = import('../public/js/core/behavioral-sim.js').catch(() => null);
   }
   return _behavioralSimPromise;
+}
+
+async function loadIverilogWasm() {
+  if (!_iverilogWasmPromise) {
+    _iverilogWasmPromise = import('../public/js/core/iverilog-sim.js').catch(() => null);
+  }
+  return _iverilogWasmPromise;
 }
 
 /**
@@ -669,6 +677,14 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
     yowaspAvailable = fs.existsSync(yowaspBundlePath);
   }
 
+  // 5b. Bundled Icarus Verilog WASM (ivlpp.wasm + ivl.wasm + vvp.wasm in public/vendor/iverilog)
+  const iverilogWasmDir = path.join(PROJECT_ROOT, 'public', 'vendor', 'iverilog');
+  const iverilogWasmOk = Boolean(
+    fs.existsSync(path.join(iverilogWasmDir, 'ivlpp.wasm')) &&
+    fs.existsSync(path.join(iverilogWasmDir, 'ivl.wasm')) &&
+    fs.existsSync(path.join(iverilogWasmDir, 'vvp.wasm'))
+  );
+
   // Probe CLI versions concurrently with short timeouts
   const [yosysProbe, iverilogProbe, vvpProbe, verilatorProbe] = await Promise.all([
     yosysPath ? probeBinaryVersion(yosysPath, ['-V'], 2500) : Promise.resolve({ ok: false, version: null }),
@@ -689,7 +705,9 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
   }
 
   const preferredSynthEngine = nativeYosysOk ? 'native-yosys' : 'yowasp-yosys-wasm';
-  const preferredSimEngine = nativeIverilogOk ? 'native-iverilog' : 'builtin-behavioral-js';
+  const preferredSimEngine = nativeIverilogOk
+    ? 'native-iverilog'
+    : (iverilogWasmOk ? 'iverilog-wasm' : 'builtin-behavioral-js');
 
   _cachedToolchains = {
     detectedAt: new Date().toISOString(),
@@ -704,6 +722,7 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
       yosysAbc: Boolean(nativeYosysOk && yosysAbcPath),
       yowaspYosys: yowaspAvailable,
       iverilog: nativeIverilogOk,
+      iverilogWasm: iverilogWasmOk,
       vvp: nativeIverilogOk,
       verilator: nativeVerilatorOk,
       vivado: Boolean(vivadoPath),
@@ -725,6 +744,11 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
       iverilog: nativeIverilogOk
         ? { available: true, path: iverilogPath, vvpPath, version: iverilogProbe.version }
         : { available: false, path: null, vvpPath: null, version: null },
+      iverilogWasm: {
+        available: iverilogWasmOk,
+        path: iverilogWasmOk ? iverilogWasmDir : null,
+        version: iverilogWasmOk ? 'Icarus Verilog WASM (ivlpp + ivl + vvp)' : null
+      },
       verilator: nativeVerilatorOk
         ? { available: true, path: verilatorPath, version: verilatorProbe.version }
         : { available: false, path: null, version: null },
@@ -1592,8 +1616,9 @@ function fallbackParseVcd(vcdText = '') {
 
 /**
  * Run IEEE-1364 / SystemVerilog-2012 Behavioral Simulation:
- * - Native `iverilog -g2012` + `vvp -n` fast path (with auto `__auto_vcd_dump.v` wrapper + strict 8s process kill)
- * - Automatic fallback to built-in JS behavioral simulator (`runBehavioralSimulation` in `behavioral-sim.js`)
+ * - Tier 1: Native `iverilog -g2012` + `vvp -n` fast path (with auto `__auto_vcd_dump.v` wrapper + strict 8s process kill)
+ * - Tier 2: Bundled Icarus Verilog WebAssembly (`public/js/core/iverilog-sim.js` -> `ivlpp.wasm` + `ivl.wasm` + `vvp.wasm`)
+ * - Tier 3: Automatic fallback to built-in JS behavioral simulator (`runBehavioralSimulation` in `behavioral-sim.js`)
  */
 export async function simulateWithToolchain({
   files = [],
@@ -1612,6 +1637,42 @@ export async function simulateWithToolchain({
   const behavioralSim = await loadBehavioralSim();
 
   if (forceBuiltin || !toolchains.engines.iverilog) {
+    // Tier 2: Prefer real Icarus Verilog WASM when native iverilog is absent and !forceBuiltin
+    if (!forceBuiltin && toolchains.engines.iverilogWasm) {
+      const iverilogWasm = await loadIverilogWasm();
+      if (iverilogWasm && typeof iverilogWasm.runIcarusWasmSimulation === 'function') {
+        try {
+          if (typeof onProgress === 'function') {
+            onProgress({
+              stage: 'simulate',
+              engine: 'iverilog-wasm',
+              message: 'Running Icarus Verilog WASM simulator (ivlpp + ivl + vvp)...'
+            });
+          }
+          const parseFn = behavioralSim && typeof behavioralSim.parseVcd === 'function'
+            ? behavioralSim.parseVcd
+            : fallbackParseVcd;
+          const wasmRes = await iverilogWasm.runIcarusWasmSimulation({
+            files: normalized,
+            simTop: stripBom(simTop || '').trim() || '',
+            maxTimeNs: clampedMaxTimeNs,
+            useWorker: false,
+            onProgress,
+            parseVcd: parseFn
+          });
+          if (wasmRes && !wasmRes.wasmLoadFailed) {
+            if (wasmRes.vcdText && (!wasmRes.waveform || !Array.isArray(wasmRes.waveform.signals))) {
+              wasmRes.waveform = parseFn(wasmRes.vcdText);
+            }
+            return wasmRes;
+          }
+        } catch {
+          // Fall through cleanly to Tier 3 built-in JS behavioral simulator
+        }
+      }
+    }
+
+    // Tier 3: Built-in Pure-JS IEEE-1364 behavioral simulator
     if (behavioralSim && typeof behavioralSim.runBehavioralSimulation === 'function') {
       if (typeof onProgress === 'function') {
         onProgress({
@@ -1625,10 +1686,11 @@ export async function simulateWithToolchain({
         simTop: stripBom(simTop || '').trim() || undefined,
         maxCycles: Number(maxCycles) || 50000,
         maxTimeNs: clampedMaxTimeNs,
-        preferBackend: false
+        preferBackend: false,
+        simEngine: 'builtin-js'
       });
     }
-    throw new Error('Neither native iverilog nor public/js/core/behavioral-sim.js is available.');
+    throw new Error('Neither native iverilog, iverilog-wasm, nor public/js/core/behavioral-sim.js is available.');
   }
 
   if (hdlFiles.length === 0) {

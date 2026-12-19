@@ -2470,7 +2470,7 @@ module basys3_traffic_top (
     end
 
     // Pure Moore Output Decoder: {ped_walk, ew_r, ew_y, ew_g, ns_r, ns_y, ns_g}
-    reg [6:0] lights;
+    reg [6:0] lights = 7'b0_100_001;
     always @(*) begin
         case (state)
             S_NS_GREEN:     lights = 7'b0_100_001; // NS=Green,  EW=Red
@@ -2505,8 +2505,8 @@ module basys3_traffic_top (
     localparam [6:0] GLYPH_L     = 7'b100_0111; // 'L'
     localparam [6:0] GLYPH_DASH  = 7'b011_1111; // '-'
 
-    reg [6:0] char3_seg;
-    reg [6:0] char2_seg;
+    reg [6:0] char3_seg = GLYPH_N;
+    reg [6:0] char2_seg = GLYPH_S;
     always @(*) begin
         case (state)
             S_NS_GREEN, S_NS_YELLOW: begin
@@ -2532,7 +2532,7 @@ module basys3_traffic_top (
         endcase
     end
 
-    reg [6:0] ones_seg;
+    reg [6:0] ones_seg = 7'b001_0010;
     always @(*) begin
         case (sec_left)
             4'd0: ones_seg = 7'b100_0000;
@@ -3628,7 +3628,7 @@ module microblaze_rv32i_core (
     end
 
     // Combinational 64-word RV32I Boot Firmware ROM
-    reg [31:0] rom_data;
+    reg [31:0] rom_data = 32'h40000137;
     always @(*) begin
         case (pc[7:2])
             // Init AXI peripheral base pointers & state

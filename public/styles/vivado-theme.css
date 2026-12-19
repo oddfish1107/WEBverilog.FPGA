@@ -1910,6 +1910,7 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 
 /* Full-Bleed Sub-Viewer Mounts (Agents 05, 06, 08, 09, 10) */
 #schematic-mount,
+#surfer-waveform-mount,
 #waveform-mount,
 #pin-planner-mount,
 #virtual-basys3-mount,
@@ -1925,8 +1926,297 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 }
 
 #schematic-mount,
+#surfer-waveform-mount,
 #waveform-mount {
   overflow: hidden;
+}
+
+/* ============================================================================
+ * 10B. Dual Waveform Viewer Panel (#panel-waveform — Surfer WASM & Classic)
+ * ============================================================================ */
+#panel-waveform {
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--viv-bg-panel);
+}
+
+.wf-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 32px;
+  padding: 3px 8px;
+  background: var(--viv-bg-panel-subbar);
+  border-bottom: 1px solid var(--viv-border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.wf-mode-bar-left,
+.wf-mode-bar-mid,
+.wf-mode-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wf-mode-bar-mid {
+  flex: 1 1 auto;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.wf-mode-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  background: var(--viv-bg-tab-strip);
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 3px;
+}
+
+.wf-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 21px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.wf-mode-pill:hover {
+  background: var(--viv-bg-tab-hover);
+  color: var(--viv-text-primary);
+}
+
+.wf-mode-pill.active,
+.wf-mode-pill.is-active {
+  background: var(--viv-accent);
+  border-color: var(--viv-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wf-mode-pill.active:hover,
+.wf-mode-pill.is-active:hover {
+  background: var(--viv-link-hover);
+  border-color: var(--viv-link-hover);
+  color: #ffffff;
+}
+
+.wf-engine-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--viv-text-secondary);
+  white-space: nowrap;
+}
+
+.wf-engine-select {
+  height: 23px;
+  padding: 0 22px 0 7px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background-color: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.wf-engine-select:focus {
+  border-color: var(--viv-accent);
+  outline: none;
+}
+
+.wf-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-badge);
+  color: var(--viv-text-secondary);
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wf-engine-badge.is-ok {
+  color: var(--viv-green-ok);
+  background: var(--viv-green-bg);
+  border-color: rgba(31, 157, 58, 0.35);
+}
+
+.wf-engine-badge.is-running {
+  color: var(--viv-info-blue);
+  background: var(--viv-info-bg);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.wf-engine-badge.is-warn {
+  color: var(--viv-amber-warn);
+  background: var(--viv-amber-bg);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.wf-engine-badge.is-err {
+  color: var(--viv-red-err);
+  background: var(--viv-red-bg);
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.wf-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background: var(--viv-bg-panel);
+  color: var(--viv-text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.wf-tool-btn:hover {
+  background: var(--viv-bg-flow-hover);
+  border-color: var(--viv-accent);
+  color: var(--viv-text-primary);
+}
+
+.wf-tool-btn:active {
+  background: var(--viv-accent-soft);
+}
+
+.wf-tool-btn-primary {
+  background: var(--viv-accent);
+  border-color: var(--viv-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wf-tool-btn-primary:hover {
+  background: var(--viv-link-hover);
+  border-color: var(--viv-link-hover);
+  color: #ffffff;
+}
+
+.wf-view-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--viv-bg-panel);
+}
+
+.wf-mount-pane {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--viv-bg-panel);
+}
+
+.wf-mount-pane[hidden] {
+  display: none !important;
+}
+
+:root[data-theme="dark"] .wf-mode-bar,
+#vivado-app[data-theme="dark"] .wf-mode-bar {
+  background: var(--viv-bg-panel-subbar);
+  border-bottom-color: var(--viv-border);
+}
+
+:root[data-theme="dark"] .wf-mode-segmented,
+#vivado-app[data-theme="dark"] .wf-mode-segmented {
+  background: #14181f;
+  border-color: var(--viv-border-strong);
+}
+
+:root[data-theme="dark"] .wf-mode-pill,
+#vivado-app[data-theme="dark"] .wf-mode-pill {
+  color: var(--viv-text-secondary);
+}
+
+:root[data-theme="dark"] .wf-mode-pill:hover,
+#vivado-app[data-theme="dark"] .wf-mode-pill:hover {
+  background: #253041;
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .wf-mode-pill.active,
+#vivado-app[data-theme="dark"] .wf-mode-pill.active {
+  background: var(--viv-accent);
+  border-color: var(--viv-accent);
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .wf-tool-btn,
+#vivado-app[data-theme="dark"] .wf-tool-btn {
+  background: #222833;
+  border-color: var(--viv-border-strong);
+  color: #e6edf5;
+}
+
+:root[data-theme="dark"] .wf-tool-btn:hover,
+#vivado-app[data-theme="dark"] .wf-tool-btn:hover {
+  background: #2a3547;
+  border-color: var(--viv-accent);
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .wf-tool-btn-primary,
+#vivado-app[data-theme="dark"] .wf-tool-btn-primary {
+  background: var(--viv-accent);
+  border-color: var(--viv-accent);
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .wf-tool-btn-primary:hover,
+#vivado-app[data-theme="dark"] .wf-tool-btn-primary:hover {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .wf-engine-badge,
+#vivado-app[data-theme="dark"] .wf-engine-badge {
+  background: #232a36;
+  border-color: var(--viv-border-strong);
+  color: #cbd5e1;
 }
 
 /* Block Design Default IP Integrator Canvas Preview */

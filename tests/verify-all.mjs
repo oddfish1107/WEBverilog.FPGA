@@ -541,6 +541,72 @@ await test('13. Vivado Timing Summary STA (Setup/Hold/Pulse Width WPWS + inf/NA 
   assert.equal(implLab2.timing.timingStatusText, 'All user specified timing constraints are met.');
 });
 
+// 14. v2025.3.0 Icarus Verilog WASM + Self-Hosted Surfer WASM Assets & Edge Cases
+await test('14. Icarus Verilog WASM (auto-VCD, watchdog, include, $readmemh, syntax errors) & Surfer WASM assets', async () => {
+  // 14a. Verify self-hosted vendor assets exist for both Icarus Verilog WASM and Surfer WASM
+  for (const rel of [
+    'public/vendor/iverilog/ivlpp.js',
+    'public/vendor/iverilog/ivlpp.wasm',
+    'public/vendor/iverilog/ivl.js',
+    'public/vendor/iverilog/ivl.wasm',
+    'public/vendor/iverilog/vvp.js',
+    'public/vendor/iverilog/vvp.wasm',
+    'public/vendor/surfer/index.html',
+    'public/vendor/surfer/integration.js',
+    'public/vendor/surfer/surfer.js',
+    'public/vendor/surfer/surfer_bg.wasm',
+  ]) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `Missing self-hosted WASM asset: ${rel}`);
+  }
+
+  // 14b. Auto-VCD + watchdog when testbench omits $dumpfile/$dumpvars/$finish + `include + $readmemh
+  const edgeRes = await runBehavioralSimulation({
+    files: [
+      { path: 'include/defs.vh', type: 'verilog', content: '`define WIDTH 8\n' },
+      { path: 'rom.hex', type: 'other', content: 'AA\n55\n' },
+      {
+        path: 'sim/tb_edge.v',
+        type: 'sim',
+        content: [
+          '`timescale 1ns/1ps',
+          '`include "defs.vh"',
+          'module tb_edge;',
+          '  reg clk = 0;',
+          '  reg [`WIDTH-1:0] mem [0:1];',
+          '  reg [`WIDTH-1:0] q = 0;',
+          '  always #5 clk = ~clk;',
+          '  initial begin',
+          '    $readmemh("rom.hex", mem);',
+          '    #12; q = mem[0] ^ mem[1];',
+          '    $display("EDGE_Q=%02h", q);',
+          '  end',
+          'endmodule',
+        ].join('\n'),
+      },
+    ],
+    simTop: 'tb_edge',
+    maxTimeNs: 100,
+    preferBackend: false,
+    simEngine: 'iverilog-wasm',
+  });
+  assert.equal(edgeRes.ok, true, 'Expected Icarus WASM edge-case sim to pass');
+  assert.equal(edgeRes.engine, 'iverilog-wasm');
+  assert.ok((edgeRes.consoleOutput || []).join('\n').includes('EDGE_Q=ff'), 'Expected $readmemh + `include output EDGE_Q=ff');
+  assert.ok(edgeRes.vcdText && edgeRes.vcdText.includes('$scope module tb_edge'), 'Expected auto-injected VCD output');
+  assert.ok((edgeRes.waveform?.signals?.length || 0) >= 2, 'Expected parsed VCD signals');
+
+  // 14c. Real syntax error must propagate directly from Icarus WASM (not hidden by JS fallback)
+  const errRes = await runBehavioralSimulation({
+    files: [{ path: 'sim/tb_bad.v', type: 'sim', content: 'module tb_bad; wire x = ; endmodule\n' }],
+    simTop: 'tb_bad',
+    preferBackend: false,
+    simEngine: 'auto',
+  });
+  assert.equal(errRes.ok, false, 'Expected syntax error to fail simulation');
+  assert.equal(errRes.engine, 'iverilog-wasm', 'Expected real Icarus WASM error without JS fallback masking');
+  assert.ok((errRes.messages || []).some((m) => m.severity === 'ERROR'), 'Expected structured ERROR diagnostic');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

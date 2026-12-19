@@ -1048,7 +1048,7 @@
                             </tr>
                             <tr>
                               <td>Simulator:</td>
-                              <td><span id="summary-simulator" class="summary-kv-val-link" data-flow-action="run-simulation">Dual IEEE-1364 / Icarus</span></td>
+                              <td><span id="summary-simulator" class="summary-kv-val-link" data-flow-action="run-simulation">Icarus Verilog (WASM / Native) + Surfer</span></td>
                             </tr>
                           </tbody>
                         </table>
@@ -1304,7 +1304,35 @@
 
               <!-- 4. WAVEFORM VIEWER PANEL (#panel-waveform) -->
               <div id="panel-waveform" class="workspace-panel" role="tabpanel" aria-labelledby="tab-btn-waveform">
-                <div id="waveform-mount"></div>
+                <div id="waveform-mode-bar" class="wf-mode-bar" role="toolbar" aria-label="Waveform Viewer &amp; Simulator Controls">
+                  <div class="wf-mode-bar-left">
+                    <div class="wf-mode-segmented" role="group" aria-label="Waveform Viewer Mode">
+                      <button type="button" id="btn-wf-mode-surfer" class="wf-mode-pill active" data-wf-mode="surfer" title="High-performance Rust/WASM Surfer Waveform Viewer">Surfer WASM</button>
+                      <button type="button" id="btn-wf-mode-classic" class="wf-mode-pill" data-wf-mode="classic" title="Built-in Vivado Classic Canvas Waveform Viewer">Vivado Classic</button>
+                    </div>
+                  </div>
+
+                  <div class="wf-mode-bar-mid">
+                    <label class="wf-engine-label" for="sim-engine-select">Simulator:</label>
+                    <select id="sim-engine-select" class="wf-engine-select" title="Select Verilog Simulation Engine">
+                      <option value="auto" selected>Auto (Icarus Verilog)</option>
+                      <option value="iverilog-wasm">Icarus Verilog (WASM)</option>
+                      <option value="builtin-js">Built-in JS (Fast)</option>
+                    </select>
+                    <span id="wf-engine-badge" class="wf-engine-badge">Engine: Icarus Verilog</span>
+                  </div>
+
+                  <div class="wf-mode-bar-right">
+                    <button type="button" id="btn-wf-surfer-fit" class="wf-tool-btn" title="Zoom to Fit Waveform">Zoom Fit</button>
+                    <button type="button" id="btn-wf-download-vcd" class="wf-tool-btn" title="Download IEEE-1364 .vcd Waveform File">Download .vcd</button>
+                    <button type="button" id="btn-wf-rerun-sim" class="wf-tool-btn wf-tool-btn-primary" title="Re-run Behavioral Simulation">Re-run Sim</button>
+                  </div>
+                </div>
+
+                <div class="wf-view-stack">
+                  <div id="surfer-waveform-mount" class="wf-mount-pane active"></div>
+                  <div id="waveform-mount" class="wf-mount-pane" hidden></div>
+                </div>
               </div>
 
               <!-- 5. I/O PIN PLANNER PANEL (#panel-io-planning) -->

@@ -33,6 +33,10 @@ import {
 import { VivadoSchematicViewer } from './schematic-viewer.js';
 import { VivadoWaveformViewer } from './waveform-viewer.js';
 import {
+  SurferWaveformViewer,
+  detectWebGL2Support,
+} from './surfer-waveform-viewer.js';
+import {
   VivadoPinPlanner,
   VivadoTclConsole,
   renderReportsPanel,
@@ -265,6 +269,10 @@ class VivadoWebStudioApp {
     this.schematicViewer = null;
     this.deviceViewer = null;
     this.waveformViewer = null;
+    this.surferViewer = null;
+    this.waveformMode = detectWebGL2Support() ? 'surfer' : 'classic';
+    this.simEnginePref = 'auto';
+    this._surferLoadedVcdRef = null;
     this.pinPlanner = null;
     this.tclConsole = null;
     this.virtualBoard = null;
@@ -748,6 +756,10 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this._surferLoadedVcdRef = null;
+    this.surferViewer?.clear?.();
+    this.waveformViewer?.clear?.();
+    this._updateWaveformEngineBadge('Engine: Icarus Verilog', 'neutral');
     this.runOutOfDate = false;
     this.messages = [];
     this.timingSnapshots = [];
@@ -899,17 +911,17 @@ class VivadoWebStudioApp {
       const eng = this.backendInfo.engines || {};
       const activeList = [
         eng.yosys ? 'Native Yosys' : 'Yosys WASM',
-        eng.iverilog ? 'Native Icarus' : 'JS IEEE-1364',
+        eng.iverilog ? 'Native Icarus' : 'Icarus WASM',
         eng.vivado ? '+Vivado CLI' : '',
       ].filter(Boolean).join(' • ');
       if (badgeEl) badgeEl.textContent = `Engine: Hybrid Server (${activeList})`;
       const simEl = $('summary-simulator');
-      if (simEl) simEl.textContent = eng.iverilog ? 'Icarus Verilog (Native) + JS Fallback' : 'IEEE-1364 Web Simulator';
+      if (simEl) simEl.textContent = 'Icarus Verilog (WASM / Native) + Surfer';
       this._connectWebSocket();
     } else {
       if (badgeEl) badgeEl.textContent = 'Engine: 100% Browser WebAssembly (Offline / GitHub Pages)';
       const simEl = $('summary-simulator');
-      if (simEl) simEl.textContent = 'IEEE-1364 Browser Simulator (WASM/JS)';
+      if (simEl) simEl.textContent = 'Icarus Verilog (WASM / Native) + Surfer';
     }
   }
 
@@ -944,6 +956,10 @@ class VivadoWebStudioApp {
     this.setTheme(saved);
   }
 
+  _isDarkTheme() {
+    return (document.documentElement.getAttribute('data-theme') || 'light') === 'dark';
+  }
+
   setTheme(theme) {
     const normalized = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', normalized);
@@ -953,6 +969,7 @@ class VivadoWebStudioApp {
     if (btn) {
       btn.textContent = normalized === 'dark' ? '☀ Light' : '☾ Dark';
     }
+    this.surferViewer?.setTheme?.(normalized === 'dark');
   }
 
   _isUiLayoutCustomized() {
@@ -1108,6 +1125,11 @@ class VivadoWebStudioApp {
 
     if (this.activeWorkspacePanel === 'panel-hardware') {
       requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+    } else if (this.activeWorkspacePanel === 'panel-waveform') {
+      requestAnimationFrame(() => {
+        if (this.waveformMode === 'surfer') this.surferViewer?.resize?.();
+        else this.waveformViewer?.resize?.();
+      });
     }
   }
 
@@ -1315,6 +1337,31 @@ class VivadoWebStudioApp {
       });
     }
 
+    const surferMount = $('surfer-waveform-mount');
+    if (surferMount) {
+      this.surferViewer = new SurferWaveformViewer(surferMount, {
+        surferUrl: 'vendor/surfer/index.html',
+        isDark: this._isDarkTheme(),
+        onReady: () => {
+          this.tclConsole?.print('INFO: [Waveform] Surfer WASM waveform viewer ready.', 'info');
+        },
+        onError: (msg) => {
+          const text = typeof msg === 'string' ? msg : (msg?.message || String(msg || 'Unknown Surfer viewer error'));
+          this.tclConsole?.print(`WARNING: [Waveform] Surfer viewer: ${text}`, 'warning');
+        },
+        onFallbackRequested: (reason) => {
+          const detail = reason ? ` (${reason})` : '';
+          this.tclConsole?.print(
+            `WARNING: [Waveform] Surfer WASM fallback requested${detail} — switching to Vivado Classic viewer.`,
+            'warning'
+          );
+          this._setStatusHint(`Surfer WASM unavailable${detail} — switched to Vivado Classic waveform viewer.`, 'warn');
+          this.setWaveformMode('classic', { silent: true });
+        },
+      });
+    }
+    this.setWaveformMode(this.waveformMode, { silent: true });
+
     const pinPlannerMount = $('pin-planner-mount');
     if (pinPlannerMount) {
       this.pinPlanner = new VivadoPinPlanner(pinPlannerMount, {
@@ -1429,6 +1476,108 @@ class VivadoWebStudioApp {
         });
       }
     }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Dual Waveform Viewer Mode (Surfer WASM + Vivado Classic) & Engine Helpers
+   * ------------------------------------------------------------------------ */
+  _formatSimEngineLabel(engine) {
+    const raw = String(engine || '').trim().toLowerCase();
+    if (raw === 'native-iverilog' || raw === 'iverilog-native' || raw === 'native') {
+      return 'Icarus Verilog (Native)';
+    }
+    if (raw === 'iverilog-wasm' || raw === 'wasm-iverilog' || raw === 'wasm') {
+      return 'Icarus Verilog (WASM)';
+    }
+    if (raw === 'builtin-behavioral-js' || raw === 'builtin-js' || raw === 'js') {
+      return 'Built-in JS';
+    }
+    return engine ? String(engine) : 'Icarus Verilog';
+  }
+
+  _updateWaveformEngineBadge(text, state = 'neutral') {
+    const badge = $('wf-engine-badge');
+    if (!badge) return;
+    badge.textContent = text;
+    badge.title = text;
+    badge.classList.remove('is-ok', 'is-running', 'is-warn', 'is-err');
+    if (state && state !== 'neutral') {
+      badge.classList.add(`is-${state}`);
+    }
+  }
+
+  _loadVcdIntoSurfer(simRes) {
+    if (!this.surferViewer || !simRes?.vcdText) return;
+    const topScope = simRes.simTop || this.project?.simTop || '';
+    const scopes = Array.isArray(simRes.waveform?.scopes) ? simRes.waveform.scopes : undefined;
+    const baseName = simRes.simTop || this.project?.simTop || this.project?.name || 'sim';
+    const filename = `${baseName}.vcd`;
+    this._surferLoadedVcdRef = simRes.vcdText;
+    this.surferViewer.loadVcd(simRes.vcdText, {
+      topScope,
+      scopes,
+      filename,
+      isDark: this._isDarkTheme(),
+    });
+  }
+
+  setWaveformMode(mode, { silent = false } = {}) {
+    const next = mode === 'classic' ? 'classic' : 'surfer';
+    this.waveformMode = next;
+
+    const surferBtn = $('btn-wf-mode-surfer');
+    const classicBtn = $('btn-wf-mode-classic');
+    const surferMount = $('surfer-waveform-mount');
+    const classicMount = $('waveform-mount');
+
+    surferBtn?.classList.toggle('active', next === 'surfer');
+    surferBtn?.setAttribute('aria-pressed', next === 'surfer' ? 'true' : 'false');
+    classicBtn?.classList.toggle('active', next === 'classic');
+    classicBtn?.setAttribute('aria-pressed', next === 'classic' ? 'true' : 'false');
+
+    if (surferMount) {
+      surferMount.hidden = next !== 'surfer';
+      surferMount.classList.toggle('active', next === 'surfer');
+    }
+    if (classicMount) {
+      classicMount.hidden = next !== 'classic';
+      classicMount.classList.toggle('active', next === 'classic');
+    }
+
+    if (next === 'surfer') {
+      this.surferViewer?.setTheme?.(this._isDarkTheme());
+      if (this.simResult?.vcdText && this._surferLoadedVcdRef !== this.simResult.vcdText) {
+        this._loadVcdIntoSurfer(this.simResult);
+      }
+      requestAnimationFrame(() => this.surferViewer?.resize?.());
+    } else {
+      requestAnimationFrame(() => this.waveformViewer?.resize?.());
+    }
+
+    if (!silent) {
+      this._setStatusHint(
+        next === 'surfer'
+          ? 'Waveform Viewer switched to Surfer WASM.'
+          : 'Waveform Viewer switched to Vivado Classic.'
+      );
+    }
+  }
+
+  _downloadCurrentVcd() {
+    if (!this.simResult?.vcdText) {
+      this.tclConsole?.print('WARNING: [Waveform] Run Behavioral Simulation first before downloading .vcd.', 'warning');
+      this._setStatusHint('Run Simulation first to generate a .vcd waveform file.', 'warn');
+      return;
+    }
+    const baseName = this.simResult.simTop || this.project?.simTop || this.project?.name || 'sim';
+    const filename = `${baseName}.vcd`;
+    if (this.waveformMode === 'surfer' && typeof this.surferViewer?.downloadVcd === 'function') {
+      this.surferViewer.downloadVcd(filename);
+    } else {
+      downloadTextFile(filename, this.simResult.vcdText, 'text/plain;charset=utf-8');
+    }
+    this.tclConsole?.print(`INFO: [Export] Downloaded IEEE-1364 waveform "${filename}".`, 'info');
+    this._setStatusHint(`Downloaded waveform file: ${filename}`);
   }
 
   /* --------------------------------------------------------------------------
@@ -1593,6 +1742,10 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.simResult = null;
+    this._surferLoadedVcdRef = null;
+    this.surferViewer?.clear?.();
+    this.waveformViewer?.clear?.();
+    this._updateWaveformEngineBadge('Engine: Icarus Verilog', 'neutral');
     this.runOutOfDate = false;
     this.messages = [];
     this.timingSnapshots = [];
@@ -3168,9 +3321,17 @@ class VivadoWebStudioApp {
     this._syncProjectTopModules({ log: true });
     this._renderSourcesTree();
     this.isBusy = true;
+    const engineSelectEl = $('sim-engine-select');
+    if (engineSelectEl && engineSelectEl.value) {
+      this.simEnginePref = engineSelectEl.value;
+    }
     this._updateTopStatusBadge('Running Simulation...', 'running');
+    this._updateWaveformEngineBadge('Running simulation...', 'running');
     this._setStatusHint('Compiling & running IEEE-1364 Behavioral Simulation...');
-    this.tclConsole?.print(`launch_simulation -simset sim_1 -top ${this.project.simTop || '(auto)'}`, 'info');
+    this.tclConsole?.print(
+      `launch_simulation -simset sim_1 -top ${this.project.simTop || '(auto)'} -engine ${this.simEnginePref}`,
+      'info'
+    );
 
     try {
       const simFiles = this.project.files.filter((f) => {
@@ -3182,11 +3343,27 @@ class VivadoWebStudioApp {
         simTop: this.project.simTop,
         maxTimeNs: 200000,
         preferBackend: this.backendInfo?.available === true,
+        simEngine: this.simEnginePref,
+        onProgress: (ev) => {
+          const msg = typeof ev === 'string' ? ev : (ev?.message || '');
+          if (!msg) return;
+          const badgeMsg = typeof ev === 'object' && typeof ev?.percent === 'number'
+            ? `Simulating ${ev.percent}%`
+            : msg.length > 32
+              ? `${msg.slice(0, 30)}…`
+              : msg;
+          this._updateTopStatusBadge(badgeMsg, 'running');
+          this._updateWaveformEngineBadge(msg, 'running');
+          this._setStatusHint(msg);
+        },
       });
 
       this.simResult = res;
+      const engineLabel = this._formatSimEngineLabel(res.engine);
+      const durationMs = Math.round(Number(res.durationMs) || 0);
       const logLines = [
-        `=== Behavioral Simulation (${res.engine}) — ${res.durationMs || 0} ms ===`,
+        `=== Behavioral Simulation (${engineLabel}) — ${durationMs} ms ===`,
+        ...(res.commandLine ? [`$ ${res.commandLine}`] : []),
         ...(res.consoleOutput || []),
       ].join('\n');
       this._appendCompilerLog(logLines, true);
@@ -3200,18 +3377,32 @@ class VivadoWebStudioApp {
 
       if (res.ok && (res.waveform || res.vcdText)) {
         const parsed = res.waveform || parseVcd(res.vcdText);
+        const sigCount = parsed?.signals?.length || 0;
         this.waveformViewer?.loadWaveform(parsed, res.vcdText || '');
+        this._surferLoadedVcdRef = null;
+        if (this.waveformMode === 'surfer' && res.vcdText) {
+          this._loadVcdIntoSurfer(res);
+        }
+        this._updateWaveformEngineBadge(
+          `Engine: ${engineLabel} • ${durationMs} ms • ${sigCount} sigs`,
+          'ok'
+        );
         this.activateWorkspacePanel('panel-waveform');
         this._updateContextBanner('simulation');
         this._updateTopStatusBadge('Simulation Complete', 'ok');
-        this._setStatusHint(`Simulation complete (${parsed?.signals?.length || 0} signals captured via ${res.engine}).`);
+        this._setStatusHint(
+          `Simulation complete (${sigCount} signals captured via ${engineLabel} in ${durationMs} ms).`,
+          'ok'
+        );
       } else {
+        this._updateWaveformEngineBadge(`Engine: ${engineLabel} (Failed)`, 'err');
         this._updateTopStatusBadge('Simulation Failed ✖', 'err');
         this.activateDockPanel('dock-messages');
         this.tclConsole?.print('ERROR: [Simulation] Simulation failed. Check Messages / Log.', 'error');
       }
       return res;
     } catch (err) {
+      this._updateWaveformEngineBadge('Engine: Simulation Error', 'err');
       this._updateTopStatusBadge('Simulation Error', 'err');
       this.tclConsole?.print(`ERROR: [Simulation] ${err?.message || err}`, 'error');
       return null;
@@ -4567,6 +4758,10 @@ class VivadoWebStudioApp {
       requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
     } else if (panelId === 'panel-waveform') {
       this._updateContextBanner('simulation');
+      requestAnimationFrame(() => {
+        if (this.waveformMode === 'surfer') this.surferViewer?.resize?.();
+        else this.waveformViewer?.resize?.();
+      });
     } else if (panelId === 'panel-device') {
       this._updateContextBanner('implemented');
       if (this.implResult) this.deviceViewer?.setImplementationResult?.(this.implResult);
@@ -4765,6 +4960,29 @@ class VivadoWebStudioApp {
 
     $('layout-preset-select')?.addEventListener('change', (e) => this.setLayoutPreset(e.target.value));
     $('theme-toggle-btn')?.addEventListener('click', () => this._executeMenuCommand('toggle-theme'));
+
+    // Dual Waveform Viewer & Simulator Toolbar (#waveform-mode-bar)
+    $('btn-wf-mode-surfer')?.addEventListener('click', () => this.setWaveformMode('surfer'));
+    $('btn-wf-mode-classic')?.addEventListener('click', () => this.setWaveformMode('classic'));
+    $('sim-engine-select')?.addEventListener('change', (e) => {
+      this.simEnginePref = e.target?.value || 'auto';
+      if (!this.simResult) {
+        const previewLabel = this.simEnginePref === 'auto'
+          ? 'Icarus Verilog'
+          : this._formatSimEngineLabel(this.simEnginePref);
+        this._updateWaveformEngineBadge(`Engine: ${previewLabel}`, 'neutral');
+      }
+      this._setStatusHint(`Simulation engine set to: ${e.target?.selectedOptions?.[0]?.textContent || this.simEnginePref}`);
+    });
+    $('btn-wf-surfer-fit')?.addEventListener('click', () => {
+      if (this.waveformMode === 'surfer') {
+        this.surferViewer?.zoomToFit?.();
+      } else {
+        this.waveformViewer?.zoomFit?.();
+      }
+    });
+    $('btn-wf-download-vcd')?.addEventListener('click', () => this._downloadCurrentVcd());
+    $('btn-wf-rerun-sim')?.addEventListener('click', () => this.runSimulationFlow());
 
     // Quick Access command runner
     const qa = $('quick-access-input');
@@ -5046,6 +5264,11 @@ class VivadoWebStudioApp {
           }
           if (this.activeWorkspacePanel === 'panel-hardware') {
             requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+          } else if (this.activeWorkspacePanel === 'panel-waveform') {
+            requestAnimationFrame(() => {
+              if (this.waveformMode === 'surfer') this.surferViewer?.resize?.();
+              else this.waveformViewer?.resize?.();
+            });
           }
         };
         window.addEventListener('pointermove', onMove);

@@ -5,9 +5,11 @@
  * Universal ES Module (zero DOM dependency — runs identically in Browser & Node.js):
  *  - parseVcd(vcdText): Full IEEE-1364 VCD parser for VivadoWaveformViewer
  *  - serializeVcd(simResult): Standards-compliant IEEE-1364 .vcd serializer
- *  - runBehavioralSimulation({ files, simTop, maxCycles, maxTimeNs, preferBackend }):
- *      Checks /api/health -> /api/simulate in Browser when native iverilog/xsim is available,
- *      otherwise executes our 100% Pure-JS 4-state (0/1/x/z) IEEE-1364 Event-Driven Simulator.
+ *  - runBehavioralSimulation({ files, simTop, maxCycles, maxTimeNs, preferBackend, simEngine, onProgress }):
+ *      3-tier engine selection:
+ *        Tier 1: Backend `/api/simulate` when in Browser and native iverilog/xsim is available
+ *        Tier 2: Real Icarus Verilog WebAssembly (`ivlpp.wasm` -> `ivl.wasm` -> `vvp.wasm`)
+ *        Tier 3: Built-in 100% Pure-JS 4-state (0/1/x/z) IEEE-1364 Event-Driven Simulator fallback
  */
 
 // ============================================================================
@@ -5104,28 +5106,51 @@ async function checkNativeSimBackend() {
   }
 }
 
+let _icarusWasmModulePromise = null;
+
+async function loadIcarusWasmModule() {
+  if (!_icarusWasmModulePromise) {
+    _icarusWasmModulePromise = import('./iverilog-sim.js').catch((err) => {
+      _icarusWasmModulePromise = null;
+      throw err;
+    });
+  }
+  return _icarusWasmModulePromise;
+}
+
 /**
- * Run IEEE-1364 Behavioral Simulation (Browser + Node universal ES module).
+ * Run IEEE-1364 / SystemVerilog-2012 Behavioral Simulation (Browser + Node universal ES module).
  *
- * When in Browser and `preferBackend !== false`, probes `/api/health` (1.5s timeout) and delegates
- * to `/api/simulate` if native `iverilog` or `xsim` is online; otherwise executes our built-in
- * Pure-JS 4-State IEEE-1364 Event-Driven Verilog Simulator!
+ * 3-Tier Engine Selection (`simEngine = 'auto'`):
+ *   1. Tier 1: Backend `/api/simulate` when in Browser, `preferBackend !== false`, and native `iverilog`/`xsim` is online
+ *   2. Tier 2: Real Icarus Verilog WebAssembly (`./iverilog-sim.js` -> `ivlpp.wasm` + `ivl.wasm` + `vvp.wasm`)
+ *   3. Tier 3: Built-in Pure-JS 4-State IEEE-1364 Event-Driven Simulator (`builtin-behavioral-js`), used when
+ *              `simEngine === 'builtin-js'` or if Icarus WASM fails to load/initialize.
+ *
+ * Note: Real Verilog syntax/compile errors reported by Icarus WASM are returned directly (never masked by JS fallback).
  */
 export async function runBehavioralSimulation({
   files = [],
   simTop = '',
   maxCycles = 50000,
   maxTimeNs = 100000,
-  preferBackend = true
+  preferBackend = true,
+  simEngine = 'auto',
+  timeoutMs = 15000,
+  onProgress = null
 } = {}) {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const elapsedMs = () => Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime);
+  const requestedEngine = String(simEngine || 'auto').trim().toLowerCase();
+  const forceBuiltinJs = requestedEngine === 'builtin-js' || requestedEngine === 'builtin-behavioral-js' || requestedEngine === 'js';
+  const forceIcarusWasm = requestedEngine === 'iverilog-wasm' || requestedEngine === 'wasm';
 
-  // 1. Optional Browser native backend fast-path
-  if (preferBackend !== false && typeof window !== 'undefined' && typeof fetch === 'function') {
+  // Tier 1: Optional Browser native backend fast-path (native iverilog / xsim)
+  if (!forceBuiltinJs && !forceIcarusWasm && preferBackend !== false && typeof window !== 'undefined' && typeof fetch === 'function') {
     const backendHasNative = await checkNativeSimBackend();
     if (backendHasNative) {
       try {
+        onProgress?.({ stage: 'simulate', engine: 'native-iverilog', message: 'Running native backend simulator (/api/simulate)...' });
         const res = await fetch('/api/simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5141,12 +5166,73 @@ export async function runBehavioralSimulation({
           }
         }
       } catch {
-        // Fall through cleanly to built-in Pure-JS IEEE-1364 simulator
+        // Fall through cleanly to Tier 2 (Icarus Verilog WASM)
       }
     }
   }
 
-  // 2. Built-in Pure-JS 4-State IEEE-1364 Event-Driven Simulator
+  // Tier 2: Real Icarus Verilog WebAssembly (ivlpp.wasm -> ivl.wasm -> vvp.wasm)
+  if (!forceBuiltinJs) {
+    try {
+      const icarusMod = await loadIcarusWasmModule();
+      if (icarusMod && typeof icarusMod.runIcarusWasmSimulation === 'function') {
+        const wasmRes = await icarusMod.runIcarusWasmSimulation({
+          files,
+          simTop,
+          maxTimeNs,
+          timeoutMs,
+          onProgress,
+          parseVcd
+        });
+        if (wasmRes) {
+          // Only fall back to Pure-JS if WASM itself failed to load/initialize AND caller is in 'auto' mode.
+          // Real Verilog syntax/elaboration/runtime errors from Icarus MUST be surfaced directly!
+          if (!wasmRes.wasmLoadFailed || forceIcarusWasm) {
+            if (wasmRes.vcdText && (!wasmRes.waveform || !Array.isArray(wasmRes.waveform.signals))) {
+              wasmRes.waveform = parseVcd(wasmRes.vcdText);
+            }
+            return wasmRes;
+          }
+        }
+      } else if (forceIcarusWasm) {
+        return {
+          ok: false,
+          engine: 'iverilog-wasm',
+          simTop: stripBom(simTop || '').trim(),
+          vcdText: '',
+          waveform: null,
+          consoleOutput: [],
+          messages: [{
+            severity: 'ERROR',
+            code: 'XSIM 43-3001',
+            message: 'Icarus Verilog WASM engine module is unavailable.'
+          }],
+          durationMs: elapsedMs()
+        };
+      }
+    } catch (wasmErr) {
+      if (forceIcarusWasm) {
+        return {
+          ok: false,
+          engine: 'iverilog-wasm',
+          simTop: stripBom(simTop || '').trim(),
+          vcdText: '',
+          waveform: null,
+          consoleOutput: [],
+          messages: [{
+            severity: 'ERROR',
+            code: 'XSIM 43-3001',
+            message: `Icarus Verilog WASM failed to initialize: ${wasmErr?.message || String(wasmErr)}`
+          }],
+          durationMs: elapsedMs()
+        };
+      }
+      // Fall through cleanly to Tier 3 (built-in Pure-JS IEEE-1364 simulator)
+    }
+  }
+
+  // Tier 3: Built-in Pure-JS 4-State IEEE-1364 Event-Driven Simulator
+  onProgress?.({ stage: 'simulate', engine: 'builtin-behavioral-js', message: 'Running built-in IEEE-1364 Pure-JS behavioral simulator...' });
   try {
     const normalized = normalizeFiles(files);
     const hdlFiles = normalized.filter((f) => f.type !== 'xdc');
