@@ -18,6 +18,7 @@ import {
   detectBackend,
   runLinter,
   runFullSynthesis,
+  generateVerilogNetlistFromYosysJson,
 } from '../core/yosys-compile.js';
 import { Basys3JitSimulator } from '../core/jit-sim-engine.js';
 import {
@@ -89,8 +90,8 @@ const DEFAULT_UI_LAYOUT = {
   hiddenDock: false,
   sourcesRight: false,
 };
-const ALL_SOURCE_GROUP_KEYS = ['design', 'ip', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
-const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|txt|xci|veo)$/i;
+const ALL_SOURCE_GROUP_KEYS = ['design', 'ip', 'mem', 'constraints', 'sim', 'compile', 'lib_default', 'lib_constrs'];
+const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|coe|txt|xci|veo)$/i;
 const DEFERRED_DRC_NOTE = '[Deferred to Bitstream] Assign PACKAGE_PIN & LVCMOS33 in .xdc before Implementation / Programming Basys 3 board.';
 
 /* ----------------------------------------------------------------------------
@@ -163,6 +164,7 @@ function getFileCategory(file) {
   const lower = String(file?.path || '').toLowerCase();
   if (file?.type === 'ip' || lower.endsWith('.xci')) return 'ip';
   if (file?.type === 'ip_template' || lower.endsWith('.veo')) return 'ip_template';
+  if (file?.type === 'mem' || /\.(mem|hex|coe)$/i.test(lower)) return 'mem';
   if (file?.type === 'xdc' || lower.endsWith('.xdc')) return 'xdc';
   if (file?.type === 'sim' || /(^|\/)(sim\/|tb_)/i.test(lower)) return 'sim';
   return 'verilog';
@@ -172,6 +174,7 @@ function detectImportCategory(fileName) {
   const lower = String(fileName || '').toLowerCase();
   if (lower.endsWith('.xci')) return 'ip';
   if (lower.endsWith('.veo')) return 'ip_template';
+  if (/\.(mem|hex|coe)$/i.test(lower)) return 'mem';
   if (lower.endsWith('.xdc')) return 'xdc';
   if (/(^|\/)(sim\/|tb_)|_tb\.|testbench/i.test(lower)) return 'sim';
   return 'verilog';
@@ -289,6 +292,8 @@ class VivadoWebStudioApp {
     this.surferViewer = null;
     this.waveformMode = detectWebGL2Support() ? 'surfer' : 'classic';
     this.simEnginePref = 'auto';
+    this.currentSimMode = 'behavioral';
+    this.simForcedSignals = [];
     this._surferLoadedVcdRef = null;
     this.pinPlanner = null;
     this.tclConsole = null;
@@ -566,7 +571,7 @@ class VivadoWebStudioApp {
     const relevant = (proj.files || [])
       .filter((f) => {
         const cat = getFileCategory(f);
-        return cat === 'verilog' || cat === 'xdc';
+        return cat === 'verilog' || cat === 'xdc' || cat === 'mem';
       })
       .slice()
       .sort((a, b) => String(a.path || '').localeCompare(String(b.path || '')));
@@ -2410,6 +2415,7 @@ class VivadoWebStudioApp {
       const c = getFileCategory(f);
       return c === 'ip' || c === 'ip_template';
     });
+    const memFiles = this.project.files.filter((f) => getFileCategory(f) === 'mem');
     const xdcFiles = this.project.files.filter((f) => getFileCategory(f) === 'xdc');
     const simFiles = this.project.files.filter((f) => getFileCategory(f) === 'sim');
 
@@ -2453,7 +2459,7 @@ class VivadoWebStudioApp {
 
     let html = '';
     if (this.sourcesView === 'compile-order') {
-      const ordered = [...designFiles, ...xdcFiles, ...simFiles];
+      const ordered = [...designFiles, ...memFiles, ...xdcFiles, ...simFiles];
       html = makeGroup(
         'compile',
         'Compile Order (Synthesis & Simulation)',
@@ -2464,8 +2470,11 @@ class VivadoWebStudioApp {
       html = makeGroup(
         'lib_default',
         'xil_defaultlib',
-        designFiles.length + simFiles.length,
-        [...designFiles, ...simFiles].map((f) => renderFileRow(f, '📄', getFileCategory(f) === 'sim' ? 'SIM' : 'SYNTH')).join('')
+        designFiles.length + memFiles.length + simFiles.length,
+        [...designFiles, ...memFiles, ...simFiles].map((f) => {
+          const cat = getFileCategory(f);
+          return renderFileRow(f, cat === 'mem' ? '💾' : '📄', cat === 'sim' ? 'SIM' : cat === 'mem' ? 'MEM' : 'SYNTH');
+        }).join('')
       ) + makeGroup(
         'lib_constrs',
         'constrs_1',
@@ -2539,9 +2548,12 @@ class VivadoWebStudioApp {
           </div>`;
       }).join('');
 
+      const memRows = memFiles.map((f) => renderFileRow(f, '💾', 'MEM')).join('');
+
       html =
         makeGroup('design', 'Design Sources', designFiles.length, designRows) +
         (ipFiles.length > 0 ? makeGroup('ip', 'IP Sources (.xci / .veo)', ipFiles.length, ipRows) : '') +
+        (memFiles.length > 0 ? makeGroup('mem', 'Memory Init (.mem / .hex / .coe)', memFiles.length, memRows) : '') +
         makeGroup('constraints', 'Constraints (constrs_1)', xdcFiles.length, xdcRows) +
         makeGroup('sim', 'Simulation Sources (sim_1)', simFiles.length, simRows);
     }
@@ -2895,7 +2907,7 @@ class VivadoWebStudioApp {
         );
       } else {
         const cleanBase = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
-        const prefix = category === 'sim' ? 'sim/' : 'src/';
+        const prefix = category === 'sim' ? 'sim/' : category === 'mem' ? 'mem/' : 'src/';
         const targetPath = cleanBase.includes('/') ? cleanBase : prefix + cleanBase;
 
         const existing = this.project.files.find((f) => f.path === targetPath);
@@ -2922,7 +2934,7 @@ class VivadoWebStudioApp {
 
     if (skippedNames.length > 0) {
       this.tclConsole?.print(
-        `WARNING: [Import] Skipped unsupported file(s): ${skippedNames.join(', ')} (supported: .v, .sv, .vh, .xdc, .mem, .hex, .txt).`,
+        `WARNING: [Import] Skipped unsupported file(s): ${skippedNames.join(', ')} (supported: .v, .sv, .vh, .xdc, .mem, .hex, .coe, .txt).`,
         'warning'
       );
     }
@@ -3691,35 +3703,303 @@ class VivadoWebStudioApp {
     }
   }
 
-  async runSimulationFlow() {
+  _formatSimModeMeta(simMode = 'behavioral') {
+    switch (simMode) {
+      case 'post-synth-func':
+        return {
+          mode: 'post-synth-func',
+          badge: 'Post-Synth Func',
+          title: 'Post-Synthesis Functional Simulation',
+          tclFlag: '-mode post-synthesis -type functional',
+        };
+      case 'post-impl-func':
+        return {
+          mode: 'post-impl-func',
+          badge: 'Post-Impl Func',
+          title: 'Post-Implementation Functional Simulation',
+          tclFlag: '-mode post-implementation -type functional',
+        };
+      case 'post-impl-timing':
+        return {
+          mode: 'post-impl-timing',
+          badge: 'Post-Impl Timing',
+          title: 'Post-Implementation Timing Simulation',
+          tclFlag: '-mode post-implementation -type timing',
+        };
+      default:
+        return {
+          mode: 'behavioral',
+          badge: 'Behavioral',
+          title: 'Behavioral Simulation',
+          tclFlag: '-mode behavioral',
+        };
+    }
+  }
+
+  _updateSimModeBadge(simMode = this.currentSimMode) {
+    const meta = this._formatSimModeMeta(simMode);
+    const el = $('wf-sim-mode-badge');
+    if (!el) return;
+    el.textContent = meta.badge;
+    el.title = `Active Vivado Simulation Mode: ${meta.title}`;
+    el.className = `wf-sim-mode-badge mode-${meta.mode}`;
+  }
+
+  _updateForceSignalsBadge() {
+    const badge = $('wf-xsim-force-count');
+    if (!badge) return;
+    const count = Array.isArray(this.simForcedSignals) ? this.simForcedSignals.length : 0;
+    badge.textContent = String(count);
+    badge.hidden = count === 0;
+  }
+
+  _openForceSignalModal() {
+    const draftForces = (this.simForcedSignals || []).map((f) => ({ ...f }));
+    const parsedWf = this.simResult?.waveform || (this.simResult?.vcdText ? parseVcd(this.simResult.vcdText) : null);
+    const knownSignals = (parsedWf?.signals || []).map((s) => s.fullName || s.name).filter(Boolean);
+    const datalistOpts = knownSignals.map((n) => `<option value="${escapeHtml(n)}"></option>`).join('');
+
+    this._openModal(
+      'Vivado xsim — Force Signal (add_force)',
+      `
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div style="font-size:11.5px;color:var(--viv-text-secondary);">
+            Force a constant value or periodic clock onto a simulation signal (re-runs ${escapeHtml(this._formatSimModeMeta(this.currentSimMode).title)}).
+          </div>
+          <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:8px;">
+            <label style="font-size:11.5px;">Signal Path:
+              <input id="xsim-force-path" list="xsim-known-signals" type="text" placeholder="e.g. tb_top.rst or uut.sw" style="width:100%;margin-top:3px;padding:4px 6px;font-family:var(--viv-font-mono);" />
+              <datalist id="xsim-known-signals">${datalistOpts}</datalist>
+            </label>
+            <label style="font-size:11.5px;">Force Type:
+              <select id="xsim-force-kind" style="width:100%;margin-top:3px;padding:4px 6px;">
+                <option value="constant">Force Constant</option>
+                <option value="clock">Force Clock</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;">
+            <label style="font-size:11.5px;">Value (e.g. 0, 1, 8'hA5):
+              <input id="xsim-force-val" type="text" value="1" style="width:100%;margin-top:3px;padding:4px 6px;font-family:var(--viv-font-mono);" />
+            </label>
+            <label id="xsim-force-period-wrap" style="font-size:11.5px;display:none;">Clock Period (ns):
+              <input id="xsim-force-period" type="number" value="10" min="2" max="100000" step="2" style="width:100%;margin-top:3px;padding:4px 6px;font-family:var(--viv-font-mono);" />
+            </label>
+            <button type="button" id="btn-xsim-force-add" class="vivado-btn" style="height:27px;">+ Add Force</button>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:600;color:var(--viv-text-secondary);margin-bottom:4px;">Active Forced Signals</div>
+            <div id="xsim-force-list" class="wf-force-list"></div>
+          </div>
+        </div>
+      `,
+      [
+        {
+          label: 'Clear All',
+          onClick: () => {
+            draftForces.length = 0;
+            renderForceList();
+            return true;
+          },
+        },
+        { label: 'Cancel' },
+        {
+          label: 'Apply & Re-run Sim',
+          primary: true,
+          onClick: () => {
+            this.simForcedSignals = draftForces.map((f) => ({ ...f }));
+            this._updateForceSignalsBadge();
+            for (const f of this.simForcedSignals) {
+              const cmd = f.kind === 'clock'
+                ? `add_force {${f.path}} -radix bin {0 0ns} {1 ${Math.max(1, Math.round((Number(f.periodNs) || 10) / 2))}ns} -repeat_every ${Number(f.periodNs) || 10}ns`
+                : `add_force {${f.path}} -radix hex {${f.value}}`;
+              this.tclConsole?.print(cmd, 'info');
+            }
+            const rt = Number($('wf-xsim-runtime-input')?.value);
+            this.runSimulationFlow({
+              simMode: this.currentSimMode,
+              runTimeNs: Number.isFinite(rt) && rt > 0 ? rt : null,
+              forcedSignals: this.simForcedSignals,
+            });
+            return false;
+          },
+        },
+      ]
+    );
+
+    const pathInput = $('xsim-force-path');
+    const kindSel = $('xsim-force-kind');
+    const valInput = $('xsim-force-val');
+    const periodWrap = $('xsim-force-period-wrap');
+    const periodInput = $('xsim-force-period');
+    const listEl = $('xsim-force-list');
+
+    const renderForceList = () => {
+      if (!listEl) return;
+      if (draftForces.length === 0) {
+        listEl.innerHTML = '<div style="font-size:11px;color:var(--viv-text-muted);font-style:italic;padding:4px;">No active forced signals.</div>';
+        return;
+      }
+      listEl.innerHTML = draftForces
+        .map(
+          (f, i) => `
+          <div class="wf-force-row">
+            <span class="mono">
+              <strong>${escapeHtml(f.path)}</strong>
+              &nbsp;=&nbsp;${f.kind === 'clock' ? `CLOCK (${escapeHtml(f.periodNs)} ns)` : escapeHtml(f.value)}
+            </span>
+            <button type="button" class="mini-icon-btn" data-remove-force="${i}" title="Remove force">&times;</button>
+          </div>`
+        )
+        .join('');
+      listEl.querySelectorAll('[data-remove-force]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-remove-force'));
+          if (idx >= 0 && idx < draftForces.length) {
+            draftForces.splice(idx, 1);
+            renderForceList();
+          }
+        });
+      });
+    };
+
+    kindSel?.addEventListener('change', () => {
+      const isClk = kindSel.value === 'clock';
+      if (periodWrap) periodWrap.style.display = isClk ? 'block' : 'none';
+      if (valInput && isClk) valInput.value = '0/1';
+      else if (valInput && valInput.value === '0/1') valInput.value = '1';
+    });
+
+    $('btn-xsim-force-add')?.addEventListener('click', () => {
+      const path = (pathInput?.value || '').trim();
+      if (!path) {
+        pathInput?.focus();
+        return;
+      }
+      const kind = kindSel?.value === 'clock' ? 'clock' : 'constant';
+      const value = (valInput?.value || '1').trim();
+      const periodNs = Math.max(2, Number(periodInput?.value) || 10);
+      const existingIdx = draftForces.findIndex((f) => f.path === path);
+      const entry = { path, kind, value, periodNs };
+      if (existingIdx >= 0) draftForces[existingIdx] = entry;
+      else draftForces.push(entry);
+      if (pathInput) pathInput.value = '';
+      renderForceList();
+    });
+
+    renderForceList();
+  }
+
+  _saveWcfgFile() {
+    const baseName = `${this.project?.name || 'waveform'}_${this.currentSimMode || 'behavioral'}`;
+    if (typeof this.waveformViewer?.exportWcfgXml !== 'function') {
+      this.tclConsole?.print('WARNING: [Waveform] .wcfg export is unavailable in this viewer build.', 'warning');
+      return;
+    }
+    const xml = this.waveformViewer.exportWcfgXml(baseName);
+    if (!xml) {
+      this.tclConsole?.print('WARNING: [Waveform] No waveform configuration to save. Run a simulation first.', 'warning');
+      return;
+    }
+    const filename = `${baseName}.wcfg`;
+    downloadTextFile(filename, xml, 'application/xml;charset=utf-8');
+    this.tclConsole?.print(`save_wave_config {${filename}}`, 'info');
+    this._setStatusHint(`Saved Vivado waveform configuration: ${filename}`, 'ok');
+  }
+
+  async _loadWcfgFile(file) {
+    if (!file) return;
+    try {
+      const xmlText = await file.text();
+      if (typeof this.waveformViewer?.importWcfgXml !== 'function') {
+        this.tclConsole?.print('WARNING: [Waveform] .wcfg import is unavailable in this viewer build.', 'warning');
+        return;
+      }
+      const ok = this.waveformViewer.importWcfgXml(xmlText);
+      if (this.waveformMode !== 'classic') {
+        this.setWaveformMode('classic');
+      }
+      this.tclConsole?.print(`open_wave_config {${file.name}}`, 'info');
+      this._setStatusHint(
+        ok === false
+          ? `Loaded ${file.name} with warnings — verify signal names match active simulation.`
+          : `Loaded Vivado waveform configuration: ${file.name}`,
+        ok === false ? 'warn' : 'ok'
+      );
+    } catch (err) {
+      this.tclConsole?.print(`ERROR: [Waveform] Failed to load .wcfg "${file.name}": ${err?.message || err}`, 'error');
+    }
+  }
+
+  async runSimulationFlow({ simMode = 'behavioral', runTimeNs = null, forcedSignals = null } = {}) {
     if (this.isBusy || !this.project) return null;
+    const modeMeta = this._formatSimModeMeta(simMode);
+    const activeMode = modeMeta.mode;
+    this.currentSimMode = activeMode;
+    if (forcedSignals !== null) {
+      this.simForcedSignals = Array.isArray(forcedSignals) ? forcedSignals : [];
+    }
+    this._updateSimModeBadge(activeMode);
+    this._updateForceSignalsBadge();
+
     this._syncProjectTopModules({ log: true });
     this._renderSourcesTree();
+
+    // Generate post-synthesis / post-implementation structural netlist when requested
+    let netlistVerilog = null;
+    if (activeMode === 'post-synth-func') {
+      if (!this.synthesisResult?.ok || this.runOutOfDate) {
+        this.tclConsole?.print('INFO: [Sim] Running Synthesis before Post-Synthesis Functional Simulation...', 'info');
+        const synthRes = await this.runSynthesisFlow({ switchToSchematic: false });
+        if (!synthRes?.ok) return null;
+      }
+      const topMod = this.synthesisResult?.topModule || this.project.topModule;
+      netlistVerilog = generateVerilogNetlistFromYosysJson(this.synthesisResult?.xc7Json, topMod, {
+        includeTimingDelays: false,
+      });
+    } else if (activeMode === 'post-impl-func' || activeMode === 'post-impl-timing') {
+      if (!this.implComplete || !this.implResult?.ok || this.runOutOfDate) {
+        this.tclConsole?.print(`INFO: [Sim] Running Implementation before ${modeMeta.title}...`, 'info');
+        const implOk = await this.runImplementationFlow({ openDeviceView: false });
+        if (!implOk) return null;
+      }
+      const topMod = this.synthesisResult?.topModule || this.project.topModule;
+      netlistVerilog = generateVerilogNetlistFromYosysJson(this.synthesisResult?.xc7Json, topMod, {
+        implResult: this.implResult,
+        includeTimingDelays: activeMode === 'post-impl-timing',
+      });
+    }
+
     this.isBusy = true;
     const engineSelectEl = $('sim-engine-select');
     if (engineSelectEl && engineSelectEl.value) {
       this.simEnginePref = engineSelectEl.value;
     }
-    this._updateTopStatusBadge('Running Simulation...', 'running');
-    this._updateWaveformEngineBadge('Running simulation...', 'running');
-    this._setStatusHint('Compiling & running IEEE-1364 Behavioral Simulation...');
+    this._updateTopStatusBadge(`Running ${modeMeta.badge}...`, 'running');
+    this._updateWaveformEngineBadge(`Running ${modeMeta.badge}...`, 'running');
+    this._setStatusHint(`Compiling & running ${modeMeta.title}...`);
+    const explicitRunNs = Number(runTimeNs) > 0 ? Math.round(Number(runTimeNs)) : null;
     this.tclConsole?.print(
-      `launch_simulation -simset sim_1 -top ${this.project.simTop || '(auto)'} -engine ${this.simEnginePref}`,
+      `launch_simulation -simset sim_1 ${modeMeta.tclFlag} -top ${this.project.simTop || '(auto)'} -engine ${this.simEnginePref}${explicitRunNs ? ` -runtime ${explicitRunNs}ns` : ''}`,
       'info'
     );
 
     try {
       const simFiles = this.project.files.filter((f) => {
         const cat = getFileCategory(f);
-        return cat === 'verilog' || cat === 'sim';
+        return cat === 'verilog' || cat === 'sim' || cat === 'mem';
       });
-      const simRuntimeNs = Number(this.project?.settings?.simulation?.runtimeNs) || 200000;
+      const simRuntimeNs = explicitRunNs || Number(this.project?.settings?.simulation?.runtimeNs) || 200000;
       const res = await runBehavioralSimulation({
         files: simFiles,
         simTop: this.project.simTop,
         maxTimeNs: simRuntimeNs,
+        runTimeNs: explicitRunNs || undefined,
         preferBackend: this.backendInfo?.available === true,
         simEngine: this.simEnginePref,
+        simMode: activeMode,
+        netlistVerilog,
+        forcedSignals: this.simForcedSignals,
         onProgress: (ev) => {
           const msg = typeof ev === 'string' ? ev : (ev?.message || '');
           if (!msg) return;
@@ -3738,7 +4018,7 @@ class VivadoWebStudioApp {
       const engineLabel = this._formatSimEngineLabel(res.engine);
       const durationMs = Math.round(Number(res.durationMs) || 0);
       const logLines = [
-        `=== Behavioral Simulation (${engineLabel}) — ${durationMs} ms ===`,
+        `=== ${modeMeta.title} (${engineLabel}) — ${durationMs} ms ===`,
         ...(res.commandLine ? [`$ ${res.commandLine}`] : []),
         ...(res.consoleOutput || []),
       ].join('\n');
@@ -3759,22 +4039,23 @@ class VivadoWebStudioApp {
         if (this.waveformMode === 'surfer' && res.vcdText) {
           this._loadVcdIntoSurfer(res);
         }
+        this._updateSimModeBadge(activeMode);
         this._updateWaveformEngineBadge(
           `Engine: ${engineLabel} • ${durationMs} ms • ${sigCount} sigs`,
           'ok'
         );
         this.activateWorkspacePanel('panel-waveform');
         this._updateContextBanner('simulation');
-        this._updateTopStatusBadge('Simulation Complete', 'ok');
+        this._updateTopStatusBadge(`${modeMeta.badge} Complete`, 'ok');
         this._setStatusHint(
-          `Simulation complete (${sigCount} signals captured via ${engineLabel} in ${durationMs} ms).`,
+          `${modeMeta.title} complete (${sigCount} signals captured via ${engineLabel} in ${durationMs} ms).`,
           'ok'
         );
       } else {
         this._updateWaveformEngineBadge(`Engine: ${engineLabel} (Failed)`, 'err');
         this._updateTopStatusBadge('Simulation Failed ✖', 'err');
         this.activateDockPanel('dock-messages');
-        this.tclConsole?.print('ERROR: [Simulation] Simulation failed. Check Messages / Log.', 'error');
+        this.tclConsole?.print(`ERROR: [Simulation] ${modeMeta.title} failed. Check Messages / Log.`, 'error');
       }
       return res;
     } catch (err) {
@@ -3799,11 +4080,15 @@ class VivadoWebStudioApp {
     this.tclConsole?.print(`launch_runs synth_1 -part ${BASYS3_PART.part} -top ${this.project.topModule} -strategy "${synthStrat}"`, 'info');
 
     try {
-      const designFiles = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
+      const designFiles = this.project.files.filter((f) => {
+        const cat = getFileCategory(f);
+        return cat === 'verilog' || cat === 'mem';
+      });
       const xdcText = this._getProjectXdcText();
       const res = await runFullSynthesis(designFiles, xdcText, {
         topModule: this.project.topModule,
         preferBackend: this.backendInfo?.available === true,
+        settings: this.project.settings,
         onProgress: (ev) => {
           if (!ev?.message) return;
           if (ev.stage === 'fetch' && typeof ev.percent === 'number') {
@@ -3922,6 +4207,7 @@ class VivadoWebStudioApp {
     // Run real deterministic Artix-7 opt_design -> place_design -> route_design
     // Matching AMD Vivado 2025.2 Desktop, unconstrained I/O ports are temporarily auto-placed with WARNING
     // and NEVER block Run Implementation (blocking DRC NSTD-1/UCIO-1 happens at Generate Bitstream).
+    const vcdText = this.simResult?.vcdText || '';
     const implRes = runArtix7Implementation({
       xc7Json: this.synthesisResult.xc7Json,
       rtlJson: this.synthesisResult.rtlJson,
@@ -3930,6 +4216,8 @@ class VivadoWebStudioApp {
       xdcText,
       parsedXdc,
       synthesisResult: this.synthesisResult,
+      settings: this.project.settings,
+      vcdText,
     });
 
     this.implResult = implRes;
@@ -4779,20 +5067,26 @@ class VivadoWebStudioApp {
 
   _openAddSourceModal(initialTab = 'import', defaultCategory = 'verilog') {
     const startTab = initialTab === 'create' ? 'create' : 'import';
-    const validCat = ['verilog', 'sim', 'xdc'].includes(defaultCategory) ? defaultCategory : 'verilog';
+    const validCat = ['verilog', 'sim', 'xdc', 'mem'].includes(defaultCategory) ? defaultCategory : 'verilog';
     const defaultNameForCat = (cat) => (
-      cat === 'xdc' ? 'custom.xdc' : cat === 'sim' ? 'tb_my_module.v' : 'my_module.v'
+      cat === 'xdc'
+        ? 'custom.xdc'
+        : cat === 'sim'
+          ? 'tb_my_module.v'
+          : cat === 'mem'
+            ? 'rom_init.mem'
+            : 'my_module.v'
     );
 
     let activeTab = startTab;
     const stagedFiles = [];
 
     const modal = this._openModal(
-      'Add Sources — Import Local Files or Create New HDL / XDC',
+      'Add Sources — Import Local Files or Create New HDL / XDC / Memory Init',
       `
         <div class="vivado-modal-tabs" role="tablist">
           <button type="button" class="vivado-modal-tab${startTab === 'import' ? ' active' : ''}" data-add-tab="import" role="tab" aria-selected="${startTab === 'import' ? 'true' : 'false'}">
-            📂 Import Existing Files (.v / .sv / .xdc)
+            📂 Import Existing Files (.v / .sv / .xdc / .mem / .coe)
           </button>
           <button type="button" class="vivado-modal-tab${startTab === 'create' ? ' active' : ''}" data-add-tab="create" role="tab" aria-selected="${startTab === 'create' ? 'true' : 'false'}">
             ➕ Create New File
@@ -4800,11 +5094,11 @@ class VivadoWebStudioApp {
         </div>
 
         <div id="add-src-pane-import" style="display:${startTab === 'import' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
-          <input type="file" id="import-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt" style="display:none;" />
-          <div id="import-dropzone" class="import-dropzone" tabindex="0" role="button" aria-label="Click or drag and drop Verilog or XDC files here">
+          <input type="file" id="import-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.coe,.txt" style="display:none;" />
+          <div id="import-dropzone" class="import-dropzone" tabindex="0" role="button" aria-label="Click or drag and drop Verilog, XDC, or Memory Init files here">
             <div style="font-size:24px;line-height:1;">📂</div>
             <div style="font-weight:600;color:var(--viv-text-primary);">Click to browse computer or Drag &amp; Drop files here</div>
-            <div style="font-size:11px;color:var(--viv-text-muted);">Supports multiple <code>.v</code>, <code>.sv</code>, <code>.vh</code>, <code>.xdc</code>, <code>.mem</code>, <code>.hex</code>, <code>.txt</code> files</div>
+            <div style="font-size:11px;color:var(--viv-text-muted);">Supports multiple <code>.v</code>, <code>.sv</code>, <code>.vh</code>, <code>.xdc</code>, <code>.mem</code>, <code>.hex</code>, <code>.coe</code>, <code>.txt</code> files</div>
           </div>
           <div id="import-file-list" class="import-file-list"></div>
           <div id="import-status-msg" style="font-size:11px;color:var(--viv-text-muted);">No files selected yet.</div>
@@ -4820,6 +5114,7 @@ class VivadoWebStudioApp {
               <option value="verilog"${validCat === 'verilog' ? ' selected' : ''}>Design Source (src/*.v)</option>
               <option value="sim"${validCat === 'sim' ? ' selected' : ''}>Simulation Testbench (sim/tb_*.v)</option>
               <option value="xdc"${validCat === 'xdc' ? ' selected' : ''}>Constraints File (constraints/*.xdc)</option>
+              <option value="mem"${validCat === 'mem' ? ' selected' : ''}>Memory Init (.mem / .hex / .coe)</option>
             </select>
           </label>
           <label>File Name:
@@ -4850,18 +5145,23 @@ class VivadoWebStudioApp {
             const type = $('new-file-type')?.value || 'verilog';
             const rawName = ($('new-file-name')?.value || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
             if (!rawName) return true;
-            const prefix = type === 'xdc' ? 'constraints/' : type === 'sim' ? 'sim/' : 'src/';
+            const prefix = type === 'xdc' ? 'constraints/' : type === 'sim' ? 'sim/' : type === 'mem' ? 'mem/' : 'src/';
             const path = rawName.includes('/') ? rawName : prefix + rawName;
             if (this.project.files.some((f) => f.path === path)) {
               this.openFileInEditor(path);
               return false;
             }
-            const modName = path.split('/').pop().replace(/\.(v|sv|vh|xdc)$/i, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'my_module';
+            const modName = path.split('/').pop().replace(/\.(v|sv|vh|xdc|mem|hex|coe)$/i, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'my_module';
+            const isCoe = path.toLowerCase().endsWith('.coe');
             const template = type === 'xdc'
               ? `# Constraints for Digilent Basys 3 (xc7a35tcpg236-1)\n`
               : type === 'sim'
                 ? `\`timescale 1ns / 1ps\nmodule ${modName};\n  reg clk = 0;\n  always #5 clk = ~clk;\n  initial begin\n    #200 $display("Simulation finished at %0t", $time);\n    $finish;\n  end\nendmodule\n`
-                : `module ${modName} (\n  input  wire clk,\n  input  wire [3:0] sw,\n  output reg  [3:0] led\n);\n  always @(posedge clk) begin\n    led <= sw;\n  end\nendmodule\n`;
+                : type === 'mem'
+                  ? (isCoe
+                      ? `; Xilinx Block Memory Generator COE Initialization File\nmemory_initialization_radix=16;\nmemory_initialization_vector=\n00, 01, 02, 03,\n04, 05, 06, 07,\n08, 09, 0A, 0B,\n0C, 0D, 0E, 0F;\n`
+                      : `// Hexadecimal Memory Initialization File ($readmemh)\n00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n0A\n0B\n0C\n0D\n0E\n0F\n`)
+                  : `module ${modName} (\n  input  wire clk,\n  input  wire [3:0] sw,\n  output reg  [3:0] led\n);\n  always @(posedge clk) begin\n    led <= sw;\n  end\nendmodule\n`;
             this.project.files.push({ path, type, content: template, dirty: true });
             this._refreshStaticAnalysis();
             this._renderBlockDesignCanvas();
@@ -4899,11 +5199,12 @@ class VivadoWebStudioApp {
       listEl.innerHTML = stagedFiles.map((item, idx) => `
         <div class="import-file-row" data-stage-idx="${idx}">
           <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.file.name)}">
-            ${item.category === 'xdc' ? '📌' : item.category === 'sim' ? '🧪' : '📄'} ${escapeHtml(item.file.name)}
+            ${item.category === 'xdc' ? '📌' : item.category === 'sim' ? '🧪' : item.category === 'mem' ? '💾' : '📄'} ${escapeHtml(item.file.name)}
             <span style="color:var(--viv-text-muted);font-size:10.5px;">(${formatFileSize(item.file.size)})</span>
           </span>
           <select data-stage-cat="${idx}" style="height:22px;padding:0 4px;font-size:11px;border:1px solid var(--viv-border);background:var(--viv-bg-input);">
             <option value="verilog"${item.category === 'verilog' ? ' selected' : ''}>Design Source (src/)</option>
+            <option value="mem"${item.category === 'mem' ? ' selected' : ''}>Memory Init (mem/)</option>
             <option value="xdc"${item.category === 'xdc' ? ' selected' : ''}>Constraints (constraints/)</option>
             <option value="sim"${item.category === 'sim' ? ' selected' : ''}>Simulation (sim/)</option>
           </select>
@@ -5407,7 +5708,30 @@ class VivadoWebStudioApp {
       }
     });
     $('btn-wf-download-vcd')?.addEventListener('click', () => this._downloadCurrentVcd());
-    $('btn-wf-rerun-sim')?.addEventListener('click', () => this.runSimulationFlow());
+    $('btn-wf-rerun-sim')?.addEventListener('click', () => this.runSimulationFlow({ simMode: this.currentSimMode }));
+
+    // Interactive xsim Control Strip & .wcfg Save/Load (#waveform-xsim-bar)
+    $('btn-wf-xsim-restart')?.addEventListener('click', () => {
+      this.simForcedSignals = [];
+      this._updateForceSignalsBadge();
+      this.tclConsole?.print('restart', 'info');
+      this.runSimulationFlow({ simMode: this.currentSimMode, forcedSignals: [] });
+    });
+    $('btn-wf-xsim-runfor')?.addEventListener('click', () => {
+      const raw = Number($('wf-xsim-runtime-input')?.value);
+      const runTimeNs = Number.isFinite(raw) && raw >= 10 ? Math.round(raw) : 1000;
+      if ($('wf-xsim-runtime-input')) $('wf-xsim-runtime-input').value = String(runTimeNs);
+      this.tclConsole?.print(`run ${runTimeNs}ns`, 'info');
+      this.runSimulationFlow({ simMode: this.currentSimMode, runTimeNs });
+    });
+    $('btn-wf-xsim-force')?.addEventListener('click', () => this._openForceSignalModal());
+    $('btn-wf-save-wcfg')?.addEventListener('click', () => this._saveWcfgFile());
+    $('btn-wf-load-wcfg')?.addEventListener('click', () => $('wf-wcfg-file-input')?.click());
+    $('wf-wcfg-file-input')?.addEventListener('change', (e) => {
+      const file = e.target?.files?.[0];
+      if (file) this._loadWcfgFile(file);
+      if (e.target) e.target.value = '';
+    });
 
     // Quick Access Fuzzy Search Dropdown
     this._bindQuickAccess();
@@ -5454,7 +5778,10 @@ class VivadoWebStudioApp {
       // Flow Navigator actions
       { label: 'Run Synthesis (Artix-7 XC7)', sub: 'Launch synth_1 synthesis & STA', cat: 'Flow', shortcut: 'F7', run: () => this.runSynthesisFlow({ switchToSchematic: false }) },
       { label: 'Run Implementation (Place & Route)', sub: 'opt_design -> place_design -> route_design + Device view', cat: 'Flow', shortcut: 'F9', run: () => this.runImplementationFlow({ openDeviceView: true }) },
-      { label: 'Run Behavioral Simulation', sub: 'Compile & launch IEEE-1364 simulation + Waveform', cat: 'Flow', shortcut: 'F11', run: () => this.runSimulationFlow() },
+      { label: 'Run Behavioral Simulation', sub: 'Compile & launch IEEE-1364 simulation + Waveform', cat: 'Flow', shortcut: 'F11', run: () => this.runSimulationFlow({ simMode: 'behavioral' }) },
+      { label: 'Run Post-Synthesis Functional Simulation', sub: 'Simulate synthesized Artix-7 structural netlist', cat: 'Flow', run: () => this.runSimulationFlow({ simMode: 'post-synth-func' }) },
+      { label: 'Run Post-Implementation Functional Simulation', sub: 'Simulate implemented Artix-7 netlist (zero delay)', cat: 'Flow', run: () => this.runSimulationFlow({ simMode: 'post-impl-func' }) },
+      { label: 'Run Post-Implementation Timing Simulation', sub: 'Simulate placed & routed netlist with #delay annotation', cat: 'Flow', run: () => this.runSimulationFlow({ simMode: 'post-impl-timing' }) },
       { label: 'Run RTL Linter', sub: 'Elaboration & RTL rule checks', cat: 'Flow', run: () => this.runLinterFlow() },
       { label: 'Open Elaborated Design (RTL Schematic)', sub: 'View interactive RTL schematic', cat: 'Flow', shortcut: 'Ctrl+E', run: () => this.openSchematicFlow('rtl') },
       { label: 'Open Synthesized Design (XC7 Schematic)', sub: 'View Artix-7 LUT6 / FDRE primitive netlist', cat: 'Flow', run: () => this.openSchematicFlow('xc7') },
@@ -5742,7 +6069,15 @@ class VivadoWebStudioApp {
               this.blockDesignStudio?.loadFromProject?.(this.project);
             }
             return;
-          case 'run-simulation': return this.runSimulationFlow();
+          case 'run-simulation':
+          case 'sim-behavioral':
+            return this.runSimulationFlow({ simMode: 'behavioral' });
+          case 'sim-post-synth-func':
+            return this.runSimulationFlow({ simMode: 'post-synth-func' });
+          case 'sim-post-impl-func':
+            return this.runSimulationFlow({ simMode: 'post-impl-func' });
+          case 'sim-post-impl-timing':
+            return this.runSimulationFlow({ simMode: 'post-impl-timing' });
           case 'run-linter': return this.runLinterFlow();
           case 'open-elaborated':
             if (sub === 'methodology') {

@@ -334,7 +334,7 @@ await test('8. Live HTTP Server (/, /vendor/*, /api/health, /api/lint, /api/synt
 });
 
 // 9. Portable projects/ Store, Pure-JS ZIP Backup/Restore & Start Page / Manage IP Studio
-await test('9. Portable projects/ Store, ZIP Restore, Start Page (No Vivado Store) & 9-IP Catalog', async () => {
+await test('9. Portable projects/ Store, ZIP Restore, Start Page (No Vivado Store) & 18-IP Catalog', async () => {
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'projects', 'workspace-manifest.json')));
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'projects', 'README.txt')));
 
@@ -345,8 +345,8 @@ await test('9. Portable projects/ Store, ZIP Restore, Start Page (No Vivado Stor
   assert.ok(spHtml.includes('Recent Projects'));
   assert.equal(/vivado store/i.test(spHtml), false, 'Vivado Store must be completely removed');
 
-  // Manage IP Catalog: all 9 IP cores generate valid .v, .veo, .xci, and live SVG symbol
-  assert.equal(IP_CATALOG_ITEMS.length, 9);
+  // Manage IP Catalog: all 18 IP cores generate valid .v, .veo, .xci, and live SVG symbol
+  assert.equal(IP_CATALOG_ITEMS.length, 18);
   for (const item of IP_CATALOG_ITEMS) {
     const art = generateIpArtifacts(item.id, item.defaultComponentName, item.defaults);
     assert.ok(art.verilogContent.includes(`module ${item.defaultComponentName}`), `${item.id}: missing module header`);
@@ -716,6 +716,131 @@ await test('15. Patch v2025.4.0 Modules (HDL Editor, Netlist+Properties, IP Inte
   const defSettings = getDefaultProjectSettings({ name: 'test_proj' });
   assert.equal(defSettings.synthesis.strategy, 'Vivado Synthesis Defaults');
   assert.equal(defSettings.implementation.strategy, 'Vivado Implementation Defaults');
+});
+
+// 16. v2025.5.0 Dot 2 Engine EDA Perfection (.coe/.hex synth, Multi-Mode Post-Synth/Impl Timing Sim, Advanced XDC/phys_opt/Pblock/VCD Power, .wcfg, 18 IPs)
+await test('16. Dot 2 Engine EDA (.coe/.hex synth, Post-Synth/Impl Timing Sim, XDC STA/phys_opt/Pblock/VCD Power, .wcfg)', async () => {
+  const { parseCoeFile, generateVerilogNetlistFromYosysJson } = await import('../public/js/core/yosys-compile.js');
+  const { serializeWcfgXml, parseWcfgXml } = await import('../public/js/ui/waveform-viewer.js');
+
+  // 16a. .coe parser + $readmemh in Yosys WASM synthesis
+  const coe = parseCoeFile('; test rom\nmemory_initialization_radix=16;\nmemory_initialization_vector=AA, 55, 0F, F0;');
+  assert.equal(coe.ok, true);
+  assert.equal(coe.radix, 16);
+  assert.deepEqual(coe.hexLines.map((s) => s.toUpperCase()), ['AA', '55', '0F', 'F0']);
+  const memSynth = await runFullSynthesis(
+    [
+      { path: 'data/rom.coe', type: 'data', content: 'memory_initialization_radix=16;\nmemory_initialization_vector=AA, 55, 0F, F0;' },
+      {
+        path: 'src/rom_top.v',
+        type: 'verilog',
+        content: 'module rom_top(input [1:0] addr, output [7:0] dout); reg [7:0] mem [0:3]; initial $readmemh("rom.hex", mem); assign dout = mem[addr]; endmodule\n',
+      },
+    ],
+    '',
+    { topModule: 'rom_top', forceLocalWasm: true, preferBackend: false }
+  );
+  assert.equal(memSynth.ok, true, 'Yosys WASM synthesis must support .coe/.hex via $readmemh');
+
+  // 16b. Post-Synthesis Functional & Post-Implementation Timing Simulation on Lab 1 (Divisible_by_4)
+  const div4 = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_div4');
+  const div4Xdc = div4.files.find((f) => f.type === 'xdc')?.content || '';
+  const synthDiv4 = await runFullSynthesis(div4.files.filter((f) => f.type === 'verilog'), div4Xdc, {
+    topModule: div4.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  const implDiv4 = runArtix7Implementation({
+    xc7Json: synthDiv4.xc7Json,
+    rtlJson: synthDiv4.rtlJson,
+    topModule: div4.topModule,
+    topPorts: synthDiv4.topPorts,
+    xdcText: div4Xdc,
+    parsedXdc: parseXdc(div4Xdc, synthDiv4.topPorts),
+    synthesisResult: synthDiv4,
+  });
+  const netlistFunc = generateVerilogNetlistFromYosysJson(synthDiv4.xc7Json, div4.topModule, { includeTimingDelays: false });
+  const netlistTime = generateVerilogNetlistFromYosysJson(synthDiv4.xc7Json, div4.topModule, { implResult: implDiv4, includeTimingDelays: true });
+  assert.ok(netlistFunc.includes('module ' + div4.topModule) && netlistTime.includes('`timescale'), 'Expected structural + timing Verilog netlist');
+
+  const simPostSynth = await runBehavioralSimulation({
+    files: div4.files.filter((f) => f.type !== 'xdc'),
+    simTop: div4.simTop,
+    simMode: 'post-synth-func',
+    netlistVerilog: netlistFunc,
+    preferBackend: false,
+    simEngine: 'iverilog-wasm',
+  });
+  assert.equal(simPostSynth.ok, true, 'Post-Synthesis Functional simulation must pass in Icarus WASM');
+  assert.equal(simPostSynth.simMode, 'post-synth-func');
+
+  const simPostImplTiming = await runBehavioralSimulation({
+    files: div4.files.filter((f) => f.type !== 'xdc'),
+    simTop: div4.simTop,
+    simMode: 'post-impl-timing',
+    netlistVerilog: netlistTime,
+    preferBackend: false,
+    simEngine: 'iverilog-wasm',
+  });
+  assert.equal(simPostImplTiming.ok, true, 'Post-Implementation Timing simulation must pass in Icarus WASM');
+  assert.equal(simPostImplTiming.simMode, 'post-impl-timing');
+
+  // 16c. Advanced XDC (set_input_delay, set_multicycle_path, Pblock, phys_opt_design, VCD Power, create_waiver)
+  const lab2 = DEMO_PROJECTS.find((p) => p.id === 'voicebridge_led_multi_freq');
+  const lab2BaseXdc = lab2.files.find((f) => f.type === 'xdc')?.content || '';
+  const advXdc = [
+    lab2BaseXdc,
+    'set_input_delay -clock sys_clk_pin -max 2.500 [get_ports {In[*]}]',
+    'set_multicycle_path -setup 2 -from [get_clocks sys_clk_pin] -to [get_clocks sys_clk_pin]',
+    'create_pblock pblock_lab2',
+    'resize_pblock [get_pblocks pblock_lab2] -add {SLICE_X36Y80:SLICE_X54Y115}',
+    'add_cells_to_pblock [get_pblocks pblock_lab2] [get_cells *]',
+    'create_waiver -id TIMING-18 -description "Lab 2 async switch input"',
+  ].join('\n');
+  const synthLab2 = await runFullSynthesis(lab2.files.filter((f) => f.type === 'verilog'), advXdc, {
+    topModule: lab2.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+  });
+  const lab2Sim = await runBehavioralSimulation({
+    files: lab2.files.filter((f) => f.type !== 'xdc'),
+    simTop: lab2.simTop,
+    preferBackend: false,
+    simEngine: 'iverilog-wasm',
+  });
+  const implAdv = runArtix7Implementation({
+    xc7Json: synthLab2.xc7Json,
+    rtlJson: synthLab2.rtlJson,
+    topModule: lab2.topModule,
+    topPorts: synthLab2.topPorts,
+    xdcText: advXdc,
+    parsedXdc: parseXdc(advXdc, synthLab2.topPorts),
+    synthesisResult: synthLab2,
+    settings: { implementation: { strategy: 'Performance_Explore', physOpt: true } },
+    vcdText: lab2Sim.vcdText,
+  });
+  assert.equal(implAdv.ok, true);
+  assert.ok(implAdv.timing.corners?.slow && implAdv.timing.corners?.fast, 'Expected Multi-Corner Slow/Fast STA');
+  assert.equal(implAdv.physOpt?.ran, true, 'Expected phys_opt_design to execute');
+  assert.ok(implAdv.pblocks?.length >= 1, 'Expected Pblock floorplan constraint applied');
+  assert.equal(implAdv.power?.activitySource, 'Simulation VCD Switching Activity', 'Expected VCD-based dynamic power');
+  assert.ok((implAdv.methodology || []).some((m) => m.waived === true), 'Expected create_waiver to waive TIMING-18');
+
+  // 16d. Vivado .wcfg XML round-trip
+  const wcfgXml = serializeWcfgXml({
+    name: 'lab2_test.wcfg',
+    signals: [{ fullName: 'tb.clk', width: 1 }, { fullName: 'tb.count', width: 26 }],
+    radices: { 'tb.count': 'udec' },
+    expanded: ['tb.count'],
+    cursor1Ps: 10000,
+    cursor2Ps: 50000,
+    viewStartPs: 0,
+    viewEndPs: 100000,
+  });
+  const parsedWcfg = parseWcfgXml(wcfgXml);
+  assert.equal(parsedWcfg.radices['tb.count'], 'udec');
+  assert.equal(parsedWcfg.cursor1Ps, 10000);
+  assert.equal(parsedWcfg.cursor2Ps, 50000);
 });
 
 console.log('============================================================================');

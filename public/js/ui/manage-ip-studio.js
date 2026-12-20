@@ -81,7 +81,7 @@ function buildVeoTemplate(componentName, vlnv, ports) {
 }
 
 /* ============================================================================
- * 1. IP CATALOG DEFINITIONS (9 Authentic Vivado Taxonomy IP Cores)
+ * 1. IP CATALOG DEFINITIONS (18 Authentic Vivado & Artix-7 / VoiceBridge IP Cores)
  * ============================================================================ */
 
 export const IP_CATALOG_ITEMS = [
@@ -327,6 +327,7 @@ export const IP_CATALOG_ITEMS = [
       useEnable: true,
       outputReg: false,
       romPattern: 'ramp',
+      init_file: '',
     },
     configFields: [
       {
@@ -379,6 +380,12 @@ export const IP_CATALOG_ITEMS = [
           { value: 'zeros', label: 'Zero-Initialized' },
         ],
       },
+      {
+        key: 'init_file',
+        label: 'COE Init File (optional, e.g. rom.coe / rom.hex)',
+        type: 'text',
+        tab: 'config',
+      },
       { key: 'useEnable', label: 'Add Port Enable pin (ena / enb)', type: 'checkbox', tab: 'ports' },
       { key: 'outputReg', label: 'Add Output Pipeline Register (1 extra latency cycle)', type: 'checkbox', tab: 'ports' },
     ],
@@ -391,6 +398,8 @@ export const IP_CATALOG_ITEMS = [
       const useEnable = Boolean(p.useEnable);
       const outputReg = Boolean(p.outputReg);
       const romPattern = p.romPattern || 'ramp';
+      const initFile = String(p.init_file || '').trim().replace(/["\r\n]/g, '');
+      const readmemTask = initFile.toLowerCase().endsWith('.bin') ? '$readmemb' : '$readmemh';
 
       const ports = [];
       let body = '';
@@ -405,9 +414,13 @@ export const IP_CATALOG_ITEMS = [
 
         const enGuard = useEnable ? 'if (ena) begin\n            ' : '';
         const enEnd = useEnable ? '\n        end' : '';
+        const initBlock = initFile
+          ? [`    initial begin`, `        ${readmemTask}("${initFile}", mem);`, `    end`, ``]
+          : [];
         if (outputReg) {
           body = [
             `    reg [${width - 1}:0] mem [0:${depth - 1}];`,
+            ...initBlock,
             `    reg [${width - 1}:0] ram_data = ${width}'d0;`,
             ``,
             `    always @(posedge clka) begin`,
@@ -421,6 +434,7 @@ export const IP_CATALOG_ITEMS = [
         } else {
           body = [
             `    reg [${width - 1}:0] mem [0:${depth - 1}];`,
+            ...initBlock,
             ``,
             `    always @(posedge clka) begin`,
             `        ${enGuard}if (wea) begin`,
@@ -444,9 +458,13 @@ export const IP_CATALOG_ITEMS = [
         const wrCond = useEnable ? 'ena && wea' : 'wea';
         const rdLine = useEnable ? 'if (enb) begin\n            ' : '';
         const rdEnd = useEnable ? '\n        end' : '';
+        const initBlock = initFile
+          ? [`    initial begin`, `        ${readmemTask}("${initFile}", mem);`, `    end`, ``]
+          : [];
         if (outputReg) {
           body = [
             `    reg [${width - 1}:0] mem [0:${depth - 1}];`,
+            ...initBlock,
             `    reg [${width - 1}:0] ram_data_b = ${width}'d0;`,
             ``,
             `    always @(posedge clka) begin`,
@@ -463,6 +481,7 @@ export const IP_CATALOG_ITEMS = [
         } else {
           body = [
             `    reg [${width - 1}:0] mem [0:${depth - 1}];`,
+            ...initBlock,
             ``,
             `    always @(posedge clka) begin`,
             `        if (${wrCond}) begin`,
@@ -485,7 +504,9 @@ export const IP_CATALOG_ITEMS = [
         const maxVal = (1 << Math.min(width, 30)) - 1;
         const initEntries = [];
         const initCount = Math.min(depth, 1024);
-        if (romPattern === 'zeros') {
+        if (initFile) {
+          initEntries.push(`        ${readmemTask}("${initFile}", rom);`);
+        } else if (romPattern === 'zeros') {
           initEntries.push(`        for (idx = 0; idx < ${depth}; idx = idx + 1) begin`);
           initEntries.push(`            rom[idx] = ${width}'d0;`);
           initEntries.push(`        end`);
@@ -506,7 +527,7 @@ export const IP_CATALOG_ITEMS = [
         const rdEnd = useEnable ? '\n        end' : '';
         body = [
           `    reg [${width - 1}:0] rom [0:${depth - 1}];`,
-          romPattern !== 'sine' ? `    integer idx;` : '',
+          !initFile && romPattern !== 'sine' ? `    integer idx;` : '',
           `    initial begin`,
           ...initEntries,
           `    end`,
@@ -526,7 +547,7 @@ export const IP_CATALOG_ITEMS = [
         `// AMD Vivado 2025.2 IP Core — Block Memory Generator (${mod})`,
         `// VLNV   : ${this.vlnv} (Web Emulated Synthesizable BRAM)`,
         `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
-        `// Config : ${modeLabel}, ${depth} x ${width}-bit (${depth * width} bits)`,
+        `// Config : ${modeLabel}, ${depth} x ${width}-bit (${depth * width} bits)${initFile ? `, Init=${initFile}` : ''}`,
         `// ============================================================================`,
         `\`timescale 1ns / 1ps`,
         ``,
@@ -1717,6 +1738,1718 @@ export const IP_CATALOG_ITEMS = [
           luts: divW + 18,
           ffs: divW + 2,
           brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 10. I2S Receiver (INMP441 Microphone)
+  {
+    id: 'i2s_receiver',
+    name: 'I2S Receiver (INMP441 Microphone)',
+    defaultComponentName: 'i2s_receiver_0',
+    category: 'Audio & VoiceBridge',
+    subCategory: 'I2S Audio Interfaces',
+    taxonomy: 'Audio & VoiceBridge / I2S Audio Interfaces',
+    vlnv: 'xilinx.com:ip:i2s_receiver:1.0',
+    version: '1.0',
+    license: 'Included',
+    shortDesc: 'Philips I2S master receiver for INMP441 MEMS microphone (16/24-bit PCM, 8–48 kHz).',
+    description:
+      'Generates SCK and WS (LRCLK) clocks for an INMP441 digital MEMS microphone over PMOD and captures MSB-first Philips I2S serial audio frames into parallel PCM samples with a single-cycle valid strobe.',
+    defaults: {
+      sysClkMhz: 100,
+      sampleWidth: 24,
+      sampleRate: 16000,
+      channelSelect: 'left',
+      resetType: 'active_high',
+    },
+    configFields: [
+      { key: 'sysClkMhz', label: 'System Clock (MHz)', type: 'number', min: 10, max: 200, step: 1, tab: 'config' },
+      {
+        key: 'sampleWidth',
+        label: 'PCM Sample Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 16, label: '16-bit Signed PCM' },
+          { value: 24, label: '24-bit Signed PCM (INMP441 Native)' },
+        ],
+      },
+      {
+        key: 'sampleRate',
+        label: 'Audio Sample Rate (Hz)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8000, label: '8 kHz — Telephony / Speech' },
+          { value: 16000, label: '16 kHz — VoiceBridge Default' },
+          { value: 44100, label: '44.1 kHz — CD Audio' },
+          { value: 48000, label: '48 kHz — Studio Audio' },
+        ],
+      },
+      {
+        key: 'channelSelect',
+        label: 'I2S Channel Capture',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 'left', label: 'Left Channel (L/R pin = GND)' },
+          { value: 'right', label: 'Right Channel (L/R pin = VDD)' },
+          { value: 'stereo', label: 'Stereo Dual-Channel (Left + Right)' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const clkHz = Math.round(clampFloat(p.sysClkMhz, 10, 200, 100) * 1_000_000);
+      const width = Number(p.sampleWidth) === 16 ? 16 : 24;
+      const fs = [8000, 16000, 44100, 48000].includes(Number(p.sampleRate)) ? Number(p.sampleRate) : 16000;
+      const chMode = ['left', 'right', 'stereo'].includes(p.channelSelect) ? p.channelSelect : 'left';
+      const isStereo = chMode === 'stereo';
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      // 64 SCK cycles per WS frame (32 left + 32 right); half-period of SCK in system clocks
+      const sckHalfDiv = Math.max(2, Math.round(clkHz / (fs * 64 * 2)));
+      const divW = Math.max(2, clog2(sckHalfDiv));
+      const targetWs = chMode === 'right' ? "1'b1" : "1'b0";
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'i2s_sd', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'i2s_sck', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'i2s_ws', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'pcm_data', dir: 'output', width, kind: 'reg' },
+      ];
+      if (isStereo) {
+        ports.push({ name: 'pcm_right', dir: 'output', width, kind: 'reg' });
+      }
+      ports.push({ name: 'pcm_valid', dir: 'output', width: 1, kind: 'reg' });
+
+      const latchLines = isStereo
+        ? [
+            `                        if (i2s_ws == 1'b0) begin`,
+            `                            pcm_data  <= shift_reg;`,
+            `                        end else begin`,
+            `                            pcm_right <= shift_reg;`,
+            `                            pcm_valid <= 1'b1;`,
+            `                        end`,
+          ]
+        : [
+            `                        if (i2s_ws == ${targetWs}) begin`,
+            `                            pcm_data  <= shift_reg;`,
+            `                            pcm_valid <= 1'b1;`,
+            `                        end`,
+          ];
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — I2S Receiver / INMP441 Microphone (${mod})`,
+        `// VLNV   : ${this.vlnv} (VoiceBridge Philips I2S Master RX)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${width}-bit PCM, ${fs} Hz (SCK half-div=${sckHalfDiv}), Channel=${chMode}`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    reg [${divW - 1}:0] sck_cnt = ${divW}'d0;`,
+        `    reg [4:0] bit_cnt = 5'd0;`,
+        `    reg [${width - 1}:0] shift_reg = ${width}'d0;`,
+        `    reg sd_sync0 = 1'b0;`,
+        `    reg sd_sync1 = 1'b0;`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            sck_cnt   <= ${divW}'d0;`,
+        `            bit_cnt   <= 5'd0;`,
+        `            i2s_sck   <= 1'b0;`,
+        `            i2s_ws    <= 1'b0;`,
+        `            shift_reg <= ${width}'d0;`,
+        `            pcm_data  <= ${width}'d0;`,
+        isStereo ? `            pcm_right <= ${width}'d0;` : '',
+        `            pcm_valid <= 1'b0;`,
+        `            sd_sync0  <= 1'b0;`,
+        `            sd_sync1  <= 1'b0;`,
+        `        end else begin`,
+        `            sd_sync0  <= i2s_sd;`,
+        `            sd_sync1  <= sd_sync0;`,
+        `            pcm_valid <= 1'b0;`,
+        `            if (sck_cnt == ${divW}'d${sckHalfDiv - 1}) begin`,
+        `                sck_cnt <= ${divW}'d0;`,
+        `                i2s_sck <= ~i2s_sck;`,
+        `                if (i2s_sck == 1'b0) begin`,
+        `                    // Rising edge of SCK: sample I2S SD (1 SCK delay after WS)`,
+        `                    if (bit_cnt >= 5'd1 && bit_cnt <= 5'd${width}) begin`,
+        `                        shift_reg <= {shift_reg[${width - 2}:0], sd_sync1};`,
+        `                    end`,
+        `                    if (bit_cnt == 5'd${width + 1}) begin`,
+        ...latchLines,
+        `                    end`,
+        `                end else begin`,
+        `                    // Falling edge of SCK: advance bit counter & toggle WS`,
+        `                    if (bit_cnt == 5'd31) begin`,
+        `                        bit_cnt <= 5'd0;`,
+        `                        i2s_ws  <= ~i2s_ws;`,
+        `                    end else begin`,
+        `                        bit_cnt <= bit_cnt + 5'd1;`,
+        `                    end`,
+        `                end`,
+        `            end else begin`,
+        `                sck_cnt <= sck_cnt + ${divW}'d1;`,
+        `            end`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].filter((l) => l !== '').join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `I2S RX (INMP441) — ${width}-bit @ ${(fs / 1000).toFixed(1)} kHz (${chMode})`,
+          luts: width * 2 + divW + 22,
+          ffs: width * (isStereo ? 3 : 2) + divW + 10,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 11. I2S Transmitter (MAX98357 Amplifier)
+  {
+    id: 'i2s_transmitter',
+    name: 'I2S Transmitter (MAX98357 Amplifier)',
+    defaultComponentName: 'i2s_transmitter_0',
+    category: 'Audio & VoiceBridge',
+    subCategory: 'I2S Audio Interfaces',
+    taxonomy: 'Audio & VoiceBridge / I2S Audio Interfaces',
+    vlnv: 'xilinx.com:ip:i2s_transmitter:1.0',
+    version: '1.0',
+    license: 'Included',
+    shortDesc: 'Philips I2S master transmitter driving a MAX98357A Class-D speaker amplifier (16/24-bit).',
+    description:
+      'Serializes parallel signed PCM audio samples into a Philips I2S bit stream (BCLK, LRCLK, DIN) for the MAX98357A Class-D amplifier with configurable sample width (16/24-bit), sample rate (8–48 kHz), ready handshake, and mute control.',
+    defaults: {
+      sysClkMhz: 100,
+      sampleWidth: 16,
+      sampleRate: 16000,
+      useMute: true,
+      resetType: 'active_high',
+    },
+    configFields: [
+      { key: 'sysClkMhz', label: 'System Clock (MHz)', type: 'number', min: 10, max: 200, step: 1, tab: 'config' },
+      {
+        key: 'sampleWidth',
+        label: 'PCM Sample Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 16, label: '16-bit Signed PCM' },
+          { value: 24, label: '24-bit Signed PCM' },
+        ],
+      },
+      {
+        key: 'sampleRate',
+        label: 'Audio Sample Rate (Hz)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8000, label: '8 kHz — Telephony / Speech' },
+          { value: 16000, label: '16 kHz — VoiceBridge Default' },
+          { value: 44100, label: '44.1 kHz — CD Audio' },
+          { value: 48000, label: '48 kHz — Studio Audio' },
+        ],
+      },
+      { key: 'useMute', label: 'Include hardware mute input pin (mute)', type: 'checkbox', tab: 'ports' },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const clkHz = Math.round(clampFloat(p.sysClkMhz, 10, 200, 100) * 1_000_000);
+      const width = Number(p.sampleWidth) === 24 ? 24 : 16;
+      const fs = [8000, 16000, 44100, 48000].includes(Number(p.sampleRate)) ? Number(p.sampleRate) : 16000;
+      const useMute = Boolean(p.useMute);
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+      const bclkHalfDiv = Math.max(2, Math.round(clkHz / (fs * 64 * 2)));
+      const divW = Math.max(2, clog2(bclkHalfDiv));
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'pcm_data', dir: 'input', width, kind: 'wire' },
+        { name: 'pcm_valid', dir: 'input', width: 1, kind: 'wire' },
+      ];
+      if (useMute) ports.push({ name: 'mute', dir: 'input', width: 1, kind: 'wire' });
+      ports.push(
+        { name: 'pcm_ready', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'i2s_bclk', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'i2s_lrclk', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'i2s_din', dir: 'output', width: 1, kind: 'reg' }
+      );
+
+      const loadExpr = useMute ? `(mute ? ${width}'d0 : sample_buf)` : `sample_buf`;
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — I2S Transmitter / MAX98357 Amp (${mod})`,
+        `// VLNV   : ${this.vlnv} (VoiceBridge Philips I2S Master TX)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${width}-bit PCM, ${fs} Hz (BCLK half-div=${bclkHalfDiv})`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    reg [${divW - 1}:0] bclk_cnt = ${divW}'d0;`,
+        `    reg [4:0] bit_cnt = 5'd0;`,
+        `    reg [${width - 1}:0] sample_buf = ${width}'d0;`,
+        `    reg [${width - 1}:0] shift_reg  = ${width}'d0;`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            bclk_cnt   <= ${divW}'d0;`,
+        `            bit_cnt    <= 5'd0;`,
+        `            sample_buf <= ${width}'d0;`,
+        `            shift_reg  <= ${width}'d0;`,
+        `            pcm_ready  <= 1'b0;`,
+        `            i2s_bclk   <= 1'b0;`,
+        `            i2s_lrclk  <= 1'b0;`,
+        `            i2s_din    <= 1'b0;`,
+        `        end else begin`,
+        `            pcm_ready <= 1'b0;`,
+        `            if (pcm_valid) begin`,
+        `                sample_buf <= pcm_data;`,
+        `            end`,
+        `            if (bclk_cnt == ${divW}'d${bclkHalfDiv - 1}) begin`,
+        `                bclk_cnt <= ${divW}'d0;`,
+        `                i2s_bclk <= ~i2s_bclk;`,
+        `                if (i2s_bclk == 1'b1) begin`,
+        `                    // Falling edge of BCLK: update LRCLK & shift out MSB-first DIN`,
+        `                    if (bit_cnt == 5'd0) begin`,
+        `                        shift_reg <= ${loadExpr};`,
+        `                        i2s_din   <= 1'b0; // Philips 1-BCLK delay slot`,
+        `                        bit_cnt   <= 5'd1;`,
+        `                        if (i2s_lrclk == 1'b0) pcm_ready <= 1'b1;`,
+        `                    end else if (bit_cnt <= 5'd${width}) begin`,
+        `                        i2s_din   <= shift_reg[${width - 1}];`,
+        `                        shift_reg <= {shift_reg[${width - 2}:0], 1'b0};`,
+        `                        bit_cnt   <= bit_cnt + 5'd1;`,
+        `                    end else if (bit_cnt == 5'd31) begin`,
+        `                        i2s_din   <= 1'b0;`,
+        `                        bit_cnt   <= 5'd0;`,
+        `                        i2s_lrclk <= ~i2s_lrclk;`,
+        `                    end else begin`,
+        `                        i2s_din   <= 1'b0;`,
+        `                        bit_cnt   <= bit_cnt + 5'd1;`,
+        `                    end`,
+        `                end`,
+        `            end else begin`,
+        `                bclk_cnt <= bclk_cnt + ${divW}'d1;`,
+        `            end`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `I2S TX (MAX98357) — ${width}-bit @ ${(fs / 1000).toFixed(1)} kHz`,
+          luts: width * 2 + divW + 20,
+          ffs: width * 2 + divW + 10,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 12. AXI IIC / I2C Master (LCD1602 3.3V)
+  {
+    id: 'axi_iic',
+    name: 'AXI IIC / I2C Master (LCD1602 3.3V)',
+    defaultComponentName: 'axi_iic_0',
+    category: 'Communication & Networking',
+    subCategory: 'Serial Interfaces',
+    taxonomy: 'Communication & Networking / Serial Interfaces',
+    vlnv: 'xilinx.com:ip:axi_iic:2.1',
+    version: '2.1',
+    license: 'Included',
+    shortDesc: 'Synthesizable I2C master controller (100/400 kHz) preconfigured for 3.3V LCD1602 PCF8574 (0x27).',
+    description:
+      'Implements a quarter-phase I2C master FSM with START, 7-bit address + W/R, ACK detection, 8-bit data write, and STOP generation. Uses clean open-drain tri-state outputs (scl_o/scl_t, sda_o/sda_t, sda_i) ideal for Basys 3 PMOD LCD1602 backpacks.',
+    defaults: {
+      sysClkMhz: 100,
+      sclFreqKhz: 100,
+      slaveAddrHex: '27',
+      useDynamicAddr: false,
+      resetType: 'active_high',
+    },
+    configFields: [
+      { key: 'sysClkMhz', label: 'System Clock (MHz)', type: 'number', min: 10, max: 200, step: 1, tab: 'config' },
+      {
+        key: 'sclFreqKhz',
+        label: 'I2C Bus Speed (SCL)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 100, label: '100 kHz — Standard Mode (LCD1602 Recommended)' },
+          { value: 400, label: '400 kHz — Fast Mode' },
+        ],
+      },
+      { key: 'slaveAddrHex', label: 'Default 7-bit Slave Addr (Hex, e.g. 27)', type: 'text', tab: 'config' },
+      { key: 'useDynamicAddr', label: 'Expose dynamic slave_addr[6:0] input port', type: 'checkbox', tab: 'ports' },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const clkHz = Math.round(clampFloat(p.sysClkMhz, 10, 200, 100) * 1_000_000);
+      const sclKhz = Number(p.sclFreqKhz) === 400 ? 400 : 100;
+      const parsedAddr = parseInt(String(p.slaveAddrHex || '27').replace(/^0x/i, ''), 16);
+      const slaveAddr = Number.isFinite(parsedAddr) ? (parsedAddr & 0x7f) : 0x27;
+      const addrHex = slaveAddr.toString(16).toUpperCase().padStart(2, '0');
+      const useDynAddr = Boolean(p.useDynamicAddr);
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      // 4 quarter-ticks per SCL period
+      const qDiv = Math.max(2, Math.round(clkHz / (sclKhz * 1000 * 4)));
+      const qW = Math.max(2, clog2(qDiv));
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'start', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'tx_byte', dir: 'input', width: 8, kind: 'wire' },
+      ];
+      if (useDynAddr) {
+        ports.push({ name: 'slave_addr', dir: 'input', width: 7, kind: 'wire' });
+      }
+      ports.push(
+        { name: 'busy', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'done', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'ack_err', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'scl_o', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'scl_t', dir: 'output', width: 1, kind: 'wire' },
+        { name: 'sda_o', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'sda_t', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'sda_i', dir: 'input', width: 1, kind: 'wire' }
+      );
+
+      const addrExpr = useDynAddr ? '{slave_addr, 1\'b0}' : `{7'h${addrHex}, 1'b0}`;
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — AXI IIC / I2C Master (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable Open-Drain I2C Master for LCD1602)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${sclKhz} kHz SCL (qDiv=${qDiv}), Default Slave Addr 7'h${addrHex}`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    localparam [2:0] ST_IDLE      = 3'd0;`,
+        `    localparam [2:0] ST_START     = 3'd1;`,
+        `    localparam [2:0] ST_SEND_ADDR = 3'd2;`,
+        `    localparam [2:0] ST_ACK_ADDR  = 3'd3;`,
+        `    localparam [2:0] ST_SEND_DATA = 3'd4;`,
+        `    localparam [2:0] ST_ACK_DATA  = 3'd5;`,
+        `    localparam [2:0] ST_STOP      = 3'd6;`,
+        ``,
+        `    reg [2:0] state = ST_IDLE;`,
+        `    reg [${qW - 1}:0] q_cnt = ${qW}'d0;`,
+        `    reg [1:0] phase = 2'd0;`,
+        `    reg [2:0] bit_idx = 3'd7;`,
+        `    reg [7:0] shreg = 8'd0;`,
+        `    reg [7:0] data_lat = 8'd0;`,
+        ``,
+        `    assign scl_t = scl_o; // Open-drain: 1 = release (high-Z pull-up), 0 = drive low`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            state    <= ST_IDLE;`,
+        `            q_cnt    <= ${qW}'d0;`,
+        `            phase    <= 2'd0;`,
+        `            bit_idx  <= 3'd7;`,
+        `            shreg    <= 8'd0;`,
+        `            data_lat <= 8'd0;`,
+        `            busy     <= 1'b0;`,
+        `            done     <= 1'b0;`,
+        `            ack_err  <= 1'b0;`,
+        `            scl_o    <= 1'b1;`,
+        `            sda_o    <= 1'b1;`,
+        `            sda_t    <= 1'b1;`,
+        `        end else begin`,
+        `            done <= 1'b0;`,
+        `            if (state == ST_IDLE) begin`,
+        `                scl_o <= 1'b1;`,
+        `                sda_o <= 1'b1;`,
+        `                sda_t <= 1'b1;`,
+        `                busy  <= 1'b0;`,
+        `                q_cnt <= ${qW}'d0;`,
+        `                phase <= 2'd0;`,
+        `                if (start) begin`,
+        `                    shreg    <= ${addrExpr};`,
+        `                    data_lat <= tx_byte;`,
+        `                    bit_idx  <= 3'd7;`,
+        `                    ack_err  <= 1'b0;`,
+        `                    busy     <= 1'b1;`,
+        `                    state    <= ST_START;`,
+        `                end`,
+        `            end else if (q_cnt < ${qW}'d${qDiv - 1}) begin`,
+        `                q_cnt <= q_cnt + ${qW}'d1;`,
+        `            end else begin`,
+        `                q_cnt <= ${qW}'d0;`,
+        `                phase <= phase + 2'd1;`,
+        `                case (state)`,
+        `                    ST_START: begin`,
+        `                        if (phase == 2'd0) begin scl_o <= 1'b1; sda_o <= 1'b1; sda_t <= 1'b1; end`,
+        `                        else if (phase == 2'd1) begin scl_o <= 1'b1; sda_o <= 1'b0; sda_t <= 1'b0; end`,
+        `                        else if (phase == 2'd3) begin scl_o <= 1'b0; state <= ST_SEND_ADDR; end`,
+        `                    end`,
+        `                    ST_SEND_ADDR, ST_SEND_DATA: begin`,
+        `                        if (phase == 2'd0) begin`,
+        `                            scl_o <= 1'b0;`,
+        `                            sda_o <= shreg[bit_idx];`,
+        `                            sda_t <= shreg[bit_idx];`,
+        `                        end else if (phase == 2'd1 || phase == 2'd2) begin`,
+        `                            scl_o <= 1'b1;`,
+        `                        end else begin`,
+        `                            scl_o <= 1'b0;`,
+        `                            if (bit_idx == 3'd0) begin`,
+        `                                state <= (state == ST_SEND_ADDR) ? ST_ACK_ADDR : ST_ACK_DATA;`,
+        `                            end else begin`,
+        `                                bit_idx <= bit_idx - 3'd1;`,
+        `                            end`,
+        `                        end`,
+        `                    end`,
+        `                    ST_ACK_ADDR, ST_ACK_DATA: begin`,
+        `                        if (phase == 2'd0) begin`,
+        `                            scl_o <= 1'b0;`,
+        `                            sda_o <= 1'b1;`,
+        `                            sda_t <= 1'b1;`,
+        `                        end else if (phase == 2'd1) begin`,
+        `                            scl_o <= 1'b1;`,
+        `                        end else if (phase == 2'd2) begin`,
+        `                            if (sda_i) ack_err <= 1'b1;`,
+        `                        end else begin`,
+        `                            scl_o <= 1'b0;`,
+        `                            if (state == ST_ACK_ADDR) begin`,
+        `                                shreg   <= data_lat;`,
+        `                                bit_idx <= 3'd7;`,
+        `                                state   <= ST_SEND_DATA;`,
+        `                            end else begin`,
+        `                                state   <= ST_STOP;`,
+        `                            end`,
+        `                        end`,
+        `                    end`,
+        `                    ST_STOP: begin`,
+        `                        if (phase == 2'd0) begin scl_o <= 1'b0; sda_o <= 1'b0; sda_t <= 1'b0; end`,
+        `                        else if (phase == 2'd1) begin scl_o <= 1'b1; sda_o <= 1'b0; sda_t <= 1'b0; end`,
+        `                        else if (phase == 2'd2) begin scl_o <= 1'b1; sda_o <= 1'b1; sda_t <= 1'b1; end`,
+        `                        else begin`,
+        `                            busy  <= 1'b0;`,
+        `                            done  <= 1'b1;`,
+        `                            state <= ST_IDLE;`,
+        `                        end`,
+        `                    end`,
+        `                    default: state <= ST_IDLE;`,
+        `                endcase`,
+        `            end`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `I2C Master — ${sclKhz} kHz SCL, Slave 0x${addrHex} (LCD1602)`,
+          luts: qW + 56,
+          ffs: qW + 32,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 13. AXI Quad SPI Master Controller
+  {
+    id: 'axi_quad_spi',
+    name: 'AXI Quad SPI Master Controller',
+    defaultComponentName: 'axi_quad_spi_0',
+    category: 'Communication & Networking',
+    subCategory: 'Serial Interfaces',
+    taxonomy: 'Communication & Networking / Serial Interfaces',
+    vlnv: 'xilinx.com:ip:axi_quad_spi:3.2',
+    version: '3.2',
+    license: 'Included',
+    shortDesc: 'Full-duplex SPI master controller with configurable clock divider, CPOL/CPHA mode, and data width.',
+    description:
+      'Implements a synthesizable full-duplex SPI master for Flash, OLED, ADC, or PMOD peripherals. Supports all four SPI modes (CPOL/CPHA 0..3), programmable clock divider, 8/16/32-bit transfer width, and active-low chip select.',
+    defaults: {
+      clkDiv: 8,
+      spiMode: '0',
+      dataWidth: 8,
+      resetType: 'active_high',
+    },
+    configFields: [
+      {
+        key: 'clkDiv',
+        label: 'SCK Half-Period Divider (sys_clk / (2*div))',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 2, label: '2 (25.0 MHz @ 100 MHz)' },
+          { value: 4, label: '4 (12.5 MHz @ 100 MHz)' },
+          { value: 8, label: '8 (6.25 MHz @ 100 MHz — Default)' },
+          { value: 16, label: '16 (3.125 MHz @ 100 MHz)' },
+          { value: 32, label: '32 (1.56 MHz @ 100 MHz)' },
+          { value: 64, label: '64 (781 kHz @ 100 MHz)' },
+        ],
+      },
+      {
+        key: 'spiMode',
+        label: 'SPI Clock Mode (CPOL / CPHA)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: '0', label: 'Mode 0 (CPOL=0, CPHA=0)' },
+          { value: '1', label: 'Mode 1 (CPOL=0, CPHA=1)' },
+          { value: '2', label: 'Mode 2 (CPOL=1, CPHA=0)' },
+          { value: '3', label: 'Mode 3 (CPOL=1, CPHA=1)' },
+        ],
+      },
+      {
+        key: 'dataWidth',
+        label: 'Transfer Data Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8, label: '8-bit Byte' },
+          { value: 16, label: '16-bit Half-Word' },
+          { value: 32, label: '32-bit Word' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const clkDiv = clampInt(p.clkDiv, 2, 256, 8);
+      const modeNum = clampInt(p.spiMode, 0, 3, 0);
+      const cpol = (modeNum >> 1) & 1;
+      const cpha = modeNum & 1;
+      const width = [8, 16, 32].includes(Number(p.dataWidth)) ? Number(p.dataWidth) : 8;
+      const divW = Math.max(2, clog2(clkDiv));
+      const bitW = Math.max(3, clog2(width + 1));
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'start', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'tx_data', dir: 'input', width, kind: 'wire' },
+        { name: 'rx_data', dir: 'output', width, kind: 'reg' },
+        { name: 'busy', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'done', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'sck', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'mosi', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'miso', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'cs_n', dir: 'output', width: 1, kind: 'reg' },
+      ];
+
+      const sampleOnLeading = cpha === 0;
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — AXI Quad SPI Master Controller (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable Full-Duplex SPI Master)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${width}-bit, Mode ${modeNum} (CPOL=${cpol}, CPHA=${cpha}), Half-Div=${clkDiv}`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    localparam [0:0] CPOL = 1'b${cpol};`,
+        `    reg [${divW - 1}:0] div_cnt = ${divW}'d0;`,
+        `    reg [${bitW - 1}:0] bit_cnt = ${bitW}'d0;`,
+        `    reg [${width - 1}:0] tx_shreg = ${width}'d0;`,
+        `    reg [${width - 1}:0] rx_shreg = ${width}'d0;`,
+        `    reg half_phase = 1'b0;`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            div_cnt    <= ${divW}'d0;`,
+        `            bit_cnt    <= ${bitW}'d0;`,
+        `            tx_shreg   <= ${width}'d0;`,
+        `            rx_shreg   <= ${width}'d0;`,
+        `            rx_data    <= ${width}'d0;`,
+        `            busy       <= 1'b0;`,
+        `            done       <= 1'b0;`,
+        `            sck        <= CPOL;`,
+        `            mosi       <= 1'b0;`,
+        `            cs_n       <= 1'b1;`,
+        `            half_phase <= 1'b0;`,
+        `        end else begin`,
+        `            done <= 1'b0;`,
+        `            if (!busy) begin`,
+        `                sck  <= CPOL;`,
+        `                cs_n <= 1'b1;`,
+        `                if (start) begin`,
+        `                    busy       <= 1'b1;`,
+        `                    cs_n       <= 1'b0;`,
+        `                    tx_shreg   <= tx_data;`,
+        `                    rx_shreg   <= ${width}'d0;`,
+        `                    mosi       <= tx_data[${width - 1}];`,
+        `                    bit_cnt    <= ${bitW}'d${width};`,
+        `                    div_cnt    <= ${divW}'d0;`,
+        `                    half_phase <= 1'b0;`,
+        `                end`,
+        `            end else if (div_cnt < ${divW}'d${clkDiv - 1}) begin`,
+        `                div_cnt <= div_cnt + ${divW}'d1;`,
+        `            end else begin`,
+        `                div_cnt <= ${divW}'d0;`,
+        `                if (!half_phase) begin`,
+        `                    // Leading edge of SCK`,
+        `                    sck        <= ~CPOL;`,
+        `                    half_phase <= 1'b1;`,
+        sampleOnLeading
+          ? `                    rx_shreg   <= {rx_shreg[${width - 2}:0], miso};`
+          : `                    mosi       <= tx_shreg[${width - 1}];`,
+        `                end else begin`,
+        `                    // Trailing edge of SCK`,
+        `                    sck        <= CPOL;`,
+        `                    half_phase <= 1'b0;`,
+        sampleOnLeading
+          ? `                    tx_shreg   <= {tx_shreg[${width - 2}:0], 1'b0};`
+          : `                    rx_shreg   <= {rx_shreg[${width - 2}:0], miso};`,
+        sampleOnLeading
+          ? `                    mosi       <= tx_shreg[${width - 2}];`
+          : `                    tx_shreg   <= {tx_shreg[${width - 2}:0], 1'b0};`,
+        `                    if (bit_cnt == ${bitW}'d1) begin`,
+        `                        busy    <= 1'b0;`,
+        `                        cs_n    <= 1'b1;`,
+        `                        done    <= 1'b1;`,
+        sampleOnLeading
+          ? `                        rx_data <= rx_shreg;`
+          : `                        rx_data <= {rx_shreg[${width - 2}:0], miso};`,
+        `                    end else begin`,
+        `                        bit_cnt <= bit_cnt - ${bitW}'d1;`,
+        `                    end`,
+        `                end`,
+        `            end`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `SPI Master — ${width}-bit, Mode ${modeNum} (CPOL=${cpol}/CPHA=${cpha}), /${clkDiv * 2}`,
+          luts: width * 2 + divW + 26,
+          ffs: width * 3 + divW + bitW + 8,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 14. XADC System Monitor Wizard
+  {
+    id: 'xadc_wiz',
+    name: 'XADC System Monitor Wizard',
+    defaultComponentName: 'xadc_wiz_0',
+    category: 'FPGA Features and Design',
+    subCategory: 'System Monitor',
+    taxonomy: 'FPGA Features and Design / System Monitor',
+    vlnv: 'xilinx.com:ip:xadc_wiz:3.3',
+    version: '3.3',
+    license: 'Included',
+    shortDesc: 'Artix-7 12-bit Dual-ADC System Monitor with DRP interface, Temp/VCCINT channels, and alarm thresholds.',
+    description:
+      'Models the Artix-7 XADC Dynamic Reconfiguration Port (DRP) register map for on-die temperature (0x00), VCCINT (0x01), VCCAUX (0x02), and JXADC auxiliary channels (0x16/0x1E) with continuous channel sequencing and configurable thermal/voltage alarm comparators.',
+    defaults: {
+      enableTemp: true,
+      enableVccint: true,
+      enableVaux: true,
+      tempAlarmC: 85,
+      vccAlarmMv: 1050,
+      resetType: 'active_high',
+    },
+    configFields: [
+      { key: 'enableTemp', label: 'Monitor Die Temperature Channel (DRP 7\'h00)', type: 'checkbox', tab: 'config' },
+      { key: 'enableVccint', label: 'Monitor VCCINT Rail Channel (DRP 7\'h01)', type: 'checkbox', tab: 'config' },
+      { key: 'enableVaux', label: 'Monitor Basys 3 JXADC Aux Channel (DRP 7\'h16)', type: 'checkbox', tab: 'config' },
+      { key: 'tempAlarmC', label: 'Over-Temperature Alarm Threshold (°C)', type: 'number', min: 50, max: 125, step: 1, tab: 'config' },
+      { key: 'vccAlarmMv', label: 'VCCINT High Alarm Threshold (mV)', type: 'number', min: 950, max: 1150, step: 10, tab: 'config' },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (reset_in)' },
+          { value: 'active_low', label: 'Active Low (resetn_in)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const tempAlarmC = clampInt(p.tempAlarmC, 50, 125, 85);
+      const vccAlarmMv = clampInt(p.vccAlarmMv, 950, 1150, 1050);
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'resetn_in' : 'reset_in';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      // Convert °C -> 12-bit Artix-7 XADC code (T = code*503.975/4096 - 273.15), left-aligned in [15:4]
+      const tempCode12 = Math.max(0, Math.min(4095, Math.round(((tempAlarmC + 273.15) * 4096) / 503.975)));
+      const tempNom12 = Math.round(((42.0 + 273.15) * 4096) / 503.975); // ~42°C nominal die temp
+      const vccCode12 = Math.max(0, Math.min(4095, Math.round((vccAlarmMv / 3000) * 4096)));
+      const vccNom12 = Math.round((1000 / 3000) * 4096); // 1.000V VCCINT nominal
+      const vccAux12 = Math.round((1800 / 3000) * 4096); // 1.800V VCCAUX nominal
+
+      const ports = [
+        { name: 'dclk_in', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'daddr_in', dir: 'input', width: 7, kind: 'wire' },
+        { name: 'den_in', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'dwe_in', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'di_in', dir: 'input', width: 16, kind: 'wire' },
+        { name: 'do_out', dir: 'output', width: 16, kind: 'reg' },
+        { name: 'drdy_out', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'channel_out', dir: 'output', width: 5, kind: 'reg' },
+        { name: 'eoc_out', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'alarm_out', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'ot_out', dir: 'output', width: 1, kind: 'reg' },
+      ];
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — XADC System Monitor Wizard (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable Artix-7 XADC DRP Monitor)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : Temp Alarm=${tempAlarmC}C (0x${(tempCode12 << 4).toString(16)}), VCCINT Alarm=${vccAlarmMv}mV`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    reg [15:0] reg_temp     = 16'h${(tempNom12 << 4).toString(16).padStart(4, '0')};`,
+        `    reg [15:0] reg_vccint   = 16'h${(vccNom12 << 4).toString(16).padStart(4, '0')};`,
+        `    reg [15:0] reg_vccaux   = 16'h${(vccAux12 << 4).toString(16).padStart(4, '0')};`,
+        `    reg [15:0] reg_vaux6    = 16'h4000;`,
+        `    reg [15:0] reg_ot_limit = 16'h${(tempCode12 << 4).toString(16).padStart(4, '0')};`,
+        `    reg [15:0] reg_vcc_lim  = 16'h${(vccCode12 << 4).toString(16).padStart(4, '0')};`,
+        `    reg [7:0]  conv_cnt     = 8'd0;`,
+        ``,
+        `    always @(posedge dclk_in) begin`,
+        `        if (${rstCond}) begin`,
+        `            do_out      <= 16'd0;`,
+        `            drdy_out    <= 1'b0;`,
+        `            channel_out <= 5'd0;`,
+        `            eoc_out     <= 1'b0;`,
+        `            alarm_out   <= 1'b0;`,
+        `            ot_out      <= 1'b0;`,
+        `            conv_cnt    <= 8'd0;`,
+        `        end else begin`,
+        `            drdy_out <= 1'b0;`,
+        `            eoc_out  <= 1'b0;`,
+        `            // Periodic EOC sequencer`,
+        `            if (conv_cnt == 8'd103) begin`,
+        `                conv_cnt    <= 8'd0;`,
+        `                eoc_out     <= 1'b1;`,
+        `                channel_out <= (channel_out == 5'd22) ? 5'd0 : (channel_out == 5'd1 ? 5'd22 : channel_out + 5'd1);`,
+        `            end else begin`,
+        `                conv_cnt <= conv_cnt + 8'd1;`,
+        `            end`,
+        ``,
+        `            // DRP read / threshold write interface`,
+        `            if (den_in) begin`,
+        `                drdy_out <= 1'b1;`,
+        `                if (dwe_in) begin`,
+        `                    case (daddr_in)`,
+        `                        7'h50: reg_ot_limit <= di_in;`,
+        `                        7'h51: reg_vcc_lim  <= di_in;`,
+        `                        7'h00: reg_temp     <= di_in;`,
+        `                        7'h01: reg_vccint   <= di_in;`,
+        `                        7'h16: reg_vaux6    <= di_in;`,
+        `                        default: ;`,
+        `                    endcase`,
+        `                end else begin`,
+        `                    case (daddr_in)`,
+        `                        7'h00: do_out <= reg_temp;`,
+        `                        7'h01: do_out <= reg_vccint;`,
+        `                        7'h02: do_out <= reg_vccaux;`,
+        `                        7'h16: do_out <= reg_vaux6;`,
+        `                        7'h50: do_out <= reg_ot_limit;`,
+        `                        7'h51: do_out <= reg_vcc_lim;`,
+        `                        default: do_out <= 16'd0;`,
+        `                    endcase`,
+        `                end`,
+        `            end`,
+        ``,
+        `            // Alarm threshold comparators`,
+        `            ot_out    <= ${p.enableTemp ? '(reg_temp > reg_ot_limit)' : "1'b0"};`,
+        `            alarm_out <= ${p.enableTemp ? '(reg_temp > reg_ot_limit)' : "1'b0"} | ${p.enableVccint ? '(reg_vccint > reg_vcc_lim)' : "1'b0"};`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `XADC Monitor — DRP Temp/VCCINT/VAUX (OT=${tempAlarmC}°C, VCC=${vccAlarmMv}mV)`,
+          luts: 92,
+          ffs: 128,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 15. CORDIC Trigonometric Engine
+  {
+    id: 'cordic',
+    name: 'CORDIC Trigonometric Engine',
+    defaultComponentName: 'cordic_0',
+    category: 'Math Functions',
+    subCategory: 'CORDIC',
+    taxonomy: 'Math Functions / CORDIC',
+    vlnv: 'xilinx.com:ip:cordic:6.0',
+    version: '6.0',
+    license: 'Included',
+    shortDesc: 'Iterative shift-and-add CORDIC engine for Sine/Cosine rotation or ArcTan/Magnitude vectoring.',
+    description:
+      'Computes Sine & Cosine (Rotation mode) or ArcTan & Magnitude (Vectoring mode) using multiplier-free shift-and-add CORDIC iterations with a precomputed arctan lookup table and fixed-point scaling constant K = 0.607253.',
+    defaults: {
+      funcMode: 'sincos',
+      dataWidth: 16,
+      iterations: 12,
+      resetType: 'active_high',
+    },
+    configFields: [
+      {
+        key: 'funcMode',
+        label: 'Functional Mode',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 'sincos', label: 'Sin and Cos (Rotation Mode)' },
+          { value: 'atan', label: 'ArcTan & Magnitude (Vectoring Mode)' },
+        ],
+      },
+      {
+        key: 'dataWidth',
+        label: 'Data Width (signed fixed-point bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 12, label: '12-bit Signed' },
+          { value: 16, label: '16-bit Signed (Default)' },
+          { value: 24, label: '24-bit Signed' },
+        ],
+      },
+      {
+        key: 'iterations',
+        label: 'CORDIC Iterations',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8, label: '8 Iterations (Fast)' },
+          { value: 12, label: '12 Iterations (Balanced)' },
+          { value: 16, label: '16 Iterations (High Precision)' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const funcMode = p.funcMode === 'atan' ? 'atan' : 'sincos';
+      const width = [12, 16, 24].includes(Number(p.dataWidth)) ? Number(p.dataWidth) : 16;
+      const iters = Math.min(width - 2, [8, 12, 16].includes(Number(p.iterations)) ? Number(p.iterations) : 12);
+      const iterW = Math.max(3, clog2(iters + 1));
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      // Scale: full circle 2*pi maps to 2^width signed (-pi..+pi => -2^(W-1)..+2^(W-1)-1)
+      const scaleAngle = Math.pow(2, width - 1) / Math.PI;
+      // Gain constant K = prod(1/sqrt(1+2^-2i)) * 2^(W-2)
+      let kVal = 1.0;
+      for (let i = 0; i < iters; i++) kVal /= Math.sqrt(1 + Math.pow(2, -2 * i));
+      const kFixed = Math.round(kVal * Math.pow(2, width - 2));
+
+      const atanCases = [];
+      for (let i = 0; i < iters; i++) {
+        const ang = Math.round(Math.atan(Math.pow(2, -i)) * scaleAngle);
+        atanCases.push(`            ${iterW}'d${i}: atan_val = ${width}'sd${ang};`);
+      }
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'start', dir: 'input', width: 1, kind: 'wire' },
+      ];
+      if (funcMode === 'sincos') {
+        ports.push(
+          { name: 'phase_in', dir: 'input', width, kind: 'wire' },
+          { name: 'sin_out', dir: 'output', width, kind: 'reg' },
+          { name: 'cos_out', dir: 'output', width, kind: 'reg' }
+        );
+      } else {
+        ports.push(
+          { name: 'x_in', dir: 'input', width, kind: 'wire' },
+          { name: 'y_in', dir: 'input', width, kind: 'wire' },
+          { name: 'mag_out', dir: 'output', width, kind: 'reg' },
+          { name: 'phase_out', dir: 'output', width, kind: 'reg' }
+        );
+      }
+      ports.push(
+        { name: 'busy', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'valid_out', dir: 'output', width: 1, kind: 'reg' }
+      );
+
+      const startAssigns = funcMode === 'sincos'
+        ? [
+            `                    x_reg <= ${width}'sd${kFixed};`,
+            `                    y_reg <= ${width}'sd0;`,
+            `                    z_reg <= phase_in;`,
+          ]
+        : [
+            `                    x_reg <= x_in;`,
+            `                    y_reg <= y_in;`,
+            `                    z_reg <= ${width}'sd0;`,
+          ];
+
+      const dirCond = funcMode === 'sincos' ? 'z_reg >= 0' : 'y_reg < 0';
+      const finishAssigns = funcMode === 'sincos'
+        ? [
+            `                        cos_out   <= x_reg;`,
+            `                        sin_out   <= y_reg;`,
+          ]
+        : [
+            `                        mag_out   <= x_reg;`,
+            `                        phase_out <= z_reg;`,
+          ];
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — CORDIC Trigonometric Engine (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable Iterative Shift-Add CORDIC)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : Mode=${funcMode === 'sincos' ? 'Sin/Cos' : 'ArcTan/Mag'}, ${width}-bit, ${iters} iterations`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    reg signed [${width - 1}:0] x_reg = ${width}'sd0;`,
+        `    reg signed [${width - 1}:0] y_reg = ${width}'sd0;`,
+        `    reg signed [${width - 1}:0] z_reg = ${width}'sd0;`,
+        `    reg [${iterW - 1}:0] iter_cnt = ${iterW}'d0;`,
+        ``,
+        `    reg signed [${width - 1}:0] atan_val;`,
+        `    always @(*) begin`,
+        `        case (iter_cnt)`,
+        ...atanCases,
+        `            default: atan_val = ${width}'sd0;`,
+        `        endcase`,
+        `    end`,
+        ``,
+        `    wire signed [${width - 1}:0] x_shift = x_reg >>> iter_cnt;`,
+        `    wire signed [${width - 1}:0] y_shift = y_reg >>> iter_cnt;`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            x_reg     <= ${width}'sd0;`,
+        `            y_reg     <= ${width}'sd0;`,
+        `            z_reg     <= ${width}'sd0;`,
+        `            iter_cnt  <= ${iterW}'d0;`,
+        `            busy      <= 1'b0;`,
+        `            valid_out <= 1'b0;`,
+        funcMode === 'sincos'
+          ? `            sin_out   <= ${width}'sd0;\n            cos_out   <= ${width}'sd0;`
+          : `            mag_out   <= ${width}'sd0;\n            phase_out <= ${width}'sd0;`,
+        `        end else begin`,
+        `            valid_out <= 1'b0;`,
+        `            if (!busy) begin`,
+        `                if (start) begin`,
+        ...startAssigns,
+        `                    iter_cnt <= ${iterW}'d0;`,
+        `                    busy     <= 1'b1;`,
+        `                end`,
+        `            end else begin`,
+        `                if (${dirCond}) begin`,
+        `                    x_reg <= x_reg - y_shift;`,
+        `                    y_reg <= y_reg + x_shift;`,
+        `                    z_reg <= z_reg - atan_val;`,
+        `                end else begin`,
+        `                    x_reg <= x_reg + y_shift;`,
+        `                    y_reg <= y_reg - x_shift;`,
+        `                    z_reg <= z_reg + atan_val;`,
+        `                end`,
+        `                if (iter_cnt == ${iterW}'d${iters - 1}) begin`,
+        `                    busy      <= 1'b0;`,
+        `                    valid_out <= 1'b1;`,
+        ...finishAssigns,
+        `                end else begin`,
+        `                    iter_cnt <= iter_cnt + ${iterW}'d1;`,
+        `                end`,
+        `            end`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `CORDIC ${funcMode === 'sincos' ? 'Sin/Cos' : 'ArcTan'} — ${width}-bit, ${iters} iters`,
+          luts: width * 6 + iters * 4,
+          ffs: width * 5 + iterW + 4,
+          brams: 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 16. DDS Waveform Compiler
+  {
+    id: 'dds_compiler',
+    name: 'DDS Waveform Compiler',
+    defaultComponentName: 'dds_compiler_0',
+    category: 'DSP',
+    subCategory: 'Waveform Generation',
+    taxonomy: 'DSP / Waveform Generation',
+    vlnv: 'xilinx.com:ip:dds_compiler:6.0',
+    version: '6.0',
+    license: 'Included',
+    shortDesc: 'Direct Digital Synthesizer with phase accumulator and Sine/Square/Triangle LUT generator.',
+    description:
+      'Generates precision digital audio or RF waveforms using an N-bit phase accumulator and lookup table supporting Sine, Square, Triangle, or runtime-selectable waveforms over an AXI-Stream-style data/valid interface.',
+    defaults: {
+      phaseWidth: 24,
+      outWidth: 12,
+      lutDepth: 64,
+      waveformType: 'selectable',
+      resetType: 'active_low',
+    },
+    configFields: [
+      {
+        key: 'phaseWidth',
+        label: 'Phase Accumulator Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 16, label: '16-bit Phase Accumulator' },
+          { value: 24, label: '24-bit Phase Accumulator (Default)' },
+          { value: 32, label: '32-bit Phase Accumulator (Fine Resolution)' },
+        ],
+      },
+      {
+        key: 'outWidth',
+        label: 'Output Sample Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8, label: '8-bit Output' },
+          { value: 12, label: '12-bit Output (Default)' },
+          { value: 16, label: '16-bit Output (Audio PCM)' },
+        ],
+      },
+      {
+        key: 'lutDepth',
+        label: 'Sine LUT Resolution (entries)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 64, label: '64 Entries (6-bit LUT addr)' },
+          { value: 128, label: '128 Entries (7-bit LUT addr)' },
+          { value: 256, label: '256 Entries (8-bit LUT addr)' },
+        ],
+      },
+      {
+        key: 'waveformType',
+        label: 'Waveform Output Mode',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 'selectable', label: 'Selectable (0=Sine, 1=Square, 2=Triangle, 3=Saw)' },
+          { value: 'sine', label: 'Sine Wave Only (LUT)' },
+          { value: 'square', label: 'Square Wave Only' },
+          { value: 'triangle', label: 'Triangle Wave Only' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_low', label: 'Active Low (aresetn — AXI Standard)' },
+          { value: 'active_high', label: 'Active High (areset)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const phaseW = [16, 24, 32].includes(Number(p.phaseWidth)) ? Number(p.phaseWidth) : 24;
+      const outW = [8, 12, 16].includes(Number(p.outWidth)) ? Number(p.outWidth) : 12;
+      const lutDepth = [64, 128, 256].includes(Number(p.lutDepth)) ? Number(p.lutDepth) : 64;
+      const lutAddrW = clog2(lutDepth);
+      const waveType = ['selectable', 'sine', 'square', 'triangle'].includes(p.waveformType) ? p.waveformType : 'selectable';
+      const activeLow = p.resetType !== 'active_high';
+      const rstName = activeLow ? 'aresetn' : 'areset';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      const ports = [
+        { name: 'aclk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'en', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'phase_inc', dir: 'input', width: phaseW, kind: 'wire' },
+      ];
+      if (waveType === 'selectable') {
+        ports.push({ name: 'wave_sel', dir: 'input', width: 2, kind: 'wire' });
+      }
+      ports.push(
+        { name: 'm_axis_data_tdata', dir: 'output', width: outW, kind: 'reg' },
+        { name: 'm_axis_data_tvalid', dir: 'output', width: 1, kind: 'reg' }
+      );
+
+      const maxVal = (1 << outW) - 1;
+      const midVal = 1 << (outW - 1);
+      const amp = midVal - 1;
+      const needLut = waveType === 'sine' || waveType === 'selectable';
+      const lutLines = [];
+      if (needLut) {
+        lutLines.push(`    reg [${outW - 1}:0] sine_lut [0:${lutDepth - 1}];`);
+        lutLines.push(`    initial begin`);
+        for (let i = 0; i < lutDepth; i++) {
+          const sample = Math.max(0, Math.min(maxVal, Math.round(midVal + amp * Math.sin((2 * Math.PI * i) / lutDepth))));
+          lutLines.push(`        sine_lut[${i}] = ${outW}'d${sample};`);
+        }
+        lutLines.push(`    end`);
+        lutLines.push(``);
+      }
+
+      const hiIdx = phaseW - 1;
+      const lutLo = phaseW - lutAddrW;
+      const outLo = phaseW - outW;
+      let outAssignBlock;
+      if (waveType === 'sine') {
+        outAssignBlock = [`                m_axis_data_tdata <= sine_lut[phase_acc[${hiIdx}:${lutLo}]];`];
+      } else if (waveType === 'square') {
+        outAssignBlock = [`                m_axis_data_tdata <= phase_acc[${hiIdx}] ? ${outW}'d${maxVal} : ${outW}'d0;`];
+      } else if (waveType === 'triangle') {
+        outAssignBlock = [
+          `                m_axis_data_tdata <= phase_acc[${hiIdx}] ? (~phase_acc[${hiIdx - 1}:${outLo - 1}] << 1) : (phase_acc[${hiIdx - 1}:${outLo - 1}] << 1);`,
+        ];
+      } else {
+        outAssignBlock = [
+          `                case (wave_sel)`,
+          `                    2'd0: m_axis_data_tdata <= sine_lut[phase_acc[${hiIdx}:${lutLo}]];`,
+          `                    2'd1: m_axis_data_tdata <= phase_acc[${hiIdx}] ? ${outW}'d${maxVal} : ${outW}'d0;`,
+          `                    2'd2: m_axis_data_tdata <= phase_acc[${hiIdx}] ? {~phase_acc[${hiIdx - 1}:${outLo}], 1'b0} : {phase_acc[${hiIdx - 1}:${outLo}], 1'b0};`,
+          `                    default: m_axis_data_tdata <= phase_acc[${hiIdx}:${outLo}];`,
+          `                endcase`,
+        ];
+      }
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — DDS Waveform Compiler (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable Phase Accumulator + Waveform LUT)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${phaseW}-bit Phase, ${outW}-bit Out, ${lutDepth}-entry LUT, Mode=${waveType}`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    reg [${phaseW - 1}:0] phase_acc = ${phaseW}'d0;`,
+        ``,
+        ...lutLines,
+        `    always @(posedge aclk) begin`,
+        `        if (${rstCond}) begin`,
+        `            phase_acc          <= ${phaseW}'d0;`,
+        `            m_axis_data_tdata  <= ${outW}'d${midVal};`,
+        `            m_axis_data_tvalid <= 1'b0;`,
+        `        end else if (en) begin`,
+        `            phase_acc          <= phase_acc + phase_inc;`,
+        `            m_axis_data_tvalid <= 1'b1;`,
+        ...outAssignBlock,
+        `        end else begin`,
+        `            m_axis_data_tvalid <= 1'b0;`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `DDS Compiler — ${phaseW}-bit Phase, ${outW}-bit ${waveType}`,
+          luts: phaseW + outW * 3 + (needLut ? Math.round(lutDepth / 4) : 4),
+          ffs: phaseW + outW + 2,
+          brams: needLut && lutDepth >= 256 ? 1 : 0,
+          dsps: 0,
+        },
+      };
+    },
+  },
+
+  // 17. FIR Digital Noise Filter
+  {
+    id: 'fir_compiler',
+    name: 'FIR Digital Noise Filter',
+    defaultComponentName: 'fir_compiler_0',
+    category: 'DSP',
+    subCategory: 'Filters',
+    taxonomy: 'DSP / Filters',
+    vlnv: 'xilinx.com:ip:fir_compiler:7.2',
+    version: '7.2',
+    license: 'Included',
+    shortDesc: 'Configurable 4/8/16-tap signed FIR digital noise-reduction filter for VoiceBridge & DSP pipelines.',
+    description:
+      'Synthesizes a signed tapped-delay-line Finite Impulse Response (FIR) filter with Q8 normalized fixed-point coefficients (Moving Average or Windowed Low-Pass) over AXI-Stream data/valid ports, ready for VoiceBridge audio denoising.',
+    defaults: {
+      numTaps: 8,
+      dataWidth: 16,
+      filterProfile: 'lowpass',
+      resetType: 'active_low',
+    },
+    configFields: [
+      {
+        key: 'numTaps',
+        label: 'Number of FIR Filter Taps',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 4, label: '4 Taps (Ultra-Low Area)' },
+          { value: 8, label: '8 Taps (VoiceBridge Recommended)' },
+          { value: 16, label: '16 Taps (High Attenuation)' },
+        ],
+      },
+      {
+        key: 'dataWidth',
+        label: 'Signed Sample Data Width (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8, label: '8-bit Signed' },
+          { value: 12, label: '12-bit Signed' },
+          { value: 16, label: '16-bit Signed PCM (Default)' },
+          { value: 24, label: '24-bit Signed PCM' },
+        ],
+      },
+      {
+        key: 'filterProfile',
+        label: 'Coefficient Profile (Q8 Normalized)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 'lowpass', label: 'Hamming Windowed Low-Pass (Voice Denoise)' },
+          { value: 'moving_avg', label: 'Uniform Moving-Average Boxcar Filter' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_low', label: 'Active Low (aresetn — AXI Standard)' },
+          { value: 'active_high', label: 'Active High (areset)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const taps = [4, 8, 16].includes(Number(p.numTaps)) ? Number(p.numTaps) : 8;
+      const width = [8, 12, 16, 24].includes(Number(p.dataWidth)) ? Number(p.dataWidth) : 16;
+      const profile = p.filterProfile === 'moving_avg' ? 'moving_avg' : 'lowpass';
+      const activeLow = p.resetType !== 'active_high';
+      const rstName = activeLow ? 'aresetn' : 'areset';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      // Compute Q8 integer coefficients summing to exactly 256
+      const coeffs = [];
+      if (profile === 'moving_avg') {
+        const c = Math.round(256 / taps);
+        for (let i = 0; i < taps; i++) coeffs.push(c);
+      } else {
+        const raw = [];
+        let sum = 0;
+        for (let i = 0; i < taps; i++) {
+          const w = 0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (taps - 1));
+          const v = Math.max(0.08, w);
+          raw.push(v);
+          sum += v;
+        }
+        let intSum = 0;
+        for (let i = 0; i < taps; i++) {
+          const q = Math.max(1, Math.round((raw[i] / sum) * 256));
+          coeffs.push(q);
+          intSum += q;
+        }
+        // Adjust center tap so sum == 256 (unity DC gain after >>> 8)
+        coeffs[Math.floor(taps / 2)] += (256 - intSum);
+      }
+
+      const accW = width + 10;
+      const ports = [
+        { name: 'aclk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 's_axis_data_tdata', dir: 'input', width, kind: 'wire' },
+        { name: 's_axis_data_tvalid', dir: 'input', width: 1, kind: 'wire' },
+        { name: 'm_axis_data_tdata', dir: 'output', width, kind: 'reg' },
+        { name: 'm_axis_data_tvalid', dir: 'output', width: 1, kind: 'reg' },
+      ];
+
+      const delayDecls = [];
+      const resetDelays = [];
+      const shiftDelays = [];
+      const macTerms = [];
+      for (let i = 0; i < taps; i++) {
+        delayDecls.push(`    reg signed [${width - 1}:0] tap_${i} = ${width}'sd0;`);
+        resetDelays.push(`            tap_${i} <= ${width}'sd0;`);
+        if (i === 0) {
+          shiftDelays.push(`            tap_0 <= s_axis_data_tdata;`);
+        } else {
+          shiftDelays.push(`            tap_${i} <= tap_${i - 1};`);
+        }
+        macTerms.push(`(tap_${i} * 10'sd${coeffs[i]})`);
+      }
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — FIR Digital Noise Filter (${mod})`,
+        `// VLNV   : ${this.vlnv} (VoiceBridge Synthesizable Q8 FIR Filter)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${taps} Taps, ${width}-bit Signed, Profile=${profile}, Coeffs=[${coeffs.join(', ')}]`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        ...delayDecls,
+        ``,
+        `    wire signed [${accW - 1}:0] fir_acc =`,
+        `        ${macTerms.join(' +\n        ')};`,
+        ``,
+        `    always @(posedge aclk) begin`,
+        `        if (${rstCond}) begin`,
+        ...resetDelays,
+        `            m_axis_data_tdata  <= ${width}'sd0;`,
+        `            m_axis_data_tvalid <= 1'b0;`,
+        `        end else if (s_axis_data_tvalid) begin`,
+        ...shiftDelays,
+        `            m_axis_data_tdata  <= fir_acc[${width + 7}:8];`,
+        `            m_axis_data_tvalid <= 1'b1;`,
+        `        end else begin`,
+        `            m_axis_data_tvalid <= 1'b0;`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].join('\n');
+
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `${taps}-Tap FIR Filter (${width}-bit ${profile === 'lowpass' ? 'Low-Pass' : 'Moving Avg'})`,
+          luts: taps * width,
+          ffs: (taps + 1) * width + 2,
+          brams: 0,
+          dsps: profile === 'moving_avg' ? 0 : Math.min(taps, 8),
+        },
+      };
+    },
+  },
+
+  // 18. Integrated Logic Analyzer (ILA Debug Core)
+  {
+    id: 'ila',
+    name: 'Integrated Logic Analyzer (ILA Debug Core)',
+    defaultComponentName: 'ila_0',
+    category: 'Debug & Verification',
+    subCategory: 'Debug',
+    taxonomy: 'Debug & Verification / Debug',
+    vlnv: 'xilinx.com:ip:ila:6.2',
+    version: '6.2',
+    license: 'Included',
+    shortDesc: 'On-chip Integrated Logic Analyzer with 1–4 probe ports, trigger comparator, and BRAM sample buffer.',
+    description:
+      'Captures real-time internal FPGA signals into an on-chip sample buffer (256/512/1024 samples) upon an armable hardware trigger condition (equal, not-equal, or rising edge) with readout ports for hardware verification.',
+    defaults: {
+      numProbes: 2,
+      probeWidth: 16,
+      sampleDepth: 256,
+      triggerMode: 'eq',
+      resetType: 'active_high',
+    },
+    configFields: [
+      {
+        key: 'numProbes',
+        label: 'Number of Probe Ports (1..4)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 1, label: '1 Probe Port (probe0)' },
+          { value: 2, label: '2 Probe Ports (probe0, probe1)' },
+          { value: 3, label: '3 Probe Ports (probe0..probe2)' },
+          { value: 4, label: '4 Probe Ports (probe0..probe3)' },
+        ],
+      },
+      {
+        key: 'probeWidth',
+        label: 'Width per Probe Port (bits)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 8, label: '8-bit per Probe' },
+          { value: 16, label: '16-bit per Probe (Default)' },
+          { value: 32, label: '32-bit per Probe' },
+        ],
+      },
+      {
+        key: 'sampleDepth',
+        label: 'Capture Sample Depth',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 256, label: '256 Samples (8-bit addr)' },
+          { value: 512, label: '512 Samples (9-bit addr)' },
+          { value: 1024, label: '1024 Samples (10-bit addr)' },
+        ],
+      },
+      {
+        key: 'triggerMode',
+        label: 'Trigger Comparator Mode (on probe0)',
+        type: 'select',
+        tab: 'config',
+        options: [
+          { value: 'eq', label: 'Match Equal (probe0 == trig_match)' },
+          { value: 'neq', label: 'Match Not Equal (probe0 != trig_match)' },
+          { value: 'rising', label: 'Rising Edge on probe0[0]' },
+        ],
+      },
+      {
+        key: 'resetType',
+        label: 'Reset Polarity',
+        type: 'select',
+        tab: 'ports',
+        options: [
+          { value: 'active_high', label: 'Active High (rst)' },
+          { value: 'active_low', label: 'Active Low (rst_n)' },
+        ],
+      },
+    ],
+    build(mod, rawParams) {
+      const p = { ...this.defaults, ...rawParams };
+      const numProbes = clampInt(p.numProbes, 1, 4, 2);
+      const probeW = [8, 16, 32].includes(Number(p.probeWidth)) ? Number(p.probeWidth) : 16;
+      const depth = [256, 512, 1024].includes(Number(p.sampleDepth)) ? Number(p.sampleDepth) : 256;
+      const addrW = clog2(depth);
+      const trigMode = ['eq', 'neq', 'rising'].includes(p.triggerMode) ? p.triggerMode : 'eq';
+      const totalW = numProbes * probeW;
+      const activeLow = p.resetType === 'active_low';
+      const rstName = activeLow ? 'rst_n' : 'rst';
+      const rstCond = activeLow ? `!${rstName}` : rstName;
+
+      const ports = [
+        { name: 'clk', dir: 'input', width: 1, kind: 'wire', isClock: true },
+        { name: rstName, dir: 'input', width: 1, kind: 'wire', isReset: true, isActiveLow: activeLow },
+        { name: 'arm', dir: 'input', width: 1, kind: 'wire' },
+      ];
+      for (let i = 0; i < numProbes; i++) {
+        ports.push({ name: `probe${i}`, dir: 'input', width: probeW, kind: 'wire' });
+      }
+      if (trigMode !== 'rising') {
+        ports.push({ name: 'trig_match', dir: 'input', width: probeW, kind: 'wire' });
+      }
+      ports.push(
+        { name: 'rd_addr', dir: 'input', width: addrW, kind: 'wire' },
+        { name: 'triggered', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'capture_done', dir: 'output', width: 1, kind: 'reg' },
+        { name: 'capture_data', dir: 'output', width: totalW, kind: 'reg' }
+      );
+
+      const probeConcat = Array.from({ length: numProbes }, (_, i) => `probe${numProbes - 1 - i}`).join(', ');
+      const trigExpr =
+        trigMode === 'eq'
+          ? '(probe0 == trig_match)'
+          : trigMode === 'neq'
+            ? '(probe0 != trig_match)'
+            : '(probe0[0] && !probe0_lsb_d)';
+
+      const verilogContent = [
+        `// ============================================================================`,
+        `// AMD Vivado 2025.2 IP Core — Integrated Logic Analyzer (${mod})`,
+        `// VLNV   : ${this.vlnv} (Synthesizable On-Chip ILA Capture Core)`,
+        `// Target : ${TARGET_PART} (${TARGET_BOARD})`,
+        `// Config : ${numProbes} Probe(s) x ${probeW}-bit, Depth=${depth}, Trigger=${trigMode}`,
+        `// ============================================================================`,
+        `\`timescale 1ns / 1ps`,
+        ``,
+        `module ${mod} (`,
+        ...ports.map((pt, i) => formatPortDecl(pt, i === ports.length - 1)),
+        `);`,
+        `    localparam [1:0] ST_IDLE    = 2'd0;`,
+        `    localparam [1:0] ST_ARMED   = 2'd1;`,
+        `    localparam [1:0] ST_CAPTURE = 2'd2;`,
+        `    localparam [1:0] ST_DONE    = 2'd3;`,
+        ``,
+        `    reg [1:0] state = ST_IDLE;`,
+        `    reg [${addrW - 1}:0] wr_addr = ${addrW}'d0;`,
+        `    reg [${totalW - 1}:0] sample_mem [0:${depth - 1}];`,
+        trigMode === 'rising' ? `    reg probe0_lsb_d = 1'b0;` : '',
+        `    wire [${totalW - 1}:0] packed_probes = {${probeConcat}};`,
+        `    wire trig_hit = ${trigExpr};`,
+        ``,
+        `    always @(posedge clk) begin`,
+        `        if (${rstCond}) begin`,
+        `            state        <= ST_IDLE;`,
+        `            wr_addr      <= ${addrW}'d0;`,
+        `            triggered    <= 1'b0;`,
+        `            capture_done <= 1'b0;`,
+        `            capture_data <= ${totalW}'d0;`,
+        trigMode === 'rising' ? `            probe0_lsb_d <= 1'b0;` : '',
+        `        end else begin`,
+        trigMode === 'rising' ? `            probe0_lsb_d <= probe0[0];` : '',
+        `            capture_data <= sample_mem[rd_addr];`,
+        `            case (state)`,
+        `                ST_IDLE: begin`,
+        `                    if (arm) begin`,
+        `                        wr_addr      <= ${addrW}'d0;`,
+        `                        triggered    <= 1'b0;`,
+        `                        capture_done <= 1'b0;`,
+        `                        state        <= ST_ARMED;`,
+        `                    end`,
+        `                end`,
+        `                ST_ARMED: begin`,
+        `                    if (trig_hit) begin`,
+        `                        sample_mem[wr_addr] <= packed_probes;`,
+        `                        wr_addr   <= wr_addr + ${addrW}'d1;`,
+        `                        triggered <= 1'b1;`,
+        `                        state     <= ST_CAPTURE;`,
+        `                    end`,
+        `                end`,
+        `                ST_CAPTURE: begin`,
+        `                    sample_mem[wr_addr] <= packed_probes;`,
+        `                    if (wr_addr == ${addrW}'d${depth - 1}) begin`,
+        `                        capture_done <= 1'b1;`,
+        `                        state        <= ST_DONE;`,
+        `                    end else begin`,
+        `                        wr_addr <= wr_addr + ${addrW}'d1;`,
+        `                    end`,
+        `                end`,
+        `                ST_DONE: begin`,
+        `                    if (!arm) state <= ST_IDLE;`,
+        `                end`,
+        `                default: state <= ST_IDLE;`,
+        `            endcase`,
+        `        end`,
+        `    end`,
+        `endmodule`,
+        ``,
+      ].filter((l) => l !== '').join('\n');
+
+      const totalBits = depth * totalW;
+      return {
+        ports,
+        verilogContent,
+        summary: {
+          headline: `ILA Core — ${numProbes}x${probeW}-bit Probes, ${depth} Samples (${trigMode})`,
+          luts: probeW * 2 + addrW + 24,
+          ffs: totalW + addrW + 8,
+          brams: Math.max(1, Math.ceil(totalBits / 18432)),
           dsps: 0,
         },
       };

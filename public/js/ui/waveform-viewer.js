@@ -480,6 +480,324 @@ function synthesizeVcdFromParsed(waveform) {
   return lines.join('\n') + '\n';
 }
 
+// ============================================================================
+// Vivado `.wcfg` Waveform Configuration XML Serializer & Parser
+// ============================================================================
+
+const WCFG_RADIX_TO_VIVADO = Object.freeze({
+  hex: 'HEXRADIX',
+  bin: 'BINARYRADIX',
+  udec: 'UNSIGNEDDECRADIX',
+  sdec: 'SIGNEDDECRADIX',
+  ascii: 'ASCIIRADIX'
+});
+
+const VIVADO_RADIX_TO_VIEWER = Object.freeze({
+  HEXRADIX: 'hex',
+  BINARYRADIX: 'bin',
+  UNSIGNEDDECRADIX: 'udec',
+  SIGNEDDECRADIX: 'sdec',
+  ASCIIRADIX: 'ascii',
+  OCTALRADIX: 'hex',
+  hex: 'hex',
+  bin: 'bin',
+  udec: 'udec',
+  sdec: 'sdec',
+  ascii: 'ascii'
+});
+
+function escapeXmlText(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function unescapeXmlText(raw) {
+  return String(raw ?? '')
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function toVivadoFpName(sigPath) {
+  const s = String(sigPath || '').trim();
+  if (!s) return '/';
+  if (s.startsWith('/')) return s;
+  return '/' + s.replace(/\./g, '/');
+}
+
+function fromVivadoFpName(fpName) {
+  const cleaned = unescapeXmlText(String(fpName || '')).trim().replace(/^\/+/, '');
+  if (!cleaned) return '';
+  return cleaned.replace(/\//g, '.');
+}
+
+function formatWcfgTimePs(ps) {
+  const val = Number(ps);
+  if (!Number.isFinite(val)) return '0 ps';
+  const rounded = Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val) : Number(val.toFixed(3));
+  return `${rounded} ps`;
+}
+
+function parseWcfgTimeToPs(rawTime) {
+  if (rawTime === null || rawTime === undefined) return null;
+  const str = unescapeXmlText(String(rawTime)).trim();
+  if (!str) return null;
+  if (/^-?[0-9]*\.?[0-9]+$/.test(str)) {
+    const n = Number(str);
+    return Number.isFinite(n) ? n : null;
+  }
+  const match = str.toLowerCase().match(/^(-?[0-9]*\.?[0-9]+)\s*(fs|ps|ns|us|µs|ms|s)$/);
+  if (!match) return null;
+  const num = parseFloat(match[1]);
+  const unit = match[2];
+  const mult =
+    unit === 'fs' ? 1e-3 :
+    unit === 'ps' ? 1 :
+    unit === 'ns' ? 1e3 :
+    unit === 'us' || unit === 'µs' ? 1e6 :
+    unit === 'ms' ? 1e9 :
+    unit === 's' ? 1e12 : 1;
+  return Number.isFinite(num) ? num * mult : null;
+}
+
+/**
+ * Serialize waveform viewer configuration into authentic AMD Vivado `.wcfg` (`<wave_config>`) XML.
+ */
+export function serializeWcfgXml({
+  name = 'waveform.wcfg',
+  signals = [],
+  radices = {},
+  expanded = [],
+  cursor1Ps = null,
+  cursor2Ps = null,
+  viewStartPs = 0,
+  viewEndPs = 1000
+} = {}) {
+  const cfgName = String(name || 'waveform.wcfg').trim() || 'waveform.wcfg';
+  const wdbPath = cfgName.replace(/\.wcfg$/i, '') + '.wdb';
+
+  const radixLookup = new Map();
+  if (radices instanceof Map) {
+    for (const [k, v] of radices.entries()) radixLookup.set(String(k), String(v));
+  } else if (radices && typeof radices === 'object') {
+    for (const [k, v] of Object.entries(radices)) radixLookup.set(String(k), String(v));
+  }
+
+  const expandedSet = new Set(
+    (expanded instanceof Set ? Array.from(expanded) : Array.isArray(expanded) ? expanded : [])
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+  );
+
+  const normalizedEntries = (Array.isArray(signals) ? signals : [])
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        const dotName = entry.startsWith('/') ? fromVivadoFpName(entry) : entry.trim();
+        if (!dotName) return null;
+        const shortName = dotName.includes('.') ? dotName.slice(dotName.lastIndexOf('.') + 1) : dotName;
+        const isBus = /\[\s*-?\d+\s*:\s*-?\d+\s*\]$/.test(shortName);
+        const rawRadix = radixLookup.get(dotName) || radixLookup.get(entry) || radixLookup.get(shortName) || '';
+        const isExpanded = expandedSet.has(dotName) || expandedSet.has(entry) || expandedSet.has(shortName);
+        return {
+          dotName,
+          fpName: toVivadoFpName(dotName),
+          shortName,
+          type: isBus ? 'array' : 'logic',
+          radix: rawRadix,
+          isExpanded
+        };
+      }
+      if (entry && typeof entry === 'object') {
+        const dotName = String(entry.fullName || entry.key || entry.name || '').trim();
+        if (!dotName) return null;
+        const shortName = String(
+          entry.displayName || (dotName.includes('.') ? dotName.slice(dotName.lastIndexOf('.') + 1) : dotName)
+        );
+        const width = Math.max(1, Number(entry.width) || 1);
+        const isBus = width > 1 || /\[\s*-?\d+\s*:\s*-?\d+\s*\]$/.test(shortName);
+        const rawRadix =
+          radixLookup.get(entry.key) ||
+          radixLookup.get(dotName) ||
+          radixLookup.get(entry.name) ||
+          entry.radix ||
+          '';
+        const isExpanded = Boolean(
+          entry.expanded ||
+          expandedSet.has(entry.key) ||
+          expandedSet.has(dotName) ||
+          expandedSet.has(entry.name)
+        );
+        return {
+          dotName,
+          fpName: toVivadoFpName(dotName),
+          shortName,
+          type: isBus ? 'array' : 'logic',
+          radix: rawRadix,
+          isExpanded
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+
+  // Infer top module name from first hierarchical signal path
+  let topModName = 'top';
+  for (const e of normalizedEntries) {
+    if (e.dotName.includes('.')) {
+      topModName = e.dotName.split('.')[0];
+      break;
+    }
+  }
+
+  const hasC1 = cursor1Ps !== null && cursor1Ps !== undefined && Number.isFinite(Number(cursor1Ps));
+  const hasC2 = cursor2Ps !== null && cursor2Ps !== undefined && Number.isFinite(Number(cursor2Ps));
+
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<wave_config name="${escapeXmlText(cfgName)}">`,
+    '   <wave_state>',
+    '   </wave_state>',
+    '   <db_ref_list>',
+    `      <db_ref path="${escapeXmlText(wdbPath)}" id="1">`,
+    '         <top_modules>',
+    `            <top_module name="${escapeXmlText(topModName)}" />`,
+    '         </top_modules>',
+    '      </db_ref>',
+    '   </db_ref_list>',
+    '   <zoom_setting>',
+    `      <ZoomStartTime time="${escapeXmlText(formatWcfgTimePs(viewStartPs))}"></ZoomStartTime>`,
+    `      <ZoomEndTime time="${escapeXmlText(formatWcfgTimePs(viewEndPs))}"></ZoomEndTime>`,
+    ...(hasC1 ? [`      <Cursor1Time time="${escapeXmlText(formatWcfgTimePs(cursor1Ps))}"></Cursor1Time>`] : []),
+    ...(hasC2 ? [`      <Cursor2Time time="${escapeXmlText(formatWcfgTimePs(cursor2Ps))}"></Cursor2Time>`] : []),
+    '   </zoom_setting>',
+    ...(hasC2
+      ? [
+          '   <wave_markers>',
+          `      <marker time="${escapeXmlText(formatWcfgTimePs(cursor2Ps))}" label="C2" />`,
+          '   </wave_markers>'
+        ]
+      : []),
+    '   <column_width_setting>',
+    '      <NameColumnWidth column_width="220"></NameColumnWidth>',
+    '      <ValueColumnWidth column_width="104"></ValueColumnWidth>',
+    '   </column_width_setting>',
+    `   <WVObjectSize size="${normalizedEntries.length}" />`
+  ];
+
+  for (const entry of normalizedEntries) {
+    lines.push(`   <wvobject fp_name="${escapeXmlText(entry.fpName)}" type="${entry.type}">`);
+    lines.push(`      <obj_property name="ElementShortName">${escapeXmlText(entry.shortName)}</obj_property>`);
+    lines.push(`      <obj_property name="ObjectShortName">${escapeXmlText(entry.shortName)}</obj_property>`);
+    const vivadoRadix = entry.radix
+      ? (WCFG_RADIX_TO_VIVADO[String(entry.radix).toLowerCase()] || String(entry.radix).toUpperCase())
+      : '';
+    if (vivadoRadix) {
+      lines.push(`      <obj_property name="Radix">${escapeXmlText(vivadoRadix)}</obj_property>`);
+    }
+    if (entry.isExpanded) {
+      lines.push('      <obj_property name="isExpanded"></obj_property>');
+    }
+    lines.push('   </wvobject>');
+  }
+
+  lines.push('</wave_config>');
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Parse an AMD Vivado `.wcfg` (`<wave_config>`) XML document into structured viewer settings.
+ * Works identically in Browser and Node.js with zero DOM dependency.
+ */
+export function parseWcfgXml(xmlText = '') {
+  const text = String(xmlText || '');
+  let name = 'waveform.wcfg';
+
+  const rootNameMatch = text.match(/<wave_config\b[^>]*\bname\s*=\s*["']([^"']+)["']/i);
+  if (rootNameMatch) {
+    name = unescapeXmlText(rootNameMatch[1]).trim() || name;
+  } else {
+    const dbRefMatch = text.match(/<db_ref\b[^>]*\bpath\s*=\s*["']([^"']+)["']/i);
+    if (dbRefMatch) {
+      const p = unescapeXmlText(dbRefMatch[1]).trim();
+      if (p) name = p.replace(/\.wdb$/i, '.wcfg');
+    }
+  }
+
+  const readTimeAttr = (tagName) => {
+    const re = new RegExp(`<${tagName}\\b[^>]*\\btime\\s*=\\s*["']([^"']+)["']`, 'i');
+    const m = text.match(re);
+    return m ? parseWcfgTimeToPs(m[1]) : null;
+  };
+
+  const parsedStart = readTimeAttr('ZoomStartTime');
+  const parsedEnd = readTimeAttr('ZoomEndTime');
+  const cursor1Ps = readTimeAttr('Cursor1Time');
+  let cursor2Ps = readTimeAttr('Cursor2Time');
+
+  if (cursor2Ps === null) {
+    // Fall back to Vivado <wave_markers><marker time="..." label="C2" /></wave_markers>
+    const c2Marker =
+      text.match(/<marker\b[^>]*\blabel\s*=\s*["']C2["'][^>]*\btime\s*=\s*["']([^"']+)["']/i) ||
+      text.match(/<marker\b[^>]*\btime\s*=\s*["']([^"']+)["'][^>]*\blabel\s*=\s*["']C2["']/i) ||
+      text.match(/<marker\b[^>]*\btime\s*=\s*["']([^"']+)["']/i);
+    if (c2Marker) {
+      cursor2Ps = parseWcfgTimeToPs(c2Marker[1]);
+    }
+  }
+
+  const signalOrder = [];
+  const radices = {};
+  const expanded = [];
+
+  const objRe = /<wvobject\b([^>]*)>([\s\S]*?)<\/wvobject>/gi;
+  let objMatch;
+  while ((objMatch = objRe.exec(text)) !== null) {
+    const attrs = objMatch[1] || '';
+    const body = objMatch[2] || '';
+    const fpMatch = attrs.match(/\bfp_name\s*=\s*["']([^"']+)["']/i);
+    if (!fpMatch) continue;
+
+    const sigName = fromVivadoFpName(fpMatch[1]);
+    if (!sigName) continue;
+    signalOrder.push(sigName);
+
+    const propRe = /<obj_property\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/obj_property>|<obj_property\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\/>/gi;
+    let pm;
+    while ((pm = propRe.exec(body)) !== null) {
+      const propName = unescapeXmlText(pm[1] || pm[3] || '').trim();
+      const propVal = unescapeXmlText(pm[2] || '').trim();
+      if (propName === 'Radix' && propVal) {
+        const mapped = VIVADO_RADIX_TO_VIEWER[propVal] || VIVADO_RADIX_TO_VIEWER[propVal.toUpperCase()] || VIVADO_RADIX_TO_VIEWER[propVal.toLowerCase()];
+        if (mapped) {
+          radices[sigName] = mapped;
+        }
+      } else if (propName === 'isExpanded') {
+        const lowerVal = propVal.toLowerCase();
+        if (lowerVal !== 'false' && lowerVal !== '0') {
+          if (!expanded.includes(sigName)) expanded.push(sigName);
+        }
+      }
+    }
+  }
+
+  return {
+    name,
+    signalOrder,
+    radices,
+    expanded,
+    cursor1Ps,
+    cursor2Ps,
+    viewStartPs: parsedStart !== null ? parsedStart : 0,
+    viewEndPs: parsedEnd !== null ? parsedEnd : 1000
+  };
+}
+
 let stylesInjected = false;
 function ensureWaveformStyles() {
   if (stylesInjected || typeof document === 'undefined') return;
@@ -1285,6 +1603,139 @@ export class VivadoWaveformViewer {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return vcdContent;
+  }
+
+  /**
+   * Export current displayed signals, per-signal radices, expanded buses, cursor C1/C2
+   * positions, and viewport zoom range into an authentic AMD Vivado `.wcfg` XML string.
+   */
+  exportWcfgXml(name = 'waveform.wcfg') {
+    const displayedSignals = this.signals.filter((s) => !this.hiddenSignals.has(s.key));
+    const radices = {};
+    const expanded = [];
+
+    for (const sig of displayedSignals) {
+      if (this.radixByKey.has(sig.key)) {
+        radices[sig.fullName] = this.radixByKey.get(sig.key);
+      }
+      if (this.expandedBuses.has(sig.key)) {
+        expanded.push(sig.fullName);
+      }
+    }
+
+    const scale = Math.max(1e-9, Number(this.timescalePs) || 1000);
+    return serializeWcfgXml({
+      name,
+      signals: displayedSignals,
+      radices,
+      expanded,
+      cursor1Ps: this.cursor1 * scale,
+      cursor2Ps: this.cursor2 !== null ? this.cursor2 * scale : null,
+      viewStartPs: this.viewStart * scale,
+      viewEndPs: this.viewEnd * scale
+    });
+  }
+
+  /**
+   * Import an AMD Vivado `.wcfg` XML configuration and immediately apply signal order,
+   * radices, expanded bus states, cursors C1/C2, and viewport zoom window.
+   */
+  importWcfgXml(xmlText = '') {
+    const cfg = parseWcfgXml(xmlText);
+    const scale = Math.max(1e-9, Number(this.timescalePs) || 1000);
+
+    // Resolve a WCFG signal identifier against currently loaded waveform signals
+    const resolveSignal = (rawTarget) => {
+      const target = String(rawTarget || '').trim();
+      if (!target) return null;
+      const dotTarget = target.startsWith('/') ? fromVivadoFpName(target) : target;
+      const strippedTarget = dotTarget.replace(/\[\s*-?\d+\s*:\s*-?\d+\s*\]$/, '');
+
+      let found = this.signals.find((s) => s.key === dotTarget || s.fullName === dotTarget);
+      if (found) return found;
+
+      found = this.signals.find((s) => {
+        const noRange = s.scope ? `${s.scope}.${s.baseName}` : s.baseName;
+        return noRange === strippedTarget || s.fullName.replace(/\[\s*-?\d+\s*:\s*-?\d+\s*\]$/, '') === strippedTarget;
+      });
+      if (found) return found;
+
+      const leafMatches = this.signals.filter(
+        (s) => s.displayName === dotTarget || s.name === dotTarget || s.baseName === strippedTarget
+      );
+      return leafMatches.length === 1 ? leafMatches[0] : null;
+    };
+
+    // 1. Reorder signals to match .wcfg signalOrder (keeping any unlisted signals afterward)
+    if (Array.isArray(cfg.signalOrder) && cfg.signalOrder.length > 0 && this.signals.length > 0) {
+      const ordered = [];
+      const seenKeys = new Set();
+      for (const sigName of cfg.signalOrder) {
+        const sig = resolveSignal(sigName);
+        if (sig && !seenKeys.has(sig.key)) {
+          seenKeys.add(sig.key);
+          ordered.push(sig);
+        }
+      }
+      for (const sig of this.signals) {
+        if (!seenKeys.has(sig.key)) {
+          ordered.push(sig);
+        }
+      }
+      this.signals = ordered;
+    }
+
+    // 2. Apply per-signal radices
+    if (cfg.radices && typeof cfg.radices === 'object') {
+      for (const [sigName, radix] of Object.entries(cfg.radices)) {
+        if (!RADIX_BADGE_MAP[radix]) continue;
+        const sig = resolveSignal(sigName);
+        if (sig) {
+          this.radixByKey.set(sig.key, radix);
+        }
+      }
+    }
+
+    // 3. Apply expanded bus states
+    this.expandedBuses.clear();
+    if (Array.isArray(cfg.expanded)) {
+      for (const expName of cfg.expanded) {
+        const sig = resolveSignal(expName);
+        if (sig && sig.width > 1) {
+          this.expandedBuses.add(sig.key);
+        }
+      }
+    }
+
+    // 4. Apply Cursors C1 & C2
+    if (cfg.cursor1Ps !== null && Number.isFinite(cfg.cursor1Ps)) {
+      const c1 = cfg.cursor1Ps / scale;
+      this.cursor1 = this.endTime > 0 ? Math.max(0, Math.min(this.endTime, c1)) : Math.max(0, c1);
+    }
+    if (cfg.cursor2Ps !== null && Number.isFinite(cfg.cursor2Ps)) {
+      const c2 = cfg.cursor2Ps / scale;
+      this.cursor2 = this.endTime > 0 ? Math.max(0, Math.min(this.endTime, c2)) : Math.max(0, c2);
+    } else {
+      this.cursor2 = null;
+    }
+
+    // 5. Apply Viewport Zoom Window
+    if (
+      Number.isFinite(cfg.viewStartPs) &&
+      Number.isFinite(cfg.viewEndPs) &&
+      cfg.viewEndPs > cfg.viewStartPs
+    ) {
+      const s = Math.max(0, cfg.viewStartPs / scale);
+      const e = Math.max(s + 1e-6, cfg.viewEndPs / scale);
+      this.viewStart = s;
+      this.viewEnd = e;
+    }
+
+    this._rebuildVisibleRows();
+    this._syncToolbarState();
+    this._updateCursorReadoutAndValues();
+    this.scheduleRender();
+    return cfg;
   }
 
   /**

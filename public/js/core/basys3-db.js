@@ -628,6 +628,161 @@ function isWildcardTarget(target) {
   return target.includes('*') || target.includes('?');
 }
 
+function isNumericToken(val) {
+  return typeof val === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val.trim());
+}
+
+/**
+ * Extracts target object kind & patterns from a Tcl token representing
+ * `[get_ports ...]`, `[get_clocks ...]`, `[get_cells ...]`, `[get_pins ...]`,
+ * `[get_nets ...]`, `[get_pblocks ...]`, `[all_inputs]`, `[all_outputs]`,
+ * `[all_registers]`, or plain `{...}` / word tokens.
+ */
+function extractTclObjectTargets(tok) {
+  if (!tok) return null;
+  const rawVal = typeof tok === 'string' ? tok.trim() : String(tok.value || '').trim();
+  if (!rawVal) return null;
+
+  const isBracket = typeof tok === 'object' && tok.type === 'bracket';
+  const bracketRe = /^(get_(ports|clocks|cells|pins|nets|pblocks)|all_(inputs|outputs|registers))\b/i;
+
+  if (isBracket || bracketRe.test(rawVal)) {
+    const words = tokenizeTclWords(rawVal);
+    if (words.length === 0) return null;
+    const fn = words[0].value.toLowerCase();
+    if (fn === 'all_inputs') return { kind: 'all_inputs', patterns: ['*'], raw: `[${rawVal}]` };
+    if (fn === 'all_outputs') return { kind: 'all_outputs', patterns: ['*'], raw: `[${rawVal}]` };
+    if (fn === 'all_registers') return { kind: 'all_registers', patterns: ['*'], raw: `[${rawVal}]` };
+
+    const kindMatch = fn.match(/^get_(ports|clocks|cells|pins|nets|pblocks)$/);
+    const kind = kindMatch ? kindMatch[1] : 'generic';
+    const patterns = [];
+    for (let i = 1; i < words.length; i++) {
+      const w = words[i];
+      const v = w.value;
+      if (v === '-quiet' || v === '-regexp' || v === '-nocase' || v === '-hierarchical' || v === '-hier' || v === '-leaf') {
+        continue;
+      }
+      if (v === '-filter' || v === '-of_objects' || v === '-include_generated_clocks') {
+        if (v !== '-include_generated_clocks') i++;
+        continue;
+      }
+      if (w.type === 'bracket') {
+        if (/^list\b/i.test(v)) {
+          const listItems = tokenizeTclWords(v).slice(1);
+          for (const li of listItems) {
+            if (li.value) patterns.push(li.value);
+          }
+        } else {
+          const nested = extractTclObjectTargets(w);
+          if (nested && nested.patterns.length > 0) patterns.push(...nested.patterns);
+        }
+        continue;
+      }
+      const splitItems = v
+        .split(/\s+/)
+        .map((s) => s.replace(/^\{|\}$/g, '').trim())
+        .filter(Boolean);
+      patterns.push(...splitItems);
+    }
+    return { kind, patterns, raw: `[${rawVal}]` };
+  }
+
+  // Handle brace blocks containing nested `[get_clocks ...]` or whitespace-separated names
+  if (typeof tok === 'object' && tok.type === 'brace' && rawVal.includes('[')) {
+    const innerWords = tokenizeTclWords(rawVal);
+    const patterns = [];
+    let inferredKind = 'generic';
+    for (const iw of innerWords) {
+      const sub = extractTclObjectTargets(iw);
+      if (sub) {
+        if (inferredKind === 'generic' && sub.kind !== 'generic') inferredKind = sub.kind;
+        patterns.push(...sub.patterns);
+      }
+    }
+    return { kind: inferredKind, patterns, raw: `{${rawVal}}` };
+  }
+
+  const patterns = rawVal
+    .split(/\s+/)
+    .map((s) => s.replace(/^\{|\}$/g, '').trim())
+    .filter(Boolean);
+  return { kind: 'generic', patterns, raw: rawVal };
+}
+
+function parsePblockRangeToken(rawToken) {
+  const token = String(rawToken || '').trim().toUpperCase();
+  if (!token) return null;
+
+  const sliceRange = token.match(/^SLICE_X(\d+)Y(\d+):SLICE_X(\d+)Y(\d+)$/);
+  if (sliceRange) {
+    const xA = Number(sliceRange[1]);
+    const yA = Number(sliceRange[2]);
+    const xB = Number(sliceRange[3]);
+    const yB = Number(sliceRange[4]);
+    return {
+      type: 'SLICE',
+      x0: Math.max(0, Math.min(65, Math.min(xA, xB))),
+      y0: Math.max(0, Math.min(149, Math.min(yA, yB))),
+      x1: Math.max(0, Math.min(65, Math.max(xA, xB))),
+      y1: Math.max(0, Math.min(149, Math.max(yA, yB))),
+      raw: token
+    };
+  }
+
+  const singleSlice = token.match(/^SLICE_X(\d+)Y(\d+)$/);
+  if (singleSlice) {
+    const sx = Math.max(0, Math.min(65, Number(singleSlice[1])));
+    const sy = Math.max(0, Math.min(149, Number(singleSlice[2])));
+    return { type: 'SLICE', x0: sx, y0: sy, x1: sx, y1: sy, raw: token };
+  }
+
+  const crRange = token.match(/^CLOCKREGION_X(\d+)Y(\d+)(?::CLOCKREGION_X(\d+)Y(\d+))?$/);
+  if (crRange) {
+    const crX0 = Math.min(Number(crRange[1]), Number(crRange[3] ?? crRange[1]));
+    const crX1 = Math.max(Number(crRange[1]), Number(crRange[3] ?? crRange[1]));
+    const crY0 = Math.min(Number(crRange[2]), Number(crRange[4] ?? crRange[2]));
+    const crY1 = Math.max(Number(crRange[2]), Number(crRange[4] ?? crRange[2]));
+    // Artix-7 xc7a35t clock region bounds: X0=[0..32], X1=[33..65]; Y0=[0..49], Y1=[50..99], Y2=[100..149]
+    const x0 = crX0 <= 0 ? 0 : 33;
+    const x1 = crX1 <= 0 ? 32 : 65;
+    const y0 = Math.max(0, Math.min(2, crY0)) * 50;
+    const y1 = Math.min(149, Math.max(0, Math.min(2, crY1)) * 50 + 49);
+    return {
+      type: 'CLOCKREGION',
+      crX0,
+      crY0,
+      crX1,
+      crY1,
+      x0,
+      y0,
+      x1,
+      y1,
+      raw: token
+    };
+  }
+
+  return null;
+}
+
+function recomputePblockSliceBounds(pb) {
+  if (!pb.ranges || pb.ranges.length === 0) {
+    pb.sliceBounds = null;
+    return;
+  }
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const r of pb.ranges) {
+    if (r.x0 < x0) x0 = r.x0;
+    if (r.y0 < y0) y0 = r.y0;
+    if (r.x1 > x1) x1 = r.x1;
+    if (r.y1 > y1) y1 = r.y1;
+  }
+  pb.sliceBounds = Number.isFinite(x0) ? { x0, y0, x1, y1 } : null;
+}
+
 function applyPropertyPair(entry, rawKey, rawVal, line, warnings) {
   const key = String(rawKey || '').toUpperCase();
   const val = String(rawVal ?? '').trim();
@@ -786,8 +941,35 @@ export function parseXdc(xdcText = '', topPorts = null) {
   const ports = {};
   const wildcards = [];
   const clocks = [];
+  const generatedClocks = [];
+  const inputDelays = [];
+  const outputDelays = [];
+  const falsePaths = [];
+  const multicyclePaths = [];
+  const maxDelays = [];
+  const minDelays = [];
+  const clockGroups = [];
+  const clockUncertainties = [];
+  const pblocksMap = new Map();
+  const waivers = [];
+  const config = {};
   const syntaxWarnings = [];
   const statements = extractTclStatements(xdcText);
+
+  const ensurePblock = (name, line) => {
+    const clean = String(name || '').trim();
+    if (!clean) return null;
+    if (!pblocksMap.has(clean)) {
+      pblocksMap.set(clean, {
+        name: clean,
+        ranges: [],
+        sliceBounds: null,
+        cells: [],
+        line
+      });
+    }
+    return pblocksMap.get(clean);
+  };
 
   // Pre-seed concrete ports if topPorts were supplied
   const expandedBits = topPorts ? expandTopPortBits(topPorts) : [];
@@ -802,13 +984,17 @@ export function parseXdc(xdcText = '', topPorts = null) {
       // Check if target is `[current_design]` (valid Vivado bitstream/config constraint)
       const lastTok = tokens[tokens.length - 1];
       if (lastTok && lastTok.type === 'bracket' && /^current_design\b/i.test(lastTok.value)) {
+        const cfgArgs = tokens.slice(1, tokens.length - 1).filter((t) => t.value !== '-quiet');
+        if (cfgArgs.length >= 2) {
+          config[cfgArgs[0].value.toUpperCase()] = cfgArgs[1].value;
+        }
         continue;
       }
 
       // Locate `[get_ports ...]`
       const getPortsIdx = tokens.findIndex((t) => t.type === 'bracket' && /^get_ports\b/i.test(t.value));
       if (getPortsIdx === -1) {
-        if (lastTok && lastTok.type === 'bracket' && /^(get_nets|get_cells|get_pins|get_clocks|get_iobanks)\b/i.test(lastTok.value)) {
+        if (lastTok && lastTok.type === 'bracket' && /^(get_nets|get_cells|get_pins|get_clocks|get_iobanks|get_pblocks)\b/i.test(lastTok.value)) {
           continue;
         }
         syntaxWarnings.push({
@@ -952,8 +1138,406 @@ export function parseXdc(xdcText = '', topPorts = null) {
           line
         });
       }
+    } else if (cmd === 'create_generated_clock') {
+      let name = null;
+      let sourceObj = null;
+      let masterClock = null;
+      let divideBy = null;
+      let multiplyBy = null;
+      let invert = false;
+      let targetObj = null;
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-name' && tokens[i + 1]) {
+          name = tokens[++i].value;
+        } else if (tok.value === '-source' && tokens[i + 1]) {
+          sourceObj = extractTclObjectTargets(tokens[++i]);
+        } else if (tok.value === '-master_clock' && tokens[i + 1]) {
+          const mcObj = extractTclObjectTargets(tokens[++i]);
+          masterClock = mcObj?.patterns?.[0] || null;
+        } else if (tok.value === '-divide_by' && tokens[i + 1]) {
+          const v = Number(tokens[++i].value);
+          if (Number.isFinite(v) && v > 0) divideBy = v;
+        } else if (tok.value === '-multiply_by' && tokens[i + 1]) {
+          const v = Number(tokens[++i].value);
+          if (Number.isFinite(v) && v > 0) multiplyBy = v;
+        } else if (tok.value === '-duty_cycle' && tokens[i + 1]) {
+          i++;
+        } else if (tok.value === '-edges' && tokens[i + 1]) {
+          i++;
+        } else if (tok.value === '-edge_shift' && tokens[i + 1]) {
+          i++;
+        } else if (tok.value === '-invert') {
+          invert = true;
+        } else if (tok.value === '-add' || tok.value === '-combinational' || tok.value === '-quiet') {
+          continue;
+        } else if (!tok.value.startsWith('-')) {
+          targetObj = extractTclObjectTargets(tok);
+        }
+      }
+
+      const targetName = targetObj?.patterns?.[0] || null;
+      generatedClocks.push({
+        name: name || targetName || `gen_clk_${generatedClocks.length}`,
+        source: sourceObj?.patterns?.[0] || null,
+        sourceKind: sourceObj?.kind || null,
+        sourcePatterns: sourceObj?.patterns || [],
+        masterClock,
+        divideBy: divideBy ?? (multiplyBy ? 1 : 2),
+        multiplyBy: multiplyBy ?? 1,
+        invert,
+        target: targetName,
+        targetKind: targetObj?.kind || null,
+        targetPatterns: targetObj?.patterns || [],
+        raw: text,
+        line
+      });
+    } else if (cmd === 'set_input_delay' || cmd === 'set_output_delay') {
+      let clock = null;
+      let hasMax = false;
+      let hasMin = false;
+      let valueNs = NaN;
+      let targetObj = null;
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-clock' && tokens[i + 1]) {
+          const clkObj = extractTclObjectTargets(tokens[++i]);
+          clock = clkObj?.patterns?.[0] || null;
+        } else if (tok.value === '-max') {
+          hasMax = true;
+        } else if (tok.value === '-min') {
+          hasMin = true;
+        } else if (tok.value === '-reference_pin' && tokens[i + 1]) {
+          i++;
+        } else if (
+          tok.value === '-clock_fall' ||
+          tok.value === '-add_delay' ||
+          tok.value === '-rise' ||
+          tok.value === '-fall' ||
+          tok.value === '-network_latency_included' ||
+          tok.value === '-source_latency_included' ||
+          tok.value === '-quiet'
+        ) {
+          continue;
+        } else if (tok.type === 'word' && isNumericToken(tok.value) && Number.isNaN(valueNs)) {
+          valueNs = Number(tok.value);
+        } else if (tok.type === 'bracket' || !tok.value.startsWith('-')) {
+          targetObj = extractTclObjectTargets(tok);
+        }
+      }
+
+      if (clock && Number.isFinite(valueNs) && targetObj && targetObj.patterns.length > 0) {
+        const isMax = hasMax || !hasMin;
+        const isMin = hasMin || !hasMax;
+        const mode = hasMax && !hasMin ? 'max' : hasMin && !hasMax ? 'min' : 'both';
+        const rec = {
+          clock,
+          valueNs,
+          mode,
+          isMax,
+          isMin,
+          maxNs: isMax ? valueNs : null,
+          minNs: isMin ? valueNs : null,
+          ports: targetObj.patterns,
+          targetKind: targetObj.kind,
+          raw: text,
+          line
+        };
+        if (cmd === 'set_input_delay') inputDelays.push(rec);
+        else outputDelays.push(rec);
+      }
+    } else if (cmd === 'set_false_path') {
+      let hasSetup = false;
+      let hasHold = false;
+      let from = null;
+      const through = [];
+      let to = null;
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-setup') hasSetup = true;
+        else if (tok.value === '-hold') hasHold = true;
+        else if ((tok.value === '-from' || tok.value === '-rise_from' || tok.value === '-fall_from') && tokens[i + 1]) {
+          from = extractTclObjectTargets(tokens[++i]);
+        } else if ((tok.value === '-through' || tok.value === '-rise_through' || tok.value === '-fall_through') && tokens[i + 1]) {
+          const th = extractTclObjectTargets(tokens[++i]);
+          if (th) through.push(th);
+        } else if ((tok.value === '-to' || tok.value === '-rise_to' || tok.value === '-fall_to') && tokens[i + 1]) {
+          to = extractTclObjectTargets(tokens[++i]);
+        }
+      }
+
+      const setup = hasSetup || !hasHold;
+      const hold = hasHold || !hasSetup;
+      falsePaths.push({
+        setup,
+        hold,
+        mode: hasSetup && !hasHold ? 'setup' : hasHold && !hasSetup ? 'hold' : 'both',
+        from,
+        through,
+        to,
+        raw: text,
+        line
+      });
+    } else if (cmd === 'set_multicycle_path') {
+      let hasSetup = false;
+      let hasHold = false;
+      let reference = null;
+      let multiplier = NaN;
+      let from = null;
+      const through = [];
+      let to = null;
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-setup') hasSetup = true;
+        else if (tok.value === '-hold') hasHold = true;
+        else if (tok.value === '-start') reference = 'start';
+        else if (tok.value === '-end') reference = 'end';
+        else if ((tok.value === '-from' || tok.value === '-rise_from' || tok.value === '-fall_from') && tokens[i + 1]) {
+          from = extractTclObjectTargets(tokens[++i]);
+        } else if ((tok.value === '-through' || tok.value === '-rise_through' || tok.value === '-fall_through') && tokens[i + 1]) {
+          const th = extractTclObjectTargets(tokens[++i]);
+          if (th) through.push(th);
+        } else if ((tok.value === '-to' || tok.value === '-rise_to' || tok.value === '-fall_to') && tokens[i + 1]) {
+          to = extractTclObjectTargets(tokens[++i]);
+        } else if (tok.type === 'word' && isNumericToken(tok.value) && Number.isNaN(multiplier)) {
+          multiplier = Number(tok.value);
+        }
+      }
+
+      if (Number.isFinite(multiplier)) {
+        const setup = hasSetup || !hasHold;
+        const hold = hasHold;
+        multicyclePaths.push({
+          multiplier,
+          cycles: multiplier,
+          setup,
+          hold,
+          mode: setup && hold ? 'both' : hold ? 'hold' : 'setup',
+          reference: reference || (hold && !setup ? 'start' : 'end'),
+          from,
+          through,
+          to,
+          raw: text,
+          line
+        });
+      }
+    } else if (cmd === 'set_max_delay' || cmd === 'set_min_delay') {
+      let valueNs = NaN;
+      let datapathOnly = false;
+      let from = null;
+      const through = [];
+      let to = null;
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-datapath_only') {
+          datapathOnly = true;
+        } else if ((tok.value === '-from' || tok.value === '-rise_from' || tok.value === '-fall_from') && tokens[i + 1]) {
+          from = extractTclObjectTargets(tokens[++i]);
+        } else if ((tok.value === '-through' || tok.value === '-rise_through' || tok.value === '-fall_through') && tokens[i + 1]) {
+          const th = extractTclObjectTargets(tokens[++i]);
+          if (th) through.push(th);
+        } else if ((tok.value === '-to' || tok.value === '-rise_to' || tok.value === '-fall_to') && tokens[i + 1]) {
+          to = extractTclObjectTargets(tokens[++i]);
+        } else if (tok.type === 'word' && isNumericToken(tok.value) && Number.isNaN(valueNs)) {
+          valueNs = Number(tok.value);
+        }
+      }
+
+      if (Number.isFinite(valueNs)) {
+        const rec = {
+          valueNs,
+          ...(cmd === 'set_max_delay' ? { datapathOnly } : {}),
+          from,
+          through,
+          to,
+          raw: text,
+          line
+        };
+        if (cmd === 'set_max_delay') maxDelays.push(rec);
+        else minDelays.push(rec);
+      }
+    } else if (cmd === 'set_clock_groups') {
+      let relation = 'asynchronous';
+      let name = null;
+      const groups = [];
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-asynchronous') relation = 'asynchronous';
+        else if (tok.value === '-logically_exclusive') relation = 'logically_exclusive';
+        else if (tok.value === '-physically_exclusive') relation = 'physically_exclusive';
+        else if (tok.value === '-name' && tokens[i + 1]) name = tokens[++i].value;
+        else if (tok.value === '-group' && tokens[i + 1]) {
+          const grpObj = extractTclObjectTargets(tokens[++i]);
+          if (grpObj && grpObj.patterns.length > 0) {
+            groups.push(grpObj.patterns);
+          }
+        }
+      }
+
+      if (groups.length >= 2) {
+        clockGroups.push({
+          name,
+          relation,
+          asynchronous: relation === 'asynchronous',
+          groups,
+          raw: text,
+          line
+        });
+      }
+    } else if (cmd === 'set_clock_uncertainty') {
+      let hasSetup = false;
+      let hasHold = false;
+      let valueNs = NaN;
+      let from = null;
+      let to = null;
+      const targets = [];
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-setup') hasSetup = true;
+        else if (tok.value === '-hold') hasHold = true;
+        else if ((tok.value === '-from' || tok.value === '-rise_from' || tok.value === '-fall_from') && tokens[i + 1]) {
+          from = extractTclObjectTargets(tokens[++i]);
+        } else if ((tok.value === '-to' || tok.value === '-rise_to' || tok.value === '-fall_to') && tokens[i + 1]) {
+          to = extractTclObjectTargets(tokens[++i]);
+        } else if (tok.type === 'word' && isNumericToken(tok.value) && Number.isNaN(valueNs)) {
+          valueNs = Number(tok.value);
+        } else if (tok.type === 'bracket' || !tok.value.startsWith('-')) {
+          const tgtObj = extractTclObjectTargets(tok);
+          if (tgtObj && tgtObj.patterns.length > 0) targets.push(...tgtObj.patterns);
+        }
+      }
+
+      if (Number.isFinite(valueNs)) {
+        const setup = hasSetup || !hasHold;
+        const hold = hasHold || !hasSetup;
+        clockUncertainties.push({
+          valueNs,
+          setup,
+          hold,
+          mode: hasSetup && !hasHold ? 'setup' : hasHold && !hasSetup ? 'hold' : 'both',
+          from,
+          to,
+          targets,
+          raw: text,
+          line
+        });
+      }
+    } else if (cmd === 'create_pblock') {
+      const pbNameTok = tokens.slice(1).find((t) => !t.value.startsWith('-'));
+      if (pbNameTok) {
+        ensurePblock(pbNameTok.value, line);
+      }
+    } else if (cmd === 'resize_pblock') {
+      let pbName = null;
+      const addRanges = [];
+      const removeRanges = [];
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-add' && tokens[i + 1]) {
+          const rawSpec = tokens[++i].value;
+          for (const part of rawSpec.split(/\s+/).filter(Boolean)) {
+            const parsedRange = parsePblockRangeToken(part);
+            if (parsedRange) addRanges.push(parsedRange);
+          }
+        } else if (tok.value === '-remove' && tokens[i + 1]) {
+          const rawSpec = tokens[++i].value;
+          for (const part of rawSpec.split(/\s+/).filter(Boolean)) {
+            removeRanges.push(part.toUpperCase());
+          }
+        } else if (tok.type === 'bracket' && /^get_pblocks\b/i.test(tok.value)) {
+          const obj = extractTclObjectTargets(tok);
+          if (obj?.patterns?.[0]) pbName = obj.patterns[0];
+        } else if (!tok.value.startsWith('-') && !pbName) {
+          pbName = tok.value;
+        }
+      }
+
+      if (pbName) {
+        const pb = ensurePblock(pbName, line);
+        for (const r of addRanges) pb.ranges.push(r);
+        if (removeRanges.length > 0) {
+          pb.ranges = pb.ranges.filter((r) => !removeRanges.includes(r.raw));
+        }
+        recomputePblockSliceBounds(pb);
+      }
+    } else if (cmd === 'add_cells_to_pblock') {
+      let pbName = null;
+      let includeTop = false;
+      const cellPatterns = [];
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-top') {
+          includeTop = true;
+        } else if (tok.value === '-quiet' || tok.value === '-clear_locs' || tok.value === '-add_primitives') {
+          continue;
+        } else if (tok.type === 'bracket' && /^get_pblocks\b/i.test(tok.value)) {
+          const obj = extractTclObjectTargets(tok);
+          if (obj?.patterns?.[0]) pbName = obj.patterns[0];
+        } else if (tok.type === 'bracket' && /^get_cells\b/i.test(tok.value)) {
+          const obj = extractTclObjectTargets(tok);
+          if (obj?.patterns?.length) cellPatterns.push(...obj.patterns);
+        } else if (!tok.value.startsWith('-')) {
+          if (!pbName) {
+            pbName = tok.value;
+          } else {
+            const obj = extractTclObjectTargets(tok);
+            if (obj?.patterns?.length) cellPatterns.push(...obj.patterns);
+          }
+        }
+      }
+
+      if (pbName) {
+        const pb = ensurePblock(pbName, line);
+        if (includeTop) pb.cells.push('*');
+        for (const pat of cellPatterns) {
+          if (!pb.cells.includes(pat)) pb.cells.push(pat);
+        }
+      }
+    } else if (cmd === 'create_waiver') {
+      let id = null;
+      let type = null;
+      let description = '';
+      let user = null;
+      const objects = [];
+
+      for (let i = 1; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.value === '-id' && tokens[i + 1]) {
+          id = tokens[++i].value;
+        } else if (tok.value === '-type' && tokens[i + 1]) {
+          type = tokens[++i].value;
+        } else if (tok.value === '-description' && tokens[i + 1]) {
+          description = tokens[++i].value;
+        } else if (tok.value === '-user' && tokens[i + 1]) {
+          user = tokens[++i].value;
+        } else if ((tok.value === '-objects' || tok.value === '-strings') && tokens[i + 1]) {
+          const obj = extractTclObjectTargets(tokens[++i]);
+          if (obj?.patterns?.length) objects.push(...obj.patterns);
+        }
+      }
+
+      if (id) {
+        waivers.push({
+          id: id.trim(),
+          type: type ? type.toUpperCase() : null,
+          description: description || `Waived via create_waiver -id ${id.trim()}`,
+          user,
+          objects,
+          raw: text,
+          line
+        });
+      }
     } else if (
-      /^(create_generated_clock|set_input_delay|set_output_delay|set_false_path|set_max_delay|set_min_delay|set_clock_groups|set_multicycle_path|set_clock_uncertainty|set_input_jitter|set_operating_conditions|current_design)$/.test(cmd)
+      /^(set_input_jitter|set_operating_conditions|current_design|set_clock_latency|set_disable_timing|set_case_analysis|remove_cells_from_pblock|delete_pblocks)$/.test(cmd)
     ) {
       // Valid auxiliary SDC/XDC timing commands
       continue;
@@ -987,7 +1571,26 @@ export function parseXdc(xdcText = '', topPorts = null) {
     }
   }
 
-  return { ports, wildcards, clocks, syntaxWarnings };
+  const pblocks = [...pblocksMap.values()];
+
+  return {
+    ports,
+    wildcards,
+    clocks,
+    generatedClocks,
+    inputDelays,
+    outputDelays,
+    falsePaths,
+    multicyclePaths,
+    maxDelays,
+    minDelays,
+    clockGroups,
+    clockUncertainties,
+    pblocks,
+    waivers,
+    config,
+    syntaxWarnings
+  };
 }
 
 /**
@@ -1520,6 +2123,38 @@ export function runVivadoDrc(topPorts = [], parsedXdc = null, synthStats = {}) {
       category: 'Methodology',
       message: `[Methodology CDC-1] Asynchronous external input(s) present (${preview}): recommend 2-FF CDC synchronizer (and debounce filter for mechanical buttons) when sampling in the 100 MHz clock domain.`
     });
+  }
+
+  // Apply XDC create_waiver rules so waived DRC findings do not count as active violations
+  const waivers = Array.isArray(xdc.waivers) ? xdc.waivers : [];
+  if (waivers.length > 0) {
+    for (const item of results) {
+      const itemIdUpper = String(item.id || '').trim().toUpperCase();
+      const matchedWaiver = waivers.find((w) => {
+        const wIdUpper = String(w.id || '').trim().toUpperCase();
+        if (!wIdUpper) return false;
+        const idMatches =
+          itemIdUpper === wIdUpper ||
+          itemIdUpper.endsWith(` ${wIdUpper}`) ||
+          itemIdUpper.endsWith(wIdUpper);
+        if (!idMatches) return false;
+        if (Array.isArray(w.objects) && w.objects.length > 0) {
+          const msg = String(item.message || '');
+          return w.objects.some((objPat) => {
+            if (objPat === '*') return true;
+            if (msg.includes(objPat)) return true;
+            return globToRegExp(objPat).test(msg);
+          });
+        }
+        return true;
+      });
+      if (matchedWaiver) {
+        item.waived = true;
+        item.waiverDesc = matchedWaiver.description || `Waived via create_waiver -id ${matchedWaiver.id}`;
+        item.originalSeverity = item.severity;
+        item.severity = 'WAIVED';
+      }
+    }
   }
 
   return results;

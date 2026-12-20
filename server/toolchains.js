@@ -140,7 +140,8 @@ endmodule`
     code: `
 module blk_mem_gen_0 #(
   parameter integer DATA_WIDTH = 8,
-  parameter integer ADDR_WIDTH = 8
+  parameter integer ADDR_WIDTH = 8,
+  parameter INIT_FILE = ""
 ) (
   input  wire                  clka,
   input  wire                  ena,
@@ -150,11 +151,234 @@ module blk_mem_gen_0 #(
   output reg  [DATA_WIDTH-1:0] douta
 );
   reg [DATA_WIDTH-1:0] mem [0:(1<<ADDR_WIDTH)-1];
+  generate
+    if (INIT_FILE != "") begin : g_init
+      initial $readmemh(INIT_FILE, mem);
+    end
+  endgenerate
   always @(posedge clka) begin
     if (ena) begin
       if (wea[0]) mem[addra] <= dina;
       douta <= mem[addra];
     end
+  end
+endmodule`
+  },
+  {
+    moduleName: 'MMCME2_BASE',
+    code: `
+(* blackbox *)
+module MMCME2_BASE #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter real CLKFBOUT_MULT_F = 5.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter real CLKOUT0_DIVIDE_F = 1.0,
+  parameter integer DIVCLK_DIVIDE = 1
+) (
+  output wire CLKOUT0, output wire CLKOUT0B, output wire CLKOUT1, output wire CLKOUT1B,
+  output wire CLKOUT2, output wire CLKOUT2B, output wire CLKOUT3, output wire CLKOUT3B,
+  output wire CLKOUT4, output wire CLKOUT5, output wire CLKOUT6,
+  output wire CLKFBOUT, output wire CLKFBOUTB, output wire LOCKED,
+  input wire CLKIN1, input wire PWRDWN, input wire RST, input wire CLKFBIN
+);
+  assign CLKOUT0 = CLKIN1; assign CLKOUT0B = ~CLKIN1;
+  assign CLKOUT1 = CLKIN1; assign CLKOUT1B = ~CLKIN1;
+  assign CLKOUT2 = CLKIN1; assign CLKOUT2B = ~CLKIN1;
+  assign CLKOUT3 = CLKIN1; assign CLKOUT3B = ~CLKIN1;
+  assign CLKOUT4 = CLKIN1; assign CLKOUT5 = CLKIN1; assign CLKOUT6 = CLKIN1;
+  assign CLKFBOUT = CLKIN1; assign CLKFBOUTB = ~CLKIN1;
+  assign LOCKED = ~(RST | PWRDWN);
+endmodule`
+  },
+  {
+    moduleName: 'MMCME2_ADV',
+    code: `
+(* blackbox *)
+module MMCME2_ADV #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter real CLKFBOUT_MULT_F = 5.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter real CLKOUT0_DIVIDE_F = 1.0,
+  parameter integer DIVCLK_DIVIDE = 1
+) (
+  output wire CLKOUT0, output wire CLKOUT0B, output wire CLKOUT1, output wire CLKOUT1B,
+  output wire CLKOUT2, output wire CLKOUT2B, output wire CLKOUT3, output wire CLKOUT3B,
+  output wire CLKOUT4, output wire CLKOUT5, output wire CLKOUT6,
+  output wire CLKFBOUT, output wire CLKFBOUTB, output wire CLKFBSTOPPED, output wire CLKINSTOPPED,
+  output wire LOCKED, output wire [15:0] DO, output wire DRDY, output wire PSDONE,
+  input wire CLKIN1, input wire CLKIN2, input wire CLKINSEL, input wire CLKFBIN,
+  input wire PWRDWN, input wire RST, input wire [6:0] DADDR, input wire DCLK,
+  input wire DEN, input wire [15:0] DI, input wire DWE,
+  input wire PSCLK, input wire PSEN, input wire PSINCDEC
+);
+  wire clk_sel = CLKINSEL ? CLKIN1 : CLKIN2;
+  assign CLKOUT0 = clk_sel; assign CLKOUT0B = ~clk_sel;
+  assign CLKOUT1 = clk_sel; assign CLKOUT1B = ~clk_sel;
+  assign CLKOUT2 = clk_sel; assign CLKOUT2B = ~clk_sel;
+  assign CLKOUT3 = clk_sel; assign CLKOUT3B = ~clk_sel;
+  assign CLKOUT4 = clk_sel; assign CLKOUT5 = clk_sel; assign CLKOUT6 = clk_sel;
+  assign CLKFBOUT = clk_sel; assign CLKFBOUTB = ~clk_sel;
+  assign CLKFBSTOPPED = 1'b0; assign CLKINSTOPPED = 1'b0;
+  assign LOCKED = ~(RST | PWRDWN); assign DO = 16'h0000; assign DRDY = 1'b0; assign PSDONE = 1'b0;
+endmodule`
+  },
+  {
+    moduleName: 'PLLE2_BASE',
+    code: `
+(* blackbox *)
+module PLLE2_BASE #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter integer CLKFBOUT_MULT = 5,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter integer CLKOUT0_DIVIDE = 1,
+  parameter integer DIVCLK_DIVIDE = 1
+) (
+  output wire CLKOUT0, output wire CLKOUT1, output wire CLKOUT2,
+  output wire CLKOUT3, output wire CLKOUT4, output wire CLKOUT5,
+  output wire CLKFBOUT, output wire LOCKED,
+  input wire CLKIN1, input wire PWRDWN, input wire RST, input wire CLKFBIN
+);
+  assign CLKOUT0 = CLKIN1; assign CLKOUT1 = CLKIN1; assign CLKOUT2 = CLKIN1;
+  assign CLKOUT3 = CLKIN1; assign CLKOUT4 = CLKIN1; assign CLKOUT5 = CLKIN1;
+  assign CLKFBOUT = CLKIN1; assign LOCKED = ~(RST | PWRDWN);
+endmodule`
+  },
+  {
+    moduleName: 'PLLE2_ADV',
+    code: `
+(* blackbox *)
+module PLLE2_ADV #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter integer CLKFBOUT_MULT = 5,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter integer CLKOUT0_DIVIDE = 1,
+  parameter integer DIVCLK_DIVIDE = 1
+) (
+  output wire CLKOUT0, output wire CLKOUT1, output wire CLKOUT2,
+  output wire CLKOUT3, output wire CLKOUT4, output wire CLKOUT5,
+  output wire CLKFBOUT, output wire LOCKED, output wire [15:0] DO, output wire DRDY,
+  input wire CLKIN1, input wire CLKIN2, input wire CLKINSEL, input wire CLKFBIN,
+  input wire PWRDWN, input wire RST, input wire [6:0] DADDR, input wire DCLK,
+  input wire DEN, input wire [15:0] DI, input wire DWE
+);
+  wire clk_sel = CLKINSEL ? CLKIN1 : CLKIN2;
+  assign CLKOUT0 = clk_sel; assign CLKOUT1 = clk_sel; assign CLKOUT2 = clk_sel;
+  assign CLKOUT3 = clk_sel; assign CLKOUT4 = clk_sel; assign CLKOUT5 = clk_sel;
+  assign CLKFBOUT = clk_sel; assign LOCKED = ~(RST | PWRDWN);
+  assign DO = 16'h0000; assign DRDY = 1'b0;
+endmodule`
+  },
+  {
+    moduleName: 'XADC',
+    code: `
+(* blackbox *)
+module XADC #(
+  parameter SIM_DEVICE = "7SERIES"
+) (
+  output wire [7:0] ALM, output wire BUSY, output wire [4:0] CHANNEL,
+  output reg [15:0] DO, output reg DRDY, output wire EOC, output wire EOS,
+  output wire JTAGBUSY, output wire JTAGLOCKED, output wire JTAGMODIFIED,
+  output wire [4:0] MUXADDR, output wire OT,
+  input wire CONVST, input wire CONVSTCLK, input wire [6:0] DADDR,
+  input wire DCLK, input wire DEN, input wire [15:0] DI, input wire DWE,
+  input wire RESET, input wire [15:0] VAUXN, input wire [15:0] VAUXP,
+  input wire VN, input wire VP
+);
+  assign ALM = 8'h00; assign BUSY = 1'b0; assign CHANNEL = 5'd0;
+  assign EOC = ~RESET; assign EOS = ~RESET;
+  assign JTAGBUSY = 1'b0; assign JTAGLOCKED = 1'b0; assign JTAGMODIFIED = 1'b0;
+  assign MUXADDR = 5'd0; assign OT = 1'b0;
+  always @(posedge DCLK) begin
+    if (RESET) begin DO <= 16'h0000; DRDY <= 1'b0; end
+    else begin DRDY <= DEN; if (DEN && !DWE) DO <= {9'd0, DADDR}; end
+  end
+endmodule`
+  },
+  {
+    moduleName: 'IDDR',
+    code: `
+(* blackbox *)
+module IDDR #(
+  parameter DDR_CLK_EDGE = "OPPOSITE_EDGE",
+  parameter [0:0] INIT_Q1 = 1'b0,
+  parameter [0:0] INIT_Q2 = 1'b0,
+  parameter SRTYPE = "SYNC"
+) (
+  output reg Q1, output reg Q2,
+  input wire C, input wire CE, input wire D, input wire R, input wire S
+);
+  initial begin Q1 = INIT_Q1; Q2 = INIT_Q2; end
+  always @(posedge C) begin if (R) Q1 <= 1'b0; else if (S) Q1 <= 1'b1; else if (CE) Q1 <= D; end
+  always @(negedge C) begin if (R) Q2 <= 1'b0; else if (S) Q2 <= 1'b1; else if (CE) Q2 <= D; end
+endmodule`
+  },
+  {
+    moduleName: 'ISERDESE2',
+    code: `
+(* blackbox *)
+module ISERDESE2 #(
+  parameter DATA_RATE = "DDR",
+  parameter integer DATA_WIDTH = 4,
+  parameter IOBDELAY = "NONE"
+) (
+  output wire O, output reg Q1, output reg Q2, output reg Q3, output reg Q4,
+  output reg Q5, output reg Q6, output reg Q7, output reg Q8,
+  output wire SHIFTOUT1, output wire SHIFTOUT2,
+  input wire BITSLIP, input wire CE1, input wire CE2, input wire CLK, input wire CLKB,
+  input wire CLKDIV, input wire CLKDIVP, input wire D, input wire DDLY,
+  input wire DYNCLKDIVSEL, input wire DYNCLKSEL, input wire OCLK, input wire OCLKB,
+  input wire OFB, input wire RST, input wire SHIFTIN1, input wire SHIFTIN2
+);
+  wire din = (IOBDELAY == "NONE") ? D : DDLY;
+  assign O = din; assign SHIFTOUT1 = Q7; assign SHIFTOUT2 = Q8;
+  always @(posedge CLK) begin
+    if (RST) begin Q1 <= 0; Q2 <= 0; Q3 <= 0; Q4 <= 0; Q5 <= 0; Q6 <= 0; Q7 <= 0; Q8 <= 0; end
+    else if (CE1) begin Q1 <= din; Q2 <= Q1; Q3 <= Q2; Q4 <= Q3; Q5 <= Q4; Q6 <= Q5; Q7 <= Q6; Q8 <= Q7; end
+  end
+endmodule`
+  },
+  {
+    moduleName: 'OSERDESE2',
+    code: `
+(* blackbox *)
+module OSERDESE2 #(
+  parameter DATA_RATE_OQ = "DDR",
+  parameter DATA_RATE_TQ = "DDR",
+  parameter integer DATA_WIDTH = 4
+) (
+  output wire OFB, output reg OQ, output wire SHIFTOUT1, output wire SHIFTOUT2,
+  output wire TBYTEOUT, output wire TFB, output reg TQ,
+  input wire CLK, input wire CLKDIV, input wire D1, input wire D2, input wire D3, input wire D4,
+  input wire D5, input wire D6, input wire D7, input wire D8, input wire OCE, input wire RST,
+  input wire SHIFTIN1, input wire SHIFTIN2, input wire T1, input wire T2, input wire T3, input wire T4,
+  input wire TBYTEIN, input wire TCE
+);
+  assign OFB = OQ; assign TFB = TQ; assign SHIFTOUT1 = D3; assign SHIFTOUT2 = D4; assign TBYTEOUT = TBYTEIN;
+  always @(posedge CLK) begin
+    if (RST) begin OQ <= 1'b0; TQ <= 1'b0; end
+    else begin if (OCE) OQ <= D1; if (TCE) TQ <= T1; end
+  end
+endmodule`
+  },
+  {
+    moduleName: 'IDELAYE2',
+    code: `
+(* blackbox *)
+module IDELAYE2 #(
+  parameter DELAY_SRC = "IDATAIN",
+  parameter integer IDELAY_VALUE = 0
+) (
+  output reg [4:0] CNTVALUEOUT, output wire DATAOUT,
+  input wire C, input wire CE, input wire CINVCTRL, input wire [4:0] CNTVALUEIN,
+  input wire DATAIN, input wire IDATAIN, input wire INC, input wire LD,
+  input wire LDPIPEEN, input wire REGRST
+);
+  assign DATAOUT = (DELAY_SRC == "DATAIN") ? DATAIN : IDATAIN;
+  initial CNTVALUEOUT = IDELAY_VALUE[4:0];
+  always @(posedge C) begin
+    if (REGRST) CNTVALUEOUT <= 5'd0;
+    else if (LD) CNTVALUEOUT <= CNTVALUEIN;
+    else if (CE) CNTVALUEOUT <= INC ? (CNTVALUEOUT + 5'd1) : (CNTVALUEOUT - 5'd1);
   end
 endmodule`
   },
@@ -261,9 +485,12 @@ export function sanitizeRelativeFilePath(rawPath, fallbackName = 'design.v') {
   return segments.join('/');
 }
 
+const DATA_FILE_EXT_RE = /\.(mem|hex|mif|dat|coe|txt)$/i;
+const IP_METADATA_EXT_RE = /\.(xci|xcix|veo)$/i;
+
 /**
  * Normalize incoming files array or dictionary into a clean array of
- * { path, name, type: 'verilog'|'xdc'|'sim'|'header', content } with UTF-8 BOM stripped.
+ * { path, name, type: 'verilog'|'xdc'|'sim'|'header'|'data'|'ip', content } with UTF-8 BOM stripped.
  */
 export function normalizeFilesInput(files = []) {
   const rawList = [];
@@ -302,6 +529,16 @@ export function normalizeFilesInput(files = []) {
     let type = 'verilog';
     if (entry.rawType === 'xdc' || entry.rawType === 'constraints' || ext === '.xdc') {
       type = 'xdc';
+    } else if (
+      entry.rawType === 'data' ||
+      entry.rawType === 'mem' ||
+      entry.rawType === 'coe' ||
+      entry.rawType === 'memory' ||
+      DATA_FILE_EXT_RE.test(entry.path)
+    ) {
+      type = 'data';
+    } else if (IP_METADATA_EXT_RE.test(entry.path)) {
+      type = 'ip';
     } else if (
       entry.rawType === 'sim' ||
       entry.rawType === 'tb' ||
@@ -348,7 +585,7 @@ function quickScanVerilogModules(normalizedFiles) {
   ]);
 
   for (const file of normalizedFiles) {
-    if (file.type === 'xdc') continue;
+    if (file.type === 'xdc' || file.type === 'data' || file.type === 'ip') continue;
     const clean = stripVerilogComments(file.content);
     const modRegex = /\bmodule\s+(?:automatic\s+|static\s+)?([A-Za-z_][A-Za-z0-9_$]*)\s*(?:#\s*\([\s\S]*?\)\s*)?(?:\(([\s\S]*?)\))?\s*;([\s\S]*?)\bendmodule\b/g;
     let match;
@@ -902,7 +1139,9 @@ export async function lintWithToolchain({ files = [], topModule = '', onProgress
 // ============================================================================
 
 function selectSynthesisDesignFiles(normalizedFiles, requestedTop = '') {
-  const hdlFiles = normalizedFiles.filter((f) => f.type !== 'xdc');
+  const hdlFiles = normalizedFiles.filter(
+    (f) => f.type !== 'xdc' && f.type !== 'data' && f.type !== 'ip'
+  );
   const nonSimFiles = hdlFiles.filter((f) => {
     if (f.type === 'sim') {
       if (requestedTop && new RegExp(`\\bmodule\\s+${requestedTop}\\b`).test(stripVerilogComments(f.content))) {
@@ -913,6 +1152,187 @@ function selectSynthesisDesignFiles(normalizedFiles, requestedTop = '') {
     return true;
   });
   return nonSimFiles.length > 0 ? nonSimFiles : hdlFiles;
+}
+
+function parseCoeFileFallback(coeText = '') {
+  const raw = stripBom(String(coeText || ''));
+  const cleaned = raw
+    .split(/\r?\n/)
+    .map((l) => (l.trimStart().startsWith(';') ? '' : l.replace(/\/\/[^\n]*/g, '')))
+    .join('\n');
+  let radix = 16;
+  const rm = cleaned.match(/memory_initialization_radix\s*=\s*([0-9]+)\s*;?/i);
+  if (rm) radix = Number.parseInt(rm[1], 10);
+  if (radix !== 2 && radix !== 10 && radix !== 16) {
+    return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+  }
+  const vm = cleaned.match(/memory_initialization_vector\s*=\s*([\s\S]*?)(?:;|$)/i);
+  if (!vm) return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+  const tokens = vm[1].split(/[\s,]+/).map((t) => t.trim()).filter(Boolean);
+  if (tokens.length === 0) return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+  const vals = [];
+  let maxLen = 1;
+  let maxVal = 0n;
+  for (const rawTok of tokens) {
+    const tok = rawTok.replace(/_/g, '');
+    try {
+      let v;
+      if (radix === 16) {
+        const h = tok.replace(/^0[xX]/, '');
+        if (!/^[0-9a-fA-F]+$/.test(h)) return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+        if (h.length > maxLen) maxLen = h.length;
+        v = BigInt(`0x${h}`);
+      } else if (radix === 2) {
+        const b = tok.replace(/^0[bB]/, '');
+        if (!/^[01]+$/.test(b)) return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+        if (b.length > maxLen) maxLen = b.length;
+        v = BigInt(`0b${b}`);
+      } else {
+        if (!/^[0-9]+$/.test(tok)) return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+        v = BigInt(tok);
+      }
+      if (v > maxVal) maxVal = v;
+      vals.push(v);
+    } catch {
+      return { ok: false, radix, words: [], hexLines: [], binLines: [] };
+    }
+  }
+  const bitWidth = radix === 16 ? maxLen * 4 : radix === 2 ? maxLen : Math.max(1, maxVal.toString(2).length);
+  const hexWidth = radix === 16 ? maxLen : Math.max(1, Math.ceil(bitWidth / 4));
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+  return {
+    ok: true,
+    radix,
+    words: vals.map((v) => (v <= maxSafe ? Number(v) : v.toString(10))),
+    hexLines: vals.map((v) => v.toString(16).toUpperCase().padStart(hexWidth, '0')),
+    binLines: vals.map((v) => v.toString(2).padStart(bitWidth, '0'))
+  };
+}
+
+async function writeDataFilesToDir(tmpDir, dataFiles = [], yosysCompileMod = null, writtenRelLower = new Set()) {
+  if (!Array.isArray(dataFiles) || dataFiles.length === 0) return;
+  const parseCoe =
+    yosysCompileMod && typeof yosysCompileMod.parseCoeFile === 'function'
+      ? yosysCompileMod.parseCoeFile
+      : parseCoeFileFallback;
+
+  const coeCompanions = [];
+  for (const df of dataFiles) {
+    if (!df || !df.path) continue;
+    const destPath = path.join(tmpDir, ...df.path.split('/'));
+    await fsp.mkdir(path.dirname(destPath), { recursive: true });
+    await fsp.writeFile(destPath, df.content, 'utf8');
+    writtenRelLower.add(df.path.toLowerCase());
+
+    if (path.posix.extname(df.path).toLowerCase() === '.coe') {
+      const parsed = parseCoe(df.content);
+      if (parsed.ok && parsed.hexLines.length > 0) {
+        coeCompanions.push({
+          relHexPath: df.path.replace(/\.coe$/i, '.hex'),
+          baseHexPath: path.posix.basename(df.path).replace(/\.coe$/i, '.hex'),
+          hexContent: `${parsed.hexLines.join('\n')}\n`
+        });
+      }
+    }
+  }
+
+  for (const df of dataFiles) {
+    if (!df || !df.path) continue;
+    const base = path.posix.basename(df.path);
+    if (base && base !== df.path && !writtenRelLower.has(base.toLowerCase())) {
+      await fsp.writeFile(path.join(tmpDir, base), df.content, 'utf8');
+      writtenRelLower.add(base.toLowerCase());
+    }
+  }
+
+  for (const comp of coeCompanions) {
+    if (!writtenRelLower.has(comp.relHexPath.toLowerCase())) {
+      const dest = path.join(tmpDir, ...comp.relHexPath.split('/'));
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.writeFile(dest, comp.hexContent, 'utf8');
+      writtenRelLower.add(comp.relHexPath.toLowerCase());
+    }
+    if (comp.baseHexPath && !writtenRelLower.has(comp.baseHexPath.toLowerCase())) {
+      await fsp.writeFile(path.join(tmpDir, comp.baseHexPath), comp.hexContent, 'utf8');
+      writtenRelLower.add(comp.baseHexPath.toLowerCase());
+    }
+  }
+}
+
+function preserveVivadoDirectives(verilogSource = '') {
+  if (!verilogSource || (!/dont_touch/i.test(verilogSource) && !/mark_debug/i.test(verilogSource))) {
+    return verilogSource;
+  }
+  return verilogSource.replace(/\(\*([^*\n]*(?:\*(?!\))[^*\n]*)*)\*\)/g, (full, inner) => {
+    if (/\bkeep\b/i.test(inner)) return full;
+    if (/\b(?:dont_touch|mark_debug)\s*=\s*(?:"(?:true|yes|1)"|1\b)/i.test(inner)) {
+      return `(* keep = 1, ${inner.trim()} *)`;
+    }
+    return full;
+  });
+}
+
+function normalizeSynthSettings(rawSettings = null) {
+  const src =
+    rawSettings && typeof rawSettings === 'object'
+      ? (rawSettings.synthesis && typeof rawSettings.synthesis === 'object'
+          ? rawSettings.synthesis
+          : rawSettings)
+      : {};
+  const strategy = String(src.strategy || 'Vivado Synthesis Defaults').trim() || 'Vivado Synthesis Defaults';
+  const flattenRaw = String(src.flattenHierarchy || 'rebuilt').toLowerCase().trim();
+  const flattenHierarchy = ['full', 'none', 'rebuilt'].includes(flattenRaw) ? flattenRaw : 'rebuilt';
+  const retiming = Boolean(src.retiming);
+  const fsmRaw = String(src.fsmExtraction || 'auto').toLowerCase().trim();
+  const fsmExtraction = ['auto', 'one_hot', 'sequential', 'gray', 'johnson', 'off'].includes(fsmRaw)
+    ? fsmRaw
+    : 'auto';
+  const generics = Array.isArray(src.generics)
+    ? src.generics
+        .map((g) => ({
+          name: String(g?.name || '').trim(),
+          value: String(g?.value ?? '').trim()
+        }))
+        .filter((g) => /^[A-Za-z_][A-Za-z0-9_$]*$/.test(g.name) && g.value.length > 0)
+    : [];
+  return { strategy, flattenHierarchy, retiming, fsmExtraction, generics };
+}
+
+function formatYosysChparamValue(rawVal) {
+  const trimmed = String(rawVal || '').replace(/[;\r\n`]/g, '').trim();
+  if (!trimmed) return null;
+  if (/^-?\d+$/.test(trimmed)) return trimmed;
+  if (/^0[xX][0-9a-fA-F_]+$/.test(trimmed)) {
+    const clean = trimmed.slice(2).replace(/_/g, '');
+    return `${clean.length * 4}'h${clean}`;
+  }
+  if (/^\d*'[bdhoBDHO][0-9a-fA-FxXzZ_]+$/.test(trimmed)) return trimmed;
+  if (/^".*"$/.test(trimmed)) return trimmed;
+  return `"${trimmed.replace(/"/g, '\\"')}"`;
+}
+
+function buildChparamCommands(generics = [], topModule = '') {
+  if (!Array.isArray(generics) || generics.length === 0) return [];
+  if (!isValidVerilogIdentifier(topModule)) return [];
+  const cmds = [];
+  for (const g of generics) {
+    if (!g || !isValidVerilogIdentifier(g.name)) continue;
+    const valExpr = formatYosysChparamValue(g.value);
+    if (!valExpr) continue;
+    cmds.push(`chparam -set ${g.name} ${valExpr} ${topModule}`);
+  }
+  return cmds;
+}
+
+function buildSynthXilinxFlags(settings) {
+  const flags = [];
+  if (settings.flattenHierarchy === 'full') {
+    flags.push('-flatten');
+  }
+  if (/AlternateRoutability/i.test(settings.strategy)) {
+    flags.push('-nowidelut');
+  }
+  return flags.join(' ');
 }
 
 function extractXdcText(normalizedFiles, explicitXdcText = '') {
@@ -927,7 +1347,7 @@ function buildMissingXilinxStubsContent(definedModuleNames, yosysCompileMod) {
   if (yosysCompileMod && typeof yosysCompileMod.XILINX_IP_STUBS_V === 'string') {
     // Only include individual modules from XILINX_IP_STUBS_V that user hasn't defined
     const raw = yosysCompileMod.XILINX_IP_STUBS_V;
-    const blocks = raw.match(/\bmodule\s+[A-Za-z_][A-Za-z0-9_$]*[\s\S]*?\bendmodule\b/g) || [];
+    const blocks = raw.match(/(?:\(\*[^*]*\*\)\s*)*\bmodule\s+[A-Za-z_][A-Za-z0-9_$]*[\s\S]*?\bendmodule\b/g) || [];
     const needed = blocks.filter((blk) => {
       const m = blk.match(/\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)/);
       return m && !defined.has(m[1]);
@@ -1016,6 +1436,9 @@ function computeXilinxUtilization(xc7Json, statJson, topPorts, part) {
   const bram = bram36 + Math.ceil(bram18 / 2);
   const dsp = countOf('DSP48E1');
   const bufg = countOf('BUFG', 'BUFGCTRL');
+  const mmcm = countOf('MMCME2_BASE', 'MMCME2_ADV', 'PLLE2_BASE', 'PLLE2_ADV');
+  const xadc = countOf('XADC');
+  const maxMmcm = part.maxMmcm || 5;
 
   const padIo = countOf('IBUF', 'OBUF', 'IOBUF', 'OBUFT', 'IBUFDS');
   const portBitIo = (topPorts || []).reduce((sum, p) => sum + (Number(p.width) || 1), 0);
@@ -1043,6 +1466,8 @@ function computeXilinxUtilization(xc7Json, statJson, topPorts, part) {
     muxf8,
     bram,
     dsp,
+    mmcm,
+    xadc,
     io,
     iob: io,
     bufg,
@@ -1051,12 +1476,14 @@ function computeXilinxUtilization(xc7Json, statJson, topPorts, part) {
     maxSlices: part.maxSlices,
     maxBram: part.maxBram,
     maxDsp: part.maxDsp,
+    maxMmcm,
     maxIo: part.maxIo,
     lutPct: Number(((lut / part.maxLut) * 100).toFixed(2)),
     ffPct: Number(((ff / part.maxFf) * 100).toFixed(2)),
     slicesPct: Number(((slices / part.maxSlices) * 100).toFixed(2)),
     bramPct: Number(((bram / part.maxBram) * 100).toFixed(2)),
     dspPct: Number(((dsp / part.maxDsp) * 100).toFixed(2)),
+    mmcmPct: Number(((mmcm / maxMmcm) * 100).toFixed(2)),
     ioPct: Number(((io / part.maxIo) * 100).toFixed(2)),
     cells: cellCounts
   };
@@ -1176,12 +1603,14 @@ export async function synthesizeWithToolchain({
   xdcText = '',
   topModule = '',
   forceWasm = false,
+  settings = null,
   onProgress
 } = {}) {
   const startTime = performance.now();
   const normalized = normalizeFilesInput(files);
   const resolvedXdcText = extractXdcText(normalized, xdcText);
   const cleanRequestedTop = stripBom(topModule || '').trim();
+  const synthSettings = normalizeSynthSettings(settings);
 
   const toolchains = await detectToolchains();
   const yosysCompile = await loadYosysCompile();
@@ -1201,6 +1630,7 @@ export async function synthesizeWithToolchain({
         topModule: cleanRequestedTop || undefined,
         forceLocalWasm: true,
         preferBackend: false,
+        settings,
         onProgress
       });
     }
@@ -1209,6 +1639,7 @@ export async function synthesizeWithToolchain({
 
   // Native Yosys Fast Path
   const designFiles = selectSynthesisDesignFiles(normalized, cleanRequestedTop);
+  const dataFiles = normalized.filter((f) => f.type === 'data');
   if (designFiles.length === 0) {
     return {
       ok: false,
@@ -1249,17 +1680,23 @@ export async function synthesizeWithToolchain({
 
     const verilogRelPaths = [];
     const includeDirs = new Set(['.']);
+    const writtenRelLower = new Set();
 
     for (const file of designFiles) {
       const destPath = path.join(tmpDir, ...file.path.split('/'));
       await fsp.mkdir(path.dirname(destPath), { recursive: true });
-      await fsp.writeFile(destPath, file.content, 'utf8');
+      await fsp.writeFile(destPath, preserveVivadoDirectives(file.content), 'utf8');
+      writtenRelLower.add(file.path.toLowerCase());
       const dirRel = path.posix.dirname(file.path);
       if (dirRel && dirRel !== '.') includeDirs.add(dirRel);
       if (file.type !== 'header') {
         verilogRelPaths.push(file.path);
       }
     }
+
+    // Write all memory initialization data files (.mem, .hex, .mif, .dat, .coe, .txt) into tmpDir
+    // (relative path + root basename + .coe -> .hex), NEVER passing them to read_verilog!
+    await writeDataFilesToDir(tmpDir, dataFiles, yosysCompile, writtenRelLower);
 
     const definedModules = (analysis.modules || []).map((m) => m.name);
     const stubsCode = buildMissingXilinxStubsContent(definedModules, yosysCompile);
@@ -1275,11 +1712,14 @@ export async function synthesizeWithToolchain({
 
     const incFlags = [...includeDirs].map((d) => `-I"${d}"`).join(' ');
     const readCmds = verilogRelPaths.map((p) => `read_verilog -sv ${incFlags} "${p}"`).join('\n');
+    const chparamLines = buildChparamCommands(synthSettings.generics, resolvedTop);
+    const extraSynthFlags = buildSynthXilinxFlags(synthSettings);
+    const synthFlagStr = extraSynthFlags ? ` ${extraSynthFlags}` : '';
 
     const buildScript = (useGate2LutFallback) => {
       const xc7Commands = useGate2LutFallback
         ? [
-            `synth_xilinx -family xc7 -top ${resolvedTop} -run :map_luts`,
+            `synth_xilinx -family xc7 -top ${resolvedTop}${synthFlagStr} -run :map_luts`,
             'simplemap',
             'techmap -map "__gate2lut.v"',
             'opt_lut',
@@ -1289,12 +1729,12 @@ export async function synthesizeWithToolchain({
             'opt_lut_ins -tech xilinx',
             'ltp',
             'sta',
-            `synth_xilinx -family xc7 -top ${resolvedTop} -run finalize:edif`,
+            `synth_xilinx -family xc7 -top ${resolvedTop}${synthFlagStr} -run finalize:edif`,
             'tee -o stat.json stat -tech xilinx -json',
             'write_json xc7.json'
           ].join('\n')
         : [
-            `synth_xilinx -family xc7 -top ${resolvedTop}`,
+            `synth_xilinx -family xc7 -top ${resolvedTop}${synthFlagStr}`,
             'ltp',
             'sta',
             'tee -o stat.json stat -tech xilinx -json',
@@ -1303,6 +1743,7 @@ export async function synthesizeWithToolchain({
 
       return [
         readCmds,
+        ...chparamLines,
         'design -save __raw_parsed',
         `hierarchy -check -top ${resolvedTop}`,
         'proc',
@@ -1463,6 +1904,7 @@ export async function synthesizeWithToolchain({
       power,
       drc,
       messages,
+      settings: synthSettings,
       log: fullLog,
       durationMs: Math.round(performance.now() - startTime)
     };
@@ -1630,7 +2072,8 @@ export async function simulateWithToolchain({
 } = {}) {
   const startTime = performance.now();
   const normalized = normalizeFilesInput(files);
-  const hdlFiles = normalized.filter((f) => f.type !== 'xdc');
+  const hdlFiles = normalized.filter((f) => f.type !== 'xdc' && f.type !== 'data' && f.type !== 'ip');
+  const dataFiles = normalized.filter((f) => f.type === 'data');
   const clampedMaxTimeNs = Math.max(100, Math.min(Number(maxTimeNs) || 100000, 50_000_000));
 
   const toolchains = await detectToolchains();
@@ -1720,18 +2163,24 @@ export async function simulateWithToolchain({
 
     const compileRelPaths = [];
     const includeDirs = new Set(['.']);
+    const writtenRelLower = new Set();
     const scan = quickScanVerilogModules(hdlFiles);
 
     for (const file of hdlFiles) {
       const destPath = path.join(tmpDir, ...file.path.split('/'));
       await fsp.mkdir(path.dirname(destPath), { recursive: true });
       await fsp.writeFile(destPath, file.content, 'utf8');
+      writtenRelLower.add(file.path.toLowerCase());
       const dirRel = path.posix.dirname(file.path);
       if (dirRel && dirRel !== '.') includeDirs.add(dirRel);
       if (file.type !== 'header') {
         compileRelPaths.push(file.path);
       }
     }
+
+    // Write all memory initialization data files (.mem, .hex, .mif, .dat, .coe, .txt) into tmpDir
+    // (relative path + root basename + .coe -> .hex), NEVER passing them to iverilog!
+    await writeDataFilesToDir(tmpDir, dataFiles, yosysCompile, writtenRelLower);
 
     // Supply Xilinx IP behavioral stubs if instantiated but not defined by user
     const stubsCode = buildMissingXilinxStubsContent(

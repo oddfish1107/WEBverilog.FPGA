@@ -4,6 +4,26 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.5.0 - 2026-12-21 (Dot 2 Engine EDA Perfection: Ho Tro .coe/.mem/.hex, Mo Phong Da Che Do Post-Synth/Post-Impl Timing + xsim Force + .wcfg, XDC STA Multi-Corner + phys_opt_design + Pblocks + VCD Power & 18 IP Artix-7/VoiceBridge)
+
+### Tinh nang & Nang cap lon
+- **Ho tro toan dien file bo nho `.mem` / `.hex` / `.coe` / `.mif` va Netlist Emitter (`yosys-compile.js`, `project-store.js`, `server/toolchains.js`):**
+  - Va dut diem loi bo sot file `.mem`/`.hex` khi chay Yosys WASM va loi truyen nham thanh file Verilog tren Native Yosys / Native `iverilog`.
+  - Bo sung bo phan tich `.coe` (`parseCoeFile`, ho tro radix 2/10/16) tu dong sinh file `.hex` cho `$readmemh`/`$readmemb` va bo sung muc tao `Memory Init (.mem / .hex / .coe)` trong `Add Sources`.
+  - Ho tro **Top Generics (`chparam`)**, chien luoc tong hop (`flattenHierarchy`, `Flow_AlternateRoutability`), giu thuoc tinh `dont_touch`/`mark_debug`, mo rong stub & thong ke `MMCME2`, `PLLE2`, `XADC`, `IDDR`, `ISERDESE2`, `OSERDESE2`, `IDELAYE2`.
+  - Xuat **Structural / Timing Verilog Netlist** (`generateVerilogNetlistFromYosysJson`) dung primitive Xilinx 7-Series kem chu thich tre `#(delay)` tu ket qua Place & Route.
+- **Ràng buoc XDC Timing that, Multi-Corner STA, `phys_opt_design`, Pblocks & Cong suat theo VCD (`basys3-db.js`, `artix7-placer-router.js`):**
+  - Thuc thi day du trong STA: `set_input_delay`, `set_output_delay`, `set_false_path`, `set_clock_groups`, `set_multicycle_path`, `set_max_delay` / `set_min_delay`, `set_clock_uncertainty`, sua loi nhan cung chu ky 10 ns o `create_generated_clock`.
+  - Nang cap phan tich **Multi-Corner (Slow Max / Fast Min PVT)** co kha nang phat hien loi Hold that su; bo sung buoc toi uu vat ly **`phys_opt_design`** (`[Physopt 32-xxx]`), vung san **Pblock** (`create_pblock`/`resize_pblock`/`add_cells_to_pblock`), tinh cong suat dong tu **Switching Activity cua VCD mo phong**, va mien tru **`create_waiver`** cho DRC / Methodology.
+- **Mo phong 4 che do (Behavioral / Post-Synth / Post-Impl Functional & Timing), Dieu khien `xsim` & `.wcfg` (`iverilog-sim.js`, `behavioral-sim.js`, `waveform-viewer.js`):**
+  - Mo rong hon **30 mo hinh UNISIM 7-Series** (`LUT1`..`LUT6` tinh dung `INIT`, `FDRE/CE/PE/SE`, `CARRY4`, `MUXF7/8`, `RAMB18E1/36E1`, `DSP48E1`, `SRL16E/C32E`, `RAM32/64X1S`, `MMCME2`/`PLLE2`, `XADC`, `T_PD` delay) cho phep chay Post-Synthesis va Post-Implementation Timing Simulation ngay tren Icarus Verilog WASM.
+  - Bo sung thanh cong cu `xsim` ngay tren tab Waveform: **`Restart`**, **`Run For <N> ns`**, **`Force Signal...`** (ep hang so hoac xung clock bang lenh `force` chuan IEEE-1364), **`Save .wcfg`** va **`Load .wcfg`** chuan XML Vivado.
+- **Mo rong IP Catalog len 18 IP Artix-7 / VoiceBridge & 12 Primitive trong JIT (`manage-ip-studio.js`, `jit-sim-engine.js`, `index.html`, `vivado-theme.css`, `app-main.js`):**
+  - Them 9 IP moi tong hop duoc: `i2s_receiver` (INMP441), `i2s_transmitter` (MAX98357), `axi_iic` (I2C LCD1602), `axi_quad_spi`, `xadc_wiz`, `cordic`, `dds_compiler`, `fir_compiler` (loc nhieu), va `ila` + ho tro `COE Init File` trong `blk_mem_gen`.
+  - Bo sung danh gia truc tiep `MMCME2/PLLE2`, `ODDR/IDDR`, `SRL16E/C32E`, `RAM32/64X1S`, `DSP48E1`, `RAMB18E1/36E1` trong `Basys3JitSimulator` (0 canh bao unsupported cell).
+
+---
+
 ## v2025.4.0 - 2026-12-21 (Nhom 1 IDE Perfection: HDL Code Editor Chuyen Nghiep, Netlist Tree + 5-Tab Properties + Schematic Cross-Probe, IP Integrator Block Design Tuong Tac & Settings 8+33 Strategies)
 
 ### Tinh nang & Nang cap lon

@@ -125,7 +125,8 @@ endmodule
 
 module blk_mem_gen_0 #(
   parameter integer DATA_WIDTH = 8,
-  parameter integer ADDR_WIDTH = 8
+  parameter integer ADDR_WIDTH = 8,
+  parameter INIT_FILE = ""
 ) (
   input  wire                  clka,
   input  wire                  ena,
@@ -135,11 +136,563 @@ module blk_mem_gen_0 #(
   output reg  [DATA_WIDTH-1:0] douta
 );
   reg [DATA_WIDTH-1:0] mem [0:(1<<ADDR_WIDTH)-1];
+  generate
+    if (INIT_FILE != "") begin : g_init
+      initial $readmemh(INIT_FILE, mem);
+    end
+  endgenerate
   always @(posedge clka) begin
     if (ena) begin
       if (wea[0]) mem[addra] <= dina;
       douta <= mem[addra];
     end
+  end
+endmodule
+
+(* blackbox *)
+module MMCME2_BASE #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter real CLKFBOUT_MULT_F = 5.0,
+  parameter real CLKFBOUT_PHASE = 0.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter real CLKOUT0_DIVIDE_F = 1.0,
+  parameter integer CLKOUT1_DIVIDE = 1,
+  parameter integer CLKOUT2_DIVIDE = 1,
+  parameter integer CLKOUT3_DIVIDE = 1,
+  parameter integer CLKOUT4_DIVIDE = 1,
+  parameter integer CLKOUT5_DIVIDE = 1,
+  parameter integer CLKOUT6_DIVIDE = 1,
+  parameter real CLKOUT0_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT1_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT2_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT3_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT4_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT5_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT6_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT0_PHASE = 0.0,
+  parameter real CLKOUT1_PHASE = 0.0,
+  parameter real CLKOUT2_PHASE = 0.0,
+  parameter real CLKOUT3_PHASE = 0.0,
+  parameter real CLKOUT4_PHASE = 0.0,
+  parameter real CLKOUT5_PHASE = 0.0,
+  parameter real CLKOUT6_PHASE = 0.0,
+  parameter CLKOUT4_CASCADE = "FALSE",
+  parameter integer DIVCLK_DIVIDE = 1,
+  parameter real REF_JITTER1 = 0.010,
+  parameter STARTUP_WAIT = "FALSE"
+) (
+  output wire CLKOUT0,
+  output wire CLKOUT0B,
+  output wire CLKOUT1,
+  output wire CLKOUT1B,
+  output wire CLKOUT2,
+  output wire CLKOUT2B,
+  output wire CLKOUT3,
+  output wire CLKOUT3B,
+  output wire CLKOUT4,
+  output wire CLKOUT5,
+  output wire CLKOUT6,
+  output wire CLKFBOUT,
+  output wire CLKFBOUTB,
+  output wire LOCKED,
+  input  wire CLKIN1,
+  input  wire PWRDWN,
+  input  wire RST,
+  input  wire CLKFBIN
+);
+  assign CLKOUT0   = CLKIN1;
+  assign CLKOUT0B  = ~CLKIN1;
+  assign CLKOUT1   = CLKIN1;
+  assign CLKOUT1B  = ~CLKIN1;
+  assign CLKOUT2   = CLKIN1;
+  assign CLKOUT2B  = ~CLKIN1;
+  assign CLKOUT3   = CLKIN1;
+  assign CLKOUT3B  = ~CLKIN1;
+  assign CLKOUT4   = CLKIN1;
+  assign CLKOUT5   = CLKIN1;
+  assign CLKOUT6   = CLKIN1;
+  assign CLKFBOUT  = CLKIN1;
+  assign CLKFBOUTB = ~CLKIN1;
+  assign LOCKED    = ~(RST | PWRDWN);
+endmodule
+
+(* blackbox *)
+module MMCME2_ADV #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter real CLKFBOUT_MULT_F = 5.0,
+  parameter real CLKFBOUT_PHASE = 0.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter real CLKIN2_PERIOD = 10.0,
+  parameter real CLKOUT0_DIVIDE_F = 1.0,
+  parameter integer CLKOUT1_DIVIDE = 1,
+  parameter integer CLKOUT2_DIVIDE = 1,
+  parameter integer CLKOUT3_DIVIDE = 1,
+  parameter integer CLKOUT4_DIVIDE = 1,
+  parameter integer CLKOUT5_DIVIDE = 1,
+  parameter integer CLKOUT6_DIVIDE = 1,
+  parameter real CLKOUT0_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT1_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT2_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT3_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT4_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT5_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT6_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT0_PHASE = 0.0,
+  parameter real CLKOUT1_PHASE = 0.0,
+  parameter real CLKOUT2_PHASE = 0.0,
+  parameter real CLKOUT3_PHASE = 0.0,
+  parameter real CLKOUT4_PHASE = 0.0,
+  parameter real CLKOUT5_PHASE = 0.0,
+  parameter real CLKOUT6_PHASE = 0.0,
+  parameter CLKOUT4_CASCADE = "FALSE",
+  parameter COMPENSATION = "ZHOLD",
+  parameter integer DIVCLK_DIVIDE = 1,
+  parameter real REF_JITTER1 = 0.010,
+  parameter real REF_JITTER2 = 0.010,
+  parameter SS_EN = "FALSE",
+  parameter SS_MODE = "CENTER_HIGH",
+  parameter integer SS_MOD_PERIOD = 10000,
+  parameter STARTUP_WAIT = "FALSE"
+) (
+  output wire CLKOUT0,
+  output wire CLKOUT0B,
+  output wire CLKOUT1,
+  output wire CLKOUT1B,
+  output wire CLKOUT2,
+  output wire CLKOUT2B,
+  output wire CLKOUT3,
+  output wire CLKOUT3B,
+  output wire CLKOUT4,
+  output wire CLKOUT5,
+  output wire CLKOUT6,
+  output wire CLKFBOUT,
+  output wire CLKFBOUTB,
+  output wire CLKFBSTOPPED,
+  output wire CLKINSTOPPED,
+  output wire LOCKED,
+  output wire [15:0] DO,
+  output wire DRDY,
+  output wire PSDONE,
+  input  wire CLKIN1,
+  input  wire CLKIN2,
+  input  wire CLKINSEL,
+  input  wire CLKFBIN,
+  input  wire PWRDWN,
+  input  wire RST,
+  input  wire [6:0] DADDR,
+  input  wire DCLK,
+  input  wire DEN,
+  input  wire [15:0] DI,
+  input  wire DWE,
+  input  wire PSCLK,
+  input  wire PSEN,
+  input  wire PSINCDEC
+);
+  wire clk_sel = CLKINSEL ? CLKIN1 : CLKIN2;
+  assign CLKOUT0      = clk_sel;
+  assign CLKOUT0B     = ~clk_sel;
+  assign CLKOUT1      = clk_sel;
+  assign CLKOUT1B     = ~clk_sel;
+  assign CLKOUT2      = clk_sel;
+  assign CLKOUT2B     = ~clk_sel;
+  assign CLKOUT3      = clk_sel;
+  assign CLKOUT3B     = ~clk_sel;
+  assign CLKOUT4      = clk_sel;
+  assign CLKOUT5      = clk_sel;
+  assign CLKOUT6      = clk_sel;
+  assign CLKFBOUT     = clk_sel;
+  assign CLKFBOUTB    = ~clk_sel;
+  assign CLKFBSTOPPED = 1'b0;
+  assign CLKINSTOPPED = 1'b0;
+  assign LOCKED       = ~(RST | PWRDWN);
+  assign DO           = 16'h0000;
+  assign DRDY         = 1'b0;
+  assign PSDONE       = 1'b0;
+endmodule
+
+(* blackbox *)
+module PLLE2_BASE #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter integer CLKFBOUT_MULT = 5,
+  parameter real CLKFBOUT_PHASE = 0.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter integer CLKOUT0_DIVIDE = 1,
+  parameter integer CLKOUT1_DIVIDE = 1,
+  parameter integer CLKOUT2_DIVIDE = 1,
+  parameter integer CLKOUT3_DIVIDE = 1,
+  parameter integer CLKOUT4_DIVIDE = 1,
+  parameter integer CLKOUT5_DIVIDE = 1,
+  parameter real CLKOUT0_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT1_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT2_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT3_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT4_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT5_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT0_PHASE = 0.0,
+  parameter real CLKOUT1_PHASE = 0.0,
+  parameter real CLKOUT2_PHASE = 0.0,
+  parameter real CLKOUT3_PHASE = 0.0,
+  parameter real CLKOUT4_PHASE = 0.0,
+  parameter real CLKOUT5_PHASE = 0.0,
+  parameter integer DIVCLK_DIVIDE = 1,
+  parameter real REF_JITTER1 = 0.010,
+  parameter STARTUP_WAIT = "FALSE"
+) (
+  output wire CLKOUT0,
+  output wire CLKOUT1,
+  output wire CLKOUT2,
+  output wire CLKOUT3,
+  output wire CLKOUT4,
+  output wire CLKOUT5,
+  output wire CLKFBOUT,
+  output wire LOCKED,
+  input  wire CLKIN1,
+  input  wire PWRDWN,
+  input  wire RST,
+  input  wire CLKFBIN
+);
+  assign CLKOUT0  = CLKIN1;
+  assign CLKOUT1  = CLKIN1;
+  assign CLKOUT2  = CLKIN1;
+  assign CLKOUT3  = CLKIN1;
+  assign CLKOUT4  = CLKIN1;
+  assign CLKOUT5  = CLKIN1;
+  assign CLKFBOUT = CLKIN1;
+  assign LOCKED   = ~(RST | PWRDWN);
+endmodule
+
+(* blackbox *)
+module PLLE2_ADV #(
+  parameter BANDWIDTH = "OPTIMIZED",
+  parameter integer CLKFBOUT_MULT = 5,
+  parameter real CLKFBOUT_PHASE = 0.0,
+  parameter real CLKIN1_PERIOD = 10.0,
+  parameter real CLKIN2_PERIOD = 10.0,
+  parameter integer CLKOUT0_DIVIDE = 1,
+  parameter integer CLKOUT1_DIVIDE = 1,
+  parameter integer CLKOUT2_DIVIDE = 1,
+  parameter integer CLKOUT3_DIVIDE = 1,
+  parameter integer CLKOUT4_DIVIDE = 1,
+  parameter integer CLKOUT5_DIVIDE = 1,
+  parameter real CLKOUT0_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT1_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT2_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT3_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT4_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT5_DUTY_CYCLE = 0.5,
+  parameter real CLKOUT0_PHASE = 0.0,
+  parameter real CLKOUT1_PHASE = 0.0,
+  parameter real CLKOUT2_PHASE = 0.0,
+  parameter real CLKOUT3_PHASE = 0.0,
+  parameter real CLKOUT4_PHASE = 0.0,
+  parameter real CLKOUT5_PHASE = 0.0,
+  parameter COMPENSATION = "ZHOLD",
+  parameter integer DIVCLK_DIVIDE = 1,
+  parameter real REF_JITTER1 = 0.010,
+  parameter real REF_JITTER2 = 0.010,
+  parameter STARTUP_WAIT = "FALSE"
+) (
+  output wire CLKOUT0,
+  output wire CLKOUT1,
+  output wire CLKOUT2,
+  output wire CLKOUT3,
+  output wire CLKOUT4,
+  output wire CLKOUT5,
+  output wire CLKFBOUT,
+  output wire LOCKED,
+  output wire [15:0] DO,
+  output wire DRDY,
+  input  wire CLKIN1,
+  input  wire CLKIN2,
+  input  wire CLKINSEL,
+  input  wire CLKFBIN,
+  input  wire PWRDWN,
+  input  wire RST,
+  input  wire [6:0] DADDR,
+  input  wire DCLK,
+  input  wire DEN,
+  input  wire [15:0] DI,
+  input  wire DWE
+);
+  wire clk_sel = CLKINSEL ? CLKIN1 : CLKIN2;
+  assign CLKOUT0  = clk_sel;
+  assign CLKOUT1  = clk_sel;
+  assign CLKOUT2  = clk_sel;
+  assign CLKOUT3  = clk_sel;
+  assign CLKOUT4  = clk_sel;
+  assign CLKOUT5  = clk_sel;
+  assign CLKFBOUT = clk_sel;
+  assign LOCKED   = ~(RST | PWRDWN);
+  assign DO       = 16'h0000;
+  assign DRDY     = 1'b0;
+endmodule
+
+(* blackbox *)
+module XADC #(
+  parameter [15:0] INIT_40 = 16'h0000,
+  parameter [15:0] INIT_41 = 16'h0000,
+  parameter [15:0] INIT_42 = 16'h0800,
+  parameter [15:0] INIT_43 = 16'h0000,
+  parameter [15:0] INIT_44 = 16'h0000,
+  parameter [15:0] INIT_45 = 16'h0000,
+  parameter [15:0] INIT_46 = 16'h0000,
+  parameter [15:0] INIT_47 = 16'h0000,
+  parameter [15:0] INIT_48 = 16'h0000,
+  parameter [15:0] INIT_49 = 16'h0000,
+  parameter [15:0] INIT_4A = 16'h0000,
+  parameter [15:0] INIT_4B = 16'h0000,
+  parameter [15:0] INIT_4C = 16'h0000,
+  parameter [15:0] INIT_4D = 16'h0000,
+  parameter [15:0] INIT_4E = 16'h0000,
+  parameter [15:0] INIT_4F = 16'h0000,
+  parameter [15:0] INIT_50 = 16'h0000,
+  parameter [15:0] INIT_51 = 16'h0000,
+  parameter [15:0] INIT_52 = 16'h0000,
+  parameter [15:0] INIT_53 = 16'h0000,
+  parameter [15:0] INIT_54 = 16'h0000,
+  parameter [15:0] INIT_55 = 16'h0000,
+  parameter [15:0] INIT_56 = 16'h0000,
+  parameter [15:0] INIT_57 = 16'h0000,
+  parameter [15:0] INIT_58 = 16'h0000,
+  parameter [15:0] INIT_59 = 16'h0000,
+  parameter [15:0] INIT_5A = 16'h0000,
+  parameter [15:0] INIT_5B = 16'h0000,
+  parameter [15:0] INIT_5C = 16'h0000,
+  parameter [15:0] INIT_5D = 16'h0000,
+  parameter [15:0] INIT_5E = 16'h0000,
+  parameter [15:0] INIT_5F = 16'h0000,
+  parameter SIM_DEVICE = "7SERIES",
+  parameter SIM_MONITOR_FILE = "design.txt"
+) (
+  output wire [7:0]  ALM,
+  output wire        BUSY,
+  output wire [4:0]  CHANNEL,
+  output reg  [15:0] DO,
+  output reg         DRDY,
+  output wire        EOC,
+  output wire        EOS,
+  output wire        JTAGBUSY,
+  output wire        JTAGLOCKED,
+  output wire        JTAGMODIFIED,
+  output wire [4:0]  MUXADDR,
+  output wire        OT,
+  input  wire        CONVST,
+  input  wire        CONVSTCLK,
+  input  wire [6:0]  DADDR,
+  input  wire        DCLK,
+  input  wire        DEN,
+  input  wire [15:0] DI,
+  input  wire        DWE,
+  input  wire        RESET,
+  input  wire [15:0] VAUXN,
+  input  wire [15:0] VAUXP,
+  input  wire        VN,
+  input  wire        VP
+);
+  assign ALM          = 8'h00;
+  assign BUSY         = 1'b0;
+  assign CHANNEL      = 5'd0;
+  assign EOC          = ~RESET;
+  assign EOS          = ~RESET;
+  assign JTAGBUSY     = 1'b0;
+  assign JTAGLOCKED   = 1'b0;
+  assign JTAGMODIFIED = 1'b0;
+  assign MUXADDR      = 5'd0;
+  assign OT           = 1'b0;
+  always @(posedge DCLK) begin
+    if (RESET) begin
+      DO   <= 16'h0000;
+      DRDY <= 1'b0;
+    end else begin
+      DRDY <= DEN;
+      if (DEN && !DWE) DO <= {9'd0, DADDR};
+    end
+  end
+endmodule
+
+(* blackbox *)
+module IDDR #(
+  parameter DDR_CLK_EDGE = "OPPOSITE_EDGE",
+  parameter [0:0] INIT_Q1 = 1'b0,
+  parameter [0:0] INIT_Q2 = 1'b0,
+  parameter SRTYPE = "SYNC"
+) (
+  output reg  Q1,
+  output reg  Q2,
+  input  wire C,
+  input  wire CE,
+  input  wire D,
+  input  wire R,
+  input  wire S
+);
+  initial begin
+    Q1 = INIT_Q1;
+    Q2 = INIT_Q2;
+  end
+  always @(posedge C) begin
+    if (R) Q1 <= 1'b0;
+    else if (S) Q1 <= 1'b1;
+    else if (CE) Q1 <= D;
+  end
+  always @(negedge C) begin
+    if (R) Q2 <= 1'b0;
+    else if (S) Q2 <= 1'b1;
+    else if (CE) Q2 <= D;
+  end
+endmodule
+
+(* blackbox *)
+module ISERDESE2 #(
+  parameter DATA_RATE = "DDR",
+  parameter integer DATA_WIDTH = 4,
+  parameter DYN_CLKDIV_INV_EN = "FALSE",
+  parameter DYN_CLK_INV_EN = "FALSE",
+  parameter [0:0] INIT_Q1 = 1'b0,
+  parameter [0:0] INIT_Q2 = 1'b0,
+  parameter [0:0] INIT_Q3 = 1'b0,
+  parameter [0:0] INIT_Q4 = 1'b0,
+  parameter INTERFACE_TYPE = "MEMORY",
+  parameter IOBDELAY = "NONE",
+  parameter integer NUM_CE = 2,
+  parameter OFB_USED = "FALSE",
+  parameter SERDES_MODE = "MASTER",
+  parameter [0:0] SRVAL_Q1 = 1'b0,
+  parameter [0:0] SRVAL_Q2 = 1'b0,
+  parameter [0:0] SRVAL_Q3 = 1'b0,
+  parameter [0:0] SRVAL_Q4 = 1'b0
+) (
+  output wire O,
+  output reg  Q1,
+  output reg  Q2,
+  output reg  Q3,
+  output reg  Q4,
+  output reg  Q5,
+  output reg  Q6,
+  output reg  Q7,
+  output reg  Q8,
+  output wire SHIFTOUT1,
+  output wire SHIFTOUT2,
+  input  wire BITSLIP,
+  input  wire CE1,
+  input  wire CE2,
+  input  wire CLK,
+  input  wire CLKB,
+  input  wire CLKDIV,
+  input  wire CLKDIVP,
+  input  wire D,
+  input  wire DDLY,
+  input  wire DYNCLKDIVSEL,
+  input  wire DYNCLKSEL,
+  input  wire OCLK,
+  input  wire OCLKB,
+  input  wire OFB,
+  input  wire RST,
+  input  wire SHIFTIN1,
+  input  wire SHIFTIN2
+);
+  wire din = (IOBDELAY == "NONE") ? D : DDLY;
+  assign O = din;
+  assign SHIFTOUT1 = Q7;
+  assign SHIFTOUT2 = Q8;
+  always @(posedge CLK) begin
+    if (RST) begin
+      Q1 <= SRVAL_Q1; Q2 <= SRVAL_Q2; Q3 <= SRVAL_Q3; Q4 <= SRVAL_Q4;
+      Q5 <= 1'b0; Q6 <= 1'b0; Q7 <= 1'b0; Q8 <= 1'b0;
+    end else if (CE1) begin
+      Q1 <= din; Q2 <= Q1; Q3 <= Q2; Q4 <= Q3;
+      Q5 <= Q4;  Q6 <= Q5; Q7 <= Q6; Q8 <= Q7;
+    end
+  end
+endmodule
+
+(* blackbox *)
+module OSERDESE2 #(
+  parameter DATA_RATE_OQ = "DDR",
+  parameter DATA_RATE_TQ = "DDR",
+  parameter integer DATA_WIDTH = 4,
+  parameter [0:0] INIT_OQ = 1'b0,
+  parameter [0:0] INIT_TQ = 1'b0,
+  parameter SERDES_MODE = "MASTER",
+  parameter [0:0] SRVAL_OQ = 1'b0,
+  parameter [0:0] SRVAL_TQ = 1'b0,
+  parameter TBYTE_CTL = "FALSE",
+  parameter TBYTE_SRC = "FALSE",
+  parameter integer TRISTATE_WIDTH = 4
+) (
+  output wire OFB,
+  output reg  OQ,
+  output wire SHIFTOUT1,
+  output wire SHIFTOUT2,
+  output wire TBYTEOUT,
+  output wire TFB,
+  output reg  TQ,
+  input  wire CLK,
+  input  wire CLKDIV,
+  input  wire D1,
+  input  wire D2,
+  input  wire D3,
+  input  wire D4,
+  input  wire D5,
+  input  wire D6,
+  input  wire D7,
+  input  wire D8,
+  input  wire OCE,
+  input  wire RST,
+  input  wire SHIFTIN1,
+  input  wire SHIFTIN2,
+  input  wire T1,
+  input  wire T2,
+  input  wire T3,
+  input  wire T4,
+  input  wire TBYTEIN,
+  input  wire TCE
+);
+  assign OFB = OQ;
+  assign TFB = TQ;
+  assign SHIFTOUT1 = D3;
+  assign SHIFTOUT2 = D4;
+  assign TBYTEOUT = TBYTEIN;
+  always @(posedge CLK) begin
+    if (RST) begin
+      OQ <= SRVAL_OQ;
+      TQ <= SRVAL_TQ;
+    end else begin
+      if (OCE) OQ <= D1;
+      if (TCE) TQ <= T1;
+    end
+  end
+endmodule
+
+(* blackbox *)
+module IDELAYE2 #(
+  parameter CINVCTRL_SEL = "FALSE",
+  parameter DELAY_SRC = "IDATAIN",
+  parameter HIGH_PERFORMANCE_MODE = "FALSE",
+  parameter IDELAY_TYPE = "FIXED",
+  parameter integer IDELAY_VALUE = 0,
+  parameter PIPE_SEL = "FALSE",
+  parameter real REFCLK_FREQUENCY = 200.0,
+  parameter SIGNAL_PATTERN = "DATA"
+) (
+  output reg  [4:0] CNTVALUEOUT,
+  output wire       DATAOUT,
+  input  wire       C,
+  input  wire       CE,
+  input  wire       CINVCTRL,
+  input  wire [4:0] CNTVALUEIN,
+  input  wire       DATAIN,
+  input  wire       IDATAIN,
+  input  wire       INC,
+  input  wire       LD,
+  input  wire       LDPIPEEN,
+  input  wire       REGRST
+);
+  assign DATAOUT = (DELAY_SRC == "DATAIN") ? DATAIN : IDATAIN;
+  initial CNTVALUEOUT = IDELAY_VALUE[4:0];
+  always @(posedge C) begin
+    if (REGRST) CNTVALUEOUT <= 5'd0;
+    else if (LD) CNTVALUEOUT <= CNTVALUEIN;
+    else if (CE) CNTVALUEOUT <= INC ? (CNTVALUEOUT + 5'd1) : (CNTVALUEOUT - 5'd1);
   end
 endmodule
 
@@ -243,8 +796,183 @@ function getExtName(p) {
   return dot >= 0 ? base.slice(dot).toLowerCase() : '';
 }
 
+const DATA_FILE_EXT_RE = /\.(mem|hex|mif|dat|coe|txt)$/i;
+const IP_METADATA_EXT_RE = /\.(xci|xcix|veo)$/i;
+
+/**
+ * Parses an AMD/Xilinx Vivado `.coe` memory coefficient file.
+ * Supports `memory_initialization_radix = 2 | 10 | 16;` and
+ * `memory_initialization_vector = ...;`, ignoring `;` comment lines.
+ *
+ * @param {string} [coeText='']
+ * @returns {{ ok: boolean, radix: number, words: Array<number|string>, hexLines: string[], binLines: string[], error?: string }}
+ */
+export function parseCoeFile(coeText = '') {
+  const raw = stripBom(String(coeText || ''));
+  if (!raw.trim()) {
+    return { ok: false, radix: 16, words: [], hexLines: [], binLines: [], error: 'Empty .coe file.' };
+  }
+
+  // Strip full-line `;` comments and optional `//` comments while preserving structure
+  const cleanedLines = raw
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith(';')) return '';
+      return line.replace(/\/\/[^\n]*/g, '');
+    });
+  const cleaned = cleanedLines.join('\n');
+
+  let radix = 16;
+  const radixMatch = cleaned.match(/memory_initialization_radix\s*=\s*([0-9]+)\s*;?/i);
+  if (radixMatch) {
+    radix = Number.parseInt(radixMatch[1], 10);
+    if (radix !== 2 && radix !== 10 && radix !== 16) {
+      return {
+        ok: false,
+        radix,
+        words: [],
+        hexLines: [],
+        binLines: [],
+        error: `Unsupported memory_initialization_radix=${radix} (expected 2, 10, or 16).`
+      };
+    }
+  }
+
+  const vecMatch = cleaned.match(/memory_initialization_vector\s*=\s*([\s\S]*?)(?:;|$)/i);
+  if (!vecMatch) {
+    return {
+      ok: false,
+      radix,
+      words: [],
+      hexLines: [],
+      binLines: [],
+      error: 'Missing memory_initialization_vector directive in .coe file.'
+    };
+  }
+
+  const rawTokens = vecMatch[1]
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (rawTokens.length === 0) {
+    return {
+      ok: false,
+      radix,
+      words: [],
+      hexLines: [],
+      binLines: [],
+      error: 'memory_initialization_vector contains no entries.'
+    };
+  }
+
+  const bigValues = [];
+  let maxTokenLen = 1;
+  let maxBigVal = 0n;
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i].replace(/_/g, '');
+    let val;
+    try {
+      if (radix === 16) {
+        const cleanHex = tok.replace(/^0[xX]/, '');
+        if (!/^[0-9a-fA-F]+$/.test(cleanHex)) {
+          return {
+            ok: false,
+            radix,
+            words: [],
+            hexLines: [],
+            binLines: [],
+            error: `Invalid hex token "${rawTokens[i]}" at index ${i}.`
+          };
+        }
+        if (cleanHex.length > maxTokenLen) maxTokenLen = cleanHex.length;
+        val = BigInt(`0x${cleanHex}`);
+      } else if (radix === 2) {
+        const cleanBin = tok.replace(/^0[bB]/, '');
+        if (!/^[01]+$/.test(cleanBin)) {
+          return {
+            ok: false,
+            radix,
+            words: [],
+            hexLines: [],
+            binLines: [],
+            error: `Invalid binary token "${rawTokens[i]}" at index ${i}.`
+          };
+        }
+        if (cleanBin.length > maxTokenLen) maxTokenLen = cleanBin.length;
+        val = BigInt(`0b${cleanBin}`);
+      } else {
+        if (!/^[0-9]+$/.test(tok)) {
+          return {
+            ok: false,
+            radix,
+            words: [],
+            hexLines: [],
+            binLines: [],
+            error: `Invalid decimal token "${rawTokens[i]}" at index ${i}.`
+          };
+        }
+        val = BigInt(tok);
+      }
+    } catch {
+      return {
+        ok: false,
+        radix,
+        words: [],
+        hexLines: [],
+        binLines: [],
+        error: `Failed to parse token "${rawTokens[i]}" at index ${i}.`
+      };
+    }
+
+    if (val > maxBigVal) maxBigVal = val;
+    bigValues.push(val);
+  }
+
+  let bitWidth;
+  let hexWidth;
+  if (radix === 16) {
+    hexWidth = maxTokenLen;
+    bitWidth = hexWidth * 4;
+  } else if (radix === 2) {
+    bitWidth = maxTokenLen;
+    hexWidth = Math.max(1, Math.ceil(bitWidth / 4));
+  } else {
+    bitWidth = Math.max(1, maxBigVal.toString(2).length);
+    hexWidth = Math.max(1, Math.ceil(bitWidth / 4));
+  }
+
+  const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+  const words = bigValues.map((v) => (v <= maxSafeBig ? Number(v) : v.toString(10)));
+  const hexLines = bigValues.map((v) => v.toString(16).toUpperCase().padStart(hexWidth, '0'));
+  const binLines = bigValues.map((v) => v.toString(2).padStart(bitWidth, '0'));
+
+  return {
+    ok: true,
+    radix,
+    words,
+    hexLines,
+    binLines
+  };
+}
+
+function isDataFile(file) {
+  if (!file) return false;
+  const rawType = String(file.type || '').toLowerCase().trim();
+  if (rawType === 'data' || rawType === 'mem' || rawType === 'coe' || rawType === 'memory') return true;
+  return DATA_FILE_EXT_RE.test(String(file.path || ''));
+}
+
+function isIpMetadataFile(file) {
+  if (!file) return false;
+  return IP_METADATA_EXT_RE.test(String(file.path || ''));
+}
+
 function isSimFile(file) {
   if (!file) return false;
+  if (isDataFile(file) || isXdcFile(file) || isIpMetadataFile(file)) return false;
   const rawType = String(file.type || '').toLowerCase().trim();
   if (rawType === 'sim' || rawType === 'tb' || rawType === 'testbench') return true;
   const p = String(file.path || '').replace(/\\/g, '/').toLowerCase();
@@ -267,11 +995,21 @@ function isXdcFile(file) {
 }
 
 function isVerilogSourceFile(file) {
-  if (!file || isXdcFile(file)) return false;
+  if (!file || isXdcFile(file) || isDataFile(file) || isIpMetadataFile(file)) return false;
   const ext = getExtName(file.path || '');
   if (ext === '.v' || ext === '.sv' || ext === '.vh' || ext === '.svh') return true;
+  if (ext) return false;
   const rawType = String(file.type || '').toLowerCase().trim();
   return rawType === 'verilog' || rawType === 'systemverilog' || rawType === 'sim' || rawType === 'header';
+}
+
+function classifyNormalizedType(relPath, rawType = '') {
+  if (isXdcFile({ path: relPath, type: rawType })) return 'xdc';
+  if (isDataFile({ path: relPath, type: rawType })) return 'data';
+  if (isIpMetadataFile({ path: relPath, type: rawType })) return 'ip';
+  if (isSimFile({ path: relPath, type: rawType })) return 'sim';
+  if (isHeaderFile({ path: relPath, type: rawType })) return 'header';
+  return 'verilog';
 }
 
 function normalizeFiles(files = []) {
@@ -283,11 +1021,7 @@ function normalizeFiles(files = []) {
       const relPath = sanitizeRelPath(f.path || f.name || f.filename, `source_${i}.v`);
       const content = stripBom(String(f.content ?? f.code ?? f.text ?? ''));
       const rawType = String(f.type || '').toLowerCase().trim();
-      let type = rawType || 'verilog';
-      if (isXdcFile({ path: relPath, type: rawType })) type = 'xdc';
-      else if (isSimFile({ path: relPath, type: rawType })) type = 'sim';
-      else if (isHeaderFile({ path: relPath, type: rawType })) type = 'header';
-      else type = 'verilog';
+      const type = classifyNormalizedType(relPath, rawType);
       out.push({ path: relPath, name: getBaseName(relPath), type, content });
     }
   } else if (files && typeof files === 'object') {
@@ -296,22 +1030,12 @@ function normalizeFiles(files = []) {
       const relPath = sanitizeRelPath(k, `source_${idx}.v`);
       idx++;
       if (typeof v === 'string') {
-        const type = isXdcFile({ path: relPath })
-          ? 'xdc'
-          : isSimFile({ path: relPath })
-            ? 'sim'
-            : isHeaderFile({ path: relPath })
-              ? 'header'
-              : 'verilog';
+        const type = classifyNormalizedType(relPath, '');
         out.push({ path: relPath, name: getBaseName(relPath), type, content: stripBom(v) });
       } else if (v && typeof v === 'object') {
         const p = sanitizeRelPath(v.path || v.name || relPath, relPath);
         const rawType = String(v.type || '').toLowerCase().trim();
-        let type = rawType || 'verilog';
-        if (isXdcFile({ path: p, type: rawType })) type = 'xdc';
-        else if (isSimFile({ path: p, type: rawType })) type = 'sim';
-        else if (isHeaderFile({ path: p, type: rawType })) type = 'header';
-        else type = 'verilog';
+        const type = classifyNormalizedType(p, rawType);
         out.push({
           path: p,
           name: getBaseName(p),
@@ -1297,6 +2021,9 @@ export function computeUtilization(xc7Json, statJson, topPorts = [], userModuleN
   const bram = bram36 + Math.ceil(bram18 / 2);
   const dsp = countOf('DSP48E1');
   const bufg = countOf('BUFG', 'BUFGCTRL', 'BUFH', 'BUFMR');
+  const mmcm = countOf('MMCME2_BASE', 'MMCME2_ADV', 'PLLE2_BASE', 'PLLE2_ADV');
+  const xadc = countOf('XADC');
+  const maxMmcm = BASYS3_PART.maxMmcm || 5;
 
   const padIo = countOf('IBUF', 'OBUF', 'IOBUF', 'OBUFT', 'IBUFDS', 'OBUFDS');
   const portBitCount = expandTopPortBits(topPorts).length;
@@ -1330,6 +2057,8 @@ export function computeUtilization(xc7Json, statJson, topPorts = [], userModuleN
     bram18,
     bram36,
     dsp,
+    mmcm,
+    xadc,
     io,
     iob: io,
     bufg,
@@ -1338,12 +2067,14 @@ export function computeUtilization(xc7Json, statJson, topPorts = [], userModuleN
     maxSlices: BASYS3_PART.maxSlices,
     maxBram: BASYS3_PART.maxBram,
     maxDsp: BASYS3_PART.maxDsp,
+    maxMmcm,
     maxIo: BASYS3_PART.maxIo,
     lutPct: Number(((lut / BASYS3_PART.maxLut) * 100).toFixed(2)),
     ffPct: Number(((ff / BASYS3_PART.maxFf) * 100).toFixed(2)),
     slicesPct: Number(((slices / BASYS3_PART.maxSlices) * 100).toFixed(2)),
     bramPct: Number(((bram / BASYS3_PART.maxBram) * 100).toFixed(2)),
     dspPct: Number(((dsp / BASYS3_PART.maxDsp) * 100).toFixed(2)),
+    mmcmPct: Number(((mmcm / maxMmcm) * 100).toFixed(2)),
     ioPct: Number(((io / BASYS3_PART.maxIo) * 100).toFixed(2)),
     cells: rawCounts,
     primitives
@@ -1482,6 +2213,85 @@ function resolveXdcText(normalizedFiles, explicitXdcText = '') {
     .join('\n\n');
 }
 
+function preserveVivadoDirectives(verilogSource = '') {
+  if (!verilogSource || (!/dont_touch/i.test(verilogSource) && !/mark_debug/i.test(verilogSource))) {
+    return verilogSource;
+  }
+  // Map Vivado (* dont_touch = "true" *) and (* mark_debug = "true" *) to include Yosys keep=1
+  // strictly on the same line so source line numbers stay 100% intact.
+  return verilogSource.replace(/\(\*([^*\n]*(?:\*(?!\))[^*\n]*)*)\*\)/g, (full, inner) => {
+    if (/\bkeep\b/i.test(inner)) return full;
+    if (/\b(?:dont_touch|mark_debug)\s*=\s*(?:"(?:true|yes|1)"|1\b)/i.test(inner)) {
+      return `(* keep = 1, ${inner.trim()} *)`;
+    }
+    return full;
+  });
+}
+
+function normalizeSynthSettings(rawSettings = null) {
+  const src =
+    rawSettings && typeof rawSettings === 'object'
+      ? (rawSettings.synthesis && typeof rawSettings.synthesis === 'object'
+          ? rawSettings.synthesis
+          : rawSettings)
+      : {};
+  const strategy = String(src.strategy || 'Vivado Synthesis Defaults').trim() || 'Vivado Synthesis Defaults';
+  const flattenRaw = String(src.flattenHierarchy || 'rebuilt').toLowerCase().trim();
+  const flattenHierarchy = ['full', 'none', 'rebuilt'].includes(flattenRaw) ? flattenRaw : 'rebuilt';
+  const retiming = Boolean(src.retiming);
+  const fsmRaw = String(src.fsmExtraction || 'auto').toLowerCase().trim();
+  const fsmExtraction = ['auto', 'one_hot', 'sequential', 'gray', 'johnson', 'off'].includes(fsmRaw)
+    ? fsmRaw
+    : 'auto';
+  const generics = Array.isArray(src.generics)
+    ? src.generics
+        .map((g) => ({
+          name: String(g?.name || '').trim(),
+          value: String(g?.value ?? '').trim()
+        }))
+        .filter((g) => /^[A-Za-z_][A-Za-z0-9_$]*$/.test(g.name) && g.value.length > 0)
+    : [];
+  return { strategy, flattenHierarchy, retiming, fsmExtraction, generics };
+}
+
+function formatYosysChparamValue(rawVal) {
+  const trimmed = String(rawVal || '').replace(/[;\r\n`]/g, '').trim();
+  if (!trimmed) return null;
+  if (/^-?\d+$/.test(trimmed)) return trimmed;
+  if (/^0[xX][0-9a-fA-F_]+$/.test(trimmed)) {
+    const clean = trimmed.slice(2).replace(/_/g, '');
+    return `${clean.length * 4}'h${clean}`;
+  }
+  if (/^\d*'[bdhoBDHO][0-9a-fA-FxXzZ_]+$/.test(trimmed)) return trimmed;
+  if (/^".*"$/.test(trimmed)) return trimmed;
+  return `"${trimmed.replace(/"/g, '\\"')}"`;
+}
+
+function buildChparamCommands(generics = [], topModule = '') {
+  if (!Array.isArray(generics) || generics.length === 0) return [];
+  const safeTop = String(topModule || '').trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(safeTop)) return [];
+  const cmds = [];
+  for (const g of generics) {
+    if (!g || !/^[A-Za-z_][A-Za-z0-9_$]*$/.test(g.name)) continue;
+    const valExpr = formatYosysChparamValue(g.value);
+    if (!valExpr) continue;
+    cmds.push(`chparam -set ${g.name} ${valExpr} ${safeTop}`);
+  }
+  return cmds;
+}
+
+function buildSynthXilinxFlags(settings) {
+  const flags = [];
+  if (settings.flattenHierarchy === 'full') {
+    flags.push('-flatten');
+  }
+  if (/AlternateRoutability/i.test(settings.strategy)) {
+    flags.push('-nowidelut');
+  }
+  return flags.join(' ');
+}
+
 function buildNeededXilinxStubs(analysis) {
   const defined = new Set((analysis?.modules || []).map((m) => m.name));
   const referenced = new Set();
@@ -1491,7 +2301,8 @@ function buildNeededXilinxStubs(analysis) {
     }
   }
 
-  const blocks = XILINX_IP_STUBS_V.match(/\bmodule\s+[A-Za-z_][A-Za-z0-9_$]*[\s\S]*?\bendmodule\b/g) || [];
+  const blocks =
+    XILINX_IP_STUBS_V.match(/(?:\(\*[^*]*\*\)\s*)*\bmodule\s+[A-Za-z_][A-Za-z0-9_$]*[\s\S]*?\bendmodule\b/g) || [];
   const needed = blocks.filter((blk) => {
     const m = blk.match(/\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)/);
     if (!m) return false;
@@ -1502,17 +2313,62 @@ function buildNeededXilinxStubs(analysis) {
   return needed.join('\n\n');
 }
 
-function buildYosysVirtualInput(designFiles, analysis, { includeGate2Lut = false } = {}) {
+function buildYosysVirtualInput(designFiles, analysis, { includeGate2Lut = false, dataFiles = [] } = {}) {
   const tree = {};
   const sourcePaths = [];
   const includeDirs = new Set();
+  const explicitPaths = new Set();
 
   for (const file of designFiles) {
-    insertFileIntoTree(tree, file.path, file.content);
+    const processed = preserveVivadoDirectives(file.content);
+    insertFileIntoTree(tree, file.path, processed);
+    explicitPaths.add(file.path.toLowerCase());
     const dir = getDirName(file.path);
     if (dir) includeDirs.add(dir);
     if (file.type !== 'header') {
       sourcePaths.push(file.path);
+    }
+  }
+
+  // Write all memory/data initialization files (.mem, .hex, .mif, .dat, .coe, .txt) into virtual FS
+  // NEVER pass data files to read_verilog!
+  const coeCompanions = [];
+  for (const df of dataFiles || []) {
+    if (!df || !df.path) continue;
+    insertFileIntoTree(tree, df.path, df.content);
+    explicitPaths.add(df.path.toLowerCase());
+    if (getExtName(df.path) === '.coe') {
+      const parsedCoe = parseCoeFile(df.content);
+      if (parsedCoe.ok && parsedCoe.hexLines.length > 0) {
+        coeCompanions.push({
+          relHexPath: df.path.replace(/\.coe$/i, '.hex'),
+          baseHexPath: getBaseName(df.path).replace(/\.coe$/i, '.hex'),
+          hexContent: `${parsedCoe.hexLines.join('\n')}\n`
+        });
+      }
+    }
+  }
+
+  // Also expose nested data files at root basename so `$readmemh("rom.hex", mem)` resolves
+  // regardless of whether the file lives in `src/rom.hex`, `ip/rom.hex`, or `rom.hex`.
+  for (const df of dataFiles || []) {
+    if (!df || !df.path) continue;
+    const base = getBaseName(df.path);
+    if (base && base !== df.path && !explicitPaths.has(base.toLowerCase())) {
+      insertFileIntoTree(tree, base, df.content);
+      explicitPaths.add(base.toLowerCase());
+    }
+  }
+
+  // Emit companion `<basename>.hex` files for every valid `.coe` file
+  for (const comp of coeCompanions) {
+    if (!explicitPaths.has(comp.relHexPath.toLowerCase())) {
+      insertFileIntoTree(tree, comp.relHexPath, comp.hexContent);
+      explicitPaths.add(comp.relHexPath.toLowerCase());
+    }
+    if (comp.baseHexPath && !explicitPaths.has(comp.baseHexPath.toLowerCase())) {
+      insertFileIntoTree(tree, comp.baseHexPath, comp.hexContent);
+      explicitPaths.add(comp.baseHexPath.toLowerCase());
     }
   }
 
@@ -1598,7 +2454,11 @@ export async function runLinter(files = [], options = {}) {
     }
   }
 
-  const { tree, readCmd } = buildYosysVirtualInput(designFiles, analysis, { includeGate2Lut: false });
+  const dataFiles = normalized.filter((f) => f.type === 'data');
+  const { tree, readCmd } = buildYosysVirtualInput(designFiles, analysis, {
+    includeGate2Lut: false,
+    dataFiles
+  });
   const lintScript = [
     readCmd,
     `hierarchy -check -top ${topModule}`,
@@ -1701,7 +2561,8 @@ export async function runFullSynthesis(files = [], xdcText = '', options = {}) {
           body: JSON.stringify({
             files: normalized,
             xdcText: resolvedXdc,
-            topModule
+            topModule,
+            settings: options.settings || undefined
           })
         });
         if (res.ok) {
@@ -1724,12 +2585,22 @@ export async function runFullSynthesis(files = [], xdcText = '', options = {}) {
     });
   }
 
-  const { tree, readCmd } = buildYosysVirtualInput(designFiles, analysis, { includeGate2Lut: true });
+  const dataFiles = normalized.filter((f) => f.type === 'data');
+  const synthSettings = normalizeSynthSettings(options.settings);
+  const chparamCmds = buildChparamCommands(synthSettings.generics, topModule);
+  const extraSynthFlags = buildSynthXilinxFlags(synthSettings);
+  const synthFlagStr = extraSynthFlags ? ` ${extraSynthFlags}` : '';
+
+  const { tree, readCmd } = buildYosysVirtualInput(designFiles, analysis, {
+    includeGate2Lut: true,
+    dataFiles
+  });
 
   // Single-invocation 3-pass pipeline (RTL JSON + SIM JSON + Artix-7 XC7 + LTP + STA + STAT JSON)
   const fullScript = [
-    // Parse sources once and save clean AST/RTLIL snapshot
+    // Parse sources once, apply top-level generic/parameter overrides, and save clean AST/RTLIL snapshot
     readCmd,
+    ...chparamCmds,
     'design -save __src',
 
     // Pass 1: Elaborated RTL Schematic JSON
@@ -1756,7 +2627,7 @@ export async function runFullSynthesis(files = [], xdcText = '', options = {}) {
 
     // Pass 3: Verified In-Process Artix-7 XC7 Synthesis + LTP + STA + Utilization + JSON
     'design -load __src',
-    `synth_xilinx -family xc7 -top ${topModule} -run :map_luts`,
+    `synth_xilinx -family xc7 -top ${topModule}${synthFlagStr} -run :map_luts`,
     'simplemap',
     'techmap -map __gate2lut.v',
     'opt_lut',
@@ -1766,7 +2637,7 @@ export async function runFullSynthesis(files = [], xdcText = '', options = {}) {
     'opt_lut_ins -tech xilinx',
     'ltp',
     'sta',
-    `synth_xilinx -family xc7 -top ${topModule} -run finalize:edif`,
+    `synth_xilinx -family xc7 -top ${topModule}${synthFlagStr} -run finalize:edif`,
     'tee -o stat.json stat -tech xilinx -json',
     'write_json xc7.json'
   ].join('; ');
@@ -1894,7 +2765,474 @@ export async function runFullSynthesis(files = [], xdcText = '', options = {}) {
     power,
     drc,
     messages,
+    settings: synthSettings,
     log: fullLog,
     durationMs: elapsedMs()
   };
+}
+
+// ============================================================================
+// 8. POST-SYNTHESIS & POST-IMPLEMENTATION STRUCTURAL VERILOG NETLIST EMITTER
+// ============================================================================
+
+const ARTIX7_CELL_DELAYS_NS = Object.freeze({
+  LUT1: 0.124,
+  LUT2: 0.124,
+  LUT3: 0.124,
+  LUT4: 0.124,
+  LUT5: 0.124,
+  LUT6: 0.124,
+  INV: 0.124,
+  FDRE: 0.456,
+  FDCE: 0.456,
+  FDPE: 0.456,
+  FDSE: 0.456,
+  FDRE_1: 0.456,
+  FDCE_1: 0.456,
+  FDPE_1: 0.456,
+  FDSE_1: 0.456,
+  LDCE: 0.480,
+  LDPE: 0.480,
+  CARRY4: 0.114,
+  MUXF7: 0.217,
+  MUXF8: 0.244,
+  IBUF: 0.950,
+  IBUFDS: 0.980,
+  OBUF: 2.650,
+  OBUFT: 2.680,
+  IOBUF: 2.650,
+  BUFG: 0.096,
+  BUFGCTRL: 0.096,
+  RAMB18E1: 1.850,
+  RAMB36E1: 1.920,
+  DSP48E1: 2.120,
+  VCC: 0.0,
+  GND: 0.0
+});
+
+const KNOWN_INTEGER_CELL_PARAMS = new Set([
+  'READ_WIDTH_A', 'READ_WIDTH_B', 'WRITE_WIDTH_A', 'WRITE_WIDTH_B',
+  'DOA_REG', 'DOB_REG', 'AREG', 'BREG', 'CREG', 'DREG', 'MREG', 'PREG',
+  'ACASCREG', 'ADREG', 'ALUMODEREG', 'BCASCREG', 'CARRYINREG',
+  'CARRYINSELREG', 'INMODEREG', 'OPMODEREG', 'DATA_WIDTH', 'ADDR_WIDTH',
+  'DIVCLK_DIVIDE', 'CLKOUT1_DIVIDE', 'CLKOUT2_DIVIDE', 'CLKOUT3_DIVIDE',
+  'CLKOUT4_DIVIDE', 'CLKOUT5_DIVIDE', 'CLKOUT6_DIVIDE', 'IDELAY_VALUE',
+  'NUM_CE', 'TRISTATE_WIDTH', 'DRIVE'
+]);
+
+const KNOWN_CELL_OUTPUT_PINS = Object.freeze({
+  LUT1: ['O'],
+  LUT2: ['O'],
+  LUT3: ['O'],
+  LUT4: ['O'],
+  LUT5: ['O'],
+  LUT6: ['O'],
+  INV: ['O'],
+  FDRE: ['Q'],
+  FDCE: ['Q'],
+  FDPE: ['Q'],
+  FDSE: ['Q'],
+  FDRE_1: ['Q'],
+  FDCE_1: ['Q'],
+  FDPE_1: ['Q'],
+  FDSE_1: ['Q'],
+  LDCE: ['Q'],
+  LDPE: ['Q'],
+  CARRY4: ['CO', 'O'],
+  MUXF7: ['O'],
+  MUXF8: ['O'],
+  IBUF: ['O'],
+  IBUFDS: ['O'],
+  OBUF: ['O'],
+  OBUFT: ['O'],
+  IOBUF: ['O'],
+  BUFG: ['O'],
+  BUFGCTRL: ['O'],
+  VCC: ['P'],
+  GND: ['G'],
+  RAMB18E1: ['DOADO', 'DOBDO', 'DOPADOP', 'DOPBDOP'],
+  RAMB36E1: ['DOADO', 'DOBDO', 'DOPADOP', 'DOPBDOP', 'CASCADEOUTA', 'CASCADEOUTB', 'DBITERR', 'SBITERR', 'ECCPARITY', 'RDADDRECC'],
+  DSP48E1: ['P', 'PCOUT', 'ACOUT', 'BCOUT', 'CARRYCASCOUT', 'CARRYOUT', 'MULTSIGNOUT', 'OVERFLOW', 'PATTERNBDETECT', 'PATTERNDETECT', 'UNDERFLOW']
+});
+
+function sanitizeNetlistId(rawName, fallback = 'sig') {
+  let clean = String(rawName || '')
+    .replace(/^\\/, '')
+    .replace(/[^A-Za-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!clean) clean = fallback;
+  if (/^\d/.test(clean)) clean = `_${clean}`;
+  if (clean.length > 48) clean = clean.slice(0, 48).replace(/_+$/g, '') || fallback;
+  return clean;
+}
+
+function formatYosysCellParam(paramName, rawVal) {
+  if (typeof rawVal === 'number') {
+    return Number.isFinite(rawVal) ? String(rawVal) : '0';
+  }
+  if (typeof rawVal !== 'string') {
+    return String(rawVal ?? '0');
+  }
+
+  // Yosys JSON appends a single trailing space to ASCII strings that happen to consist solely of [01xz]
+  if (rawVal.length > 1 && rawVal.endsWith(' ') && /^[01xzXZ]+ $/.test(rawVal)) {
+    const unescaped = rawVal.slice(0, -1).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `"${unescaped}"`;
+  }
+
+  // Binary bit-vector parameter from Yosys JSON (e.g. "0001", "00000000000000000000000000000001")
+  if (rawVal.length > 0 && /^[01xzXZ]+$/.test(rawVal)) {
+    const width = rawVal.length;
+    const lower = rawVal.toLowerCase();
+    if (lower.includes('x') || lower.includes('z')) {
+      return `${width}'b${lower}`;
+    }
+    if (width === 1) {
+      return `1'b${lower}`;
+    }
+    const bigVal = BigInt(`0b${lower}`);
+    if (KNOWN_INTEGER_CELL_PARAMS.has(paramName) && width <= 32) {
+      return bigVal.toString(10);
+    }
+    const hexDigits = Math.ceil(width / 4);
+    const hexStr = bigVal.toString(16).toUpperCase().padStart(hexDigits, '0');
+    return `${width}'h${hexStr}`;
+  }
+
+  // Plain ASCII string parameter (e.g. "RAM_MODE", "OPTIMIZED", "SYNC")
+  const escaped = rawVal.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function formatBitToken(bit, inoutBitMap) {
+  if (typeof bit === 'number') {
+    if (inoutBitMap && inoutBitMap.has(bit)) {
+      return inoutBitMap.get(bit);
+    }
+    return `n_${bit}`;
+  }
+  const s = String(bit || '0').toLowerCase();
+  if (s === '1') return "1'b1";
+  if (s === 'x') return "1'bx";
+  if (s === 'z') return "1'bz";
+  return "1'b0";
+}
+
+function formatBitExpr(bits = [], inoutBitMap = null, overrideByBit = null) {
+  if (!Array.isArray(bits) || bits.length === 0) return null;
+  const resolveOne = (b) => {
+    if (typeof b === 'number' && overrideByBit && overrideByBit.has(b)) {
+      return overrideByBit.get(b);
+    }
+    return formatBitToken(b, inoutBitMap);
+  };
+  if (bits.length === 1) {
+    return resolveOne(bits[0]);
+  }
+  // Yosys JSON bit arrays are LSB-first; Verilog concatenations are MSB-first
+  const msbFirst = [];
+  for (let i = bits.length - 1; i >= 0; i--) {
+    msbFirst.push(resolveOne(bits[i]));
+  }
+  return `{${msbFirst.join(', ')}}`;
+}
+
+function isCellOutputPin(cellType, pinName, portDirections = null) {
+  if (portDirections && typeof portDirections[pinName] === 'string') {
+    return portDirections[pinName].toLowerCase() === 'output';
+  }
+  const known = KNOWN_CELL_OUTPUT_PINS[cellType];
+  if (known) return known.includes(pinName);
+  return /^(O|Q|Y|CO|P|G|DO|DOADO|DOBDO|CLKOUT\d*B?|CLKFBOUTB?|LOCKED|DRDY|DATAOUT)$/i.test(pinName);
+}
+
+/**
+ * Generates clean, compilable IEEE-1364 structural Verilog using AMD/Xilinx 7-Series UNISIM
+ * primitives from a Yosys Artix-7 (`xc7.json`) netlist.
+ *
+ * When `includeTimingDelays` is true, prepends `` `timescale 1ns / 1ps `` and attaches
+ * `#(<delayNs>)` delay annotations on cell-output nets and primary outputs using placed/routed
+ * delays from `implResult` (or realistic Artix-7 speed grade `-1` LUT/FF/IOB defaults).
+ *
+ * @param {object} xc7Json
+ * @param {string} [topModule='']
+ * @param {{ implResult?: object|null, includeTimingDelays?: boolean }} [options={}]
+ * @returns {string}
+ */
+export function generateVerilogNetlistFromYosysJson(
+  xc7Json,
+  topModule = '',
+  { implResult = null, includeTimingDelays = false } = {}
+) {
+  const modulesMap = xc7Json?.modules && typeof xc7Json.modules === 'object' ? xc7Json.modules : {};
+  const allModNames = Object.keys(modulesMap);
+  if (allModNames.length === 0) {
+    return '// Empty Yosys XC7 netlist\n';
+  }
+
+  // Filter out any blackbox/whitebox library modules
+  const nonBoxNames = allModNames.filter((name) => {
+    const attrs = modulesMap[name]?.attributes || {};
+    const isBox =
+      attrs.blackbox === 1 ||
+      attrs.blackbox === '1' ||
+      attrs.blackbox === '00000000000000000000000000000001' ||
+      attrs.whitebox === 1 ||
+      attrs.whitebox === '1' ||
+      attrs.whitebox === '00000000000000000000000000000001';
+    return !isBox;
+  });
+
+  const targetNames = nonBoxNames.length > 0 ? nonBoxNames : allModNames;
+  const resolvedTop =
+    topModule && modulesMap[topModule]
+      ? topModule
+      : (targetNames.find((n) => {
+          const attrs = modulesMap[n]?.attributes || {};
+          return attrs.top === 1 || attrs.top === '1' || attrs.top === '00000000000000000000000000000001';
+        }) || targetNames[0]);
+
+  // Order submodules first, topModule last
+  const orderedModNames = [
+    ...targetNames.filter((n) => n !== resolvedTop),
+    ...(modulesMap[resolvedTop] ? [resolvedTop] : [])
+  ];
+
+  // Build route delay & cell placement lookup tables from implResult (if provided)
+  const routeDelayByBit = new Map();
+  if (implResult && Array.isArray(implResult.routes)) {
+    for (const r of implResult.routes) {
+      if (r && r.netId !== undefined && Number.isFinite(Number(r.routeDelayNs))) {
+        routeDelayByBit.set(Number(r.netId), Number(r.routeDelayNs));
+      }
+    }
+  }
+  const placementByCell = implResult?.cellPlacementsByName || {};
+
+  const outLines = [];
+  outLines.push('// ============================================================================');
+  outLines.push('// WEBverilog.FPGA — AMD Artix-7 (xc7a35tcpg236-1) Structural Verilog Netlist');
+  outLines.push(`// Top Module   : ${resolvedTop}`);
+  outLines.push(
+    `// Netlist Type : ${includeTimingDelays ? 'Post-Implementation Timing Netlist' : 'Post-Synthesis Functional Netlist'}`
+  );
+  outLines.push('// Primitives   : Xilinx 7-Series UNISIM (LUT1..LUT6, FDRE/FDCE/FDPE/FDSE, CARRY4, MUXF7/8, IBUF/OBUF/BUFG)');
+  outLines.push('// ============================================================================');
+  if (includeTimingDelays) {
+    outLines.push('`timescale 1ns / 1ps');
+  }
+  outLines.push('');
+
+  for (const modName of orderedModNames) {
+    const mod = modulesMap[modName];
+    if (!mod || typeof mod !== 'object') continue;
+
+    const cleanModName = sanitizeNetlistId(modName, 'top');
+    const portEntries = Object.entries(mod.ports || {});
+    const cellEntries = Object.entries(mod.cells || {});
+
+    // 1. Collect port descriptors and inout direct bit map
+    const portDecls = [];
+    const inoutBitMap = new Map();
+    const inputAssigns = [];
+    const outputAssigns = [];
+    const allNumericBits = new Set();
+
+    for (const [rawPortName, pInfo] of portEntries) {
+      const pName = sanitizeNetlistId(rawPortName, 'port');
+      const dir = ['input', 'output', 'inout'].includes(pInfo?.direction) ? pInfo.direction : 'input';
+      const bits = Array.isArray(pInfo?.bits) ? pInfo.bits : [];
+      const width = Math.max(1, bits.length);
+      const offset = Number.isFinite(Number(pInfo?.offset)) ? Number(pInfo.offset) : 0;
+      const upto = Number(pInfo?.upto) === 1;
+      const msb = upto ? offset : offset + width - 1;
+      const lsb = upto ? offset + width - 1 : offset;
+      const signedKw = pInfo?.signed ? 'signed ' : '';
+      const rangeStr = width > 1 ? `[${msb}:${lsb}] ` : '';
+
+      portDecls.push(`  ${dir.padEnd(6, ' ')} wire ${signedKw}${rangeStr}${pName}`);
+
+      for (let k = 0; k < bits.length; k++) {
+        const bit = bits[k];
+        const bitIdx = upto ? offset + width - 1 - k : offset + k;
+        const portBitExpr = width > 1 ? `${pName}[${bitIdx}]` : pName;
+
+        if (dir === 'inout' && typeof bit === 'number') {
+          inoutBitMap.set(bit, portBitExpr);
+        } else if (dir === 'input' && typeof bit === 'number') {
+          allNumericBits.add(bit);
+          inputAssigns.push({ bit, portBitExpr });
+        } else if (dir === 'output') {
+          if (typeof bit === 'number') allNumericBits.add(bit);
+          outputAssigns.push({ bit, portBitExpr });
+        }
+      }
+    }
+
+    // 2. Collect all internal numeric bit IDs across all cells
+    for (const [, cell] of cellEntries) {
+      for (const bits of Object.values(cell?.connections || {})) {
+        if (!Array.isArray(bits)) continue;
+        for (const b of bits) {
+          if (typeof b === 'number' && !inoutBitMap.has(b)) {
+            allNumericBits.add(b);
+          }
+        }
+      }
+    }
+
+    // Emit module header
+    if (portDecls.length > 0) {
+      outLines.push(`module ${cleanModName} (`);
+      outLines.push(portDecls.join(',\n'));
+      outLines.push(');');
+    } else {
+      outLines.push(`module ${cleanModName};`);
+    }
+
+    // Emit internal net wire declarations
+    const sortedBits = [...allNumericBits].sort((a, b) => a - b);
+    if (sortedBits.length > 0) {
+      outLines.push('  // Internal structural nets');
+      for (let i = 0; i < sortedBits.length; i += 10) {
+        const chunk = sortedBits.slice(i, i + 10).map((b) => `n_${b}`).join(', ');
+        outLines.push(`  wire ${chunk};`);
+      }
+      outLines.push('');
+    }
+
+    // Emit primary input -> internal net assignments (deduplicated per internal bit)
+    const assignedInputBits = new Set();
+    if (inputAssigns.length > 0) {
+      outLines.push('  // Primary input net connections');
+      for (const item of inputAssigns) {
+        if (assignedInputBits.has(item.bit)) continue;
+        assignedInputBits.add(item.bit);
+        outLines.push(`  assign n_${item.bit} = ${item.portBitExpr};`);
+      }
+      outLines.push('');
+    }
+
+    // 3. Emit structural cell instances
+    const usedInstNames = new Set();
+    const timingDriverWires = [];
+    const timingDelayAssigns = [];
+    const cellInstLines = [];
+    let cellIdx = 0;
+
+    for (const [rawCellName, cell] of cellEntries) {
+      const cellType = String(cell?.type || '').replace(/^\\/, '');
+      if (!cellType) continue;
+
+      const baseClean = sanitizeNetlistId(rawCellName, cellType.toLowerCase());
+      let instName = `u_${cellIdx}_${baseClean}`;
+      while (usedInstNames.has(instName)) {
+        instName = `${instName}_${cellIdx}`;
+      }
+      usedInstNames.add(instName);
+      cellIdx += 1;
+
+      const params = cell?.parameters || {};
+      const paramEntries = Object.entries(params).filter(([k]) => !k.startsWith('$'));
+      const conns = cell?.connections || {};
+      const portDirs = cell?.port_directions || null;
+
+      // Optional timing annotation: create pre-delay driver wires for non-constant cell output bits
+      const drvOverride = new Map();
+      const baseCellDelayNs = Object.prototype.hasOwnProperty.call(ARTIX7_CELL_DELAYS_NS, cellType)
+        ? ARTIX7_CELL_DELAYS_NS[cellType]
+        : 0.150;
+
+      if (includeTimingDelays && cellType !== 'VCC' && cellType !== 'GND') {
+        for (const [pinName, bits] of Object.entries(conns)) {
+          if (!Array.isArray(bits) || bits.length === 0) continue;
+          if (!isCellOutputPin(cellType, pinName, portDirs)) continue;
+          for (const b of bits) {
+            if (typeof b !== 'number' || inoutBitMap.has(b) || drvOverride.has(b)) continue;
+            const drvName = `n_${b}_drv_${cellIdx}`;
+            drvOverride.set(b, drvName);
+            timingDriverWires.push(drvName);
+            const routeNs = routeDelayByBit.has(b) ? routeDelayByBit.get(b) : 0.180;
+            const totalNs = Number((baseCellDelayNs + routeNs).toFixed(3));
+            timingDelayAssigns.push(
+              `  assign #(${totalNs.toFixed(3)}) n_${b} = ${drvName}; // ${cellType} (${baseCellDelayNs.toFixed(3)}ns) + route (${routeNs.toFixed(3)}ns)`
+            );
+          }
+        }
+      }
+
+      // Format placement comment if available from implResult
+      const placed =
+        placementByCell[rawCellName] ||
+        placementByCell[rawCellName.replace(/^\\/, '')] ||
+        null;
+      const locComment = placed?.loc
+        ? ` // LOC=${placed.loc}${placed.bel ? ` BEL=${placed.bel}` : ''}`
+        : '';
+
+      // Format parameter list
+      let paramBlock = '';
+      if (paramEntries.length > 0) {
+        const formattedParams = paramEntries.map(
+          ([pKey, pVal]) => `    .${sanitizeNetlistId(pKey, 'P')}(${formatYosysCellParam(pKey, pVal)})`
+        );
+        paramBlock = ` #(\n${formattedParams.join(',\n')}\n  )`;
+      }
+
+      // Format port connection list
+      const connLines = [];
+      for (const [pinName, bits] of Object.entries(conns)) {
+        if (!Array.isArray(bits) || bits.length === 0) continue;
+        const isOut = isCellOutputPin(cellType, pinName, portDirs);
+        const expr = formatBitExpr(bits, inoutBitMap, isOut ? drvOverride : null);
+        if (expr) {
+          connLines.push(`    .${sanitizeNetlistId(pinName, 'P')}(${expr})`);
+        }
+      }
+
+      cellInstLines.push(`  ${cellType}${paramBlock} ${instName} (${locComment}`);
+      cellInstLines.push(connLines.join(',\n'));
+      cellInstLines.push('  );');
+      cellInstLines.push('');
+    }
+
+    if (timingDriverWires.length > 0) {
+      outLines.push('  // Post-implementation timing driver wires');
+      for (let i = 0; i < timingDriverWires.length; i += 8) {
+        outLines.push(`  wire ${timingDriverWires.slice(i, i + 8).join(', ')};`);
+      }
+      outLines.push('');
+    }
+
+    if (cellInstLines.length > 0) {
+      outLines.push('  // Artix-7 UNISIM primitive cell instances');
+      outLines.push(...cellInstLines);
+    }
+
+    if (timingDelayAssigns.length > 0) {
+      outLines.push('  // Post-implementation cell + interconnect timing delay annotations (ns)');
+      outLines.push(...timingDelayAssigns);
+      outLines.push('');
+    }
+
+    // Emit internal net -> primary output assignments
+    if (outputAssigns.length > 0) {
+      outLines.push('  // Primary output net connections');
+      for (const item of outputAssigns) {
+        const rhs = formatBitToken(item.bit, inoutBitMap);
+        if (includeTimingDelays && typeof item.bit === 'number') {
+          const outRouteNs = routeDelayByBit.has(item.bit) ? routeDelayByBit.get(item.bit) : 0.120;
+          outLines.push(`  assign #(${outRouteNs.toFixed(3)}) ${item.portBitExpr} = ${rhs};`);
+        } else {
+          outLines.push(`  assign ${item.portBitExpr} = ${rhs};`);
+        }
+      }
+    }
+
+    outLines.push('endmodule');
+    outLines.push('');
+  }
+
+  return outLines.join('\n');
 }

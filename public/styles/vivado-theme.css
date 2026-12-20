@@ -2220,6 +2220,196 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   color: #cbd5e1;
 }
 
+/* Interactive xsim Control Strip & .wcfg Toolbar (.wf-xsim-bar) */
+.wf-xsim-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 29px;
+  padding: 2px 8px;
+  background: var(--viv-bg-panel);
+  border-bottom: 1px solid var(--viv-border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.wf-xsim-left,
+.wf-xsim-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wf-sim-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(29, 111, 216, 0.35);
+  background: rgba(29, 111, 216, 0.1);
+  color: var(--viv-accent);
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.wf-sim-mode-badge.mode-post-synth-func {
+  border-color: rgba(124, 58, 237, 0.38);
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+}
+
+.wf-sim-mode-badge.mode-post-impl-func {
+  border-color: rgba(14, 116, 144, 0.38);
+  background: rgba(14, 116, 144, 0.1);
+  color: #0e7490;
+}
+
+.wf-sim-mode-badge.mode-post-impl-timing {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+.wf-xsim-runfor-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-panel-subbar);
+}
+
+.wf-xsim-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--viv-text-secondary);
+  white-space: nowrap;
+}
+
+.wf-xsim-input {
+  width: 76px;
+  height: 21px;
+  padding: 0 5px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  text-align: right;
+}
+
+.wf-xsim-input:focus {
+  outline: none;
+  border-color: var(--viv-accent);
+}
+
+.wf-xsim-unit {
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  color: var(--viv-text-muted);
+  margin-right: 2px;
+}
+
+.wf-force-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--viv-accent);
+  color: #ffffff;
+  font-family: var(--viv-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.wf-force-count-badge[hidden] {
+  display: none !important;
+}
+
+.wf-force-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-panel-subbar);
+}
+
+.wf-force-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background: var(--viv-bg-panel);
+  font-size: 11.5px;
+}
+
+:root[data-theme="dark"] .wf-xsim-bar,
+#vivado-app[data-theme="dark"] .wf-xsim-bar {
+  background: #1a1f28;
+  border-bottom-color: var(--viv-border);
+}
+
+:root[data-theme="dark"] .wf-xsim-runfor-group,
+#vivado-app[data-theme="dark"] .wf-xsim-runfor-group {
+  background: #14181f;
+  border-color: var(--viv-border-strong);
+}
+
+:root[data-theme="dark"] .wf-xsim-input,
+#vivado-app[data-theme="dark"] .wf-xsim-input {
+  background: #11151c;
+  border-color: var(--viv-border-strong);
+  color: #e6edf5;
+}
+
+:root[data-theme="dark"] .wf-sim-mode-badge,
+#vivado-app[data-theme="dark"] .wf-sim-mode-badge {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] .wf-sim-mode-badge.mode-post-synth-func,
+#vivado-app[data-theme="dark"] .wf-sim-mode-badge.mode-post-synth-func {
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #c4b5fd;
+}
+
+:root[data-theme="dark"] .wf-sim-mode-badge.mode-post-impl-func,
+#vivado-app[data-theme="dark"] .wf-sim-mode-badge.mode-post-impl-func {
+  background: rgba(6, 182, 212, 0.18);
+  border-color: rgba(34, 211, 238, 0.42);
+  color: #67e8f9;
+}
+
+:root[data-theme="dark"] .wf-sim-mode-badge.mode-post-impl-timing,
+#vivado-app[data-theme="dark"] .wf-sim-mode-badge.mode-post-impl-timing {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fcd34d;
+}
+
 /* Block Design Default IP Integrator Canvas Preview */
 .bd-canvas-wrap {
   display: flex;

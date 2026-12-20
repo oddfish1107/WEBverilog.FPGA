@@ -5093,7 +5093,7 @@ async function checkNativeSimBackend() {
       return false;
     }
     const data = await res.json();
-    const hasNative = Boolean(data?.engines?.iverilog || data?.engines?.xsim);
+    const hasNative = Boolean(data?.engines?.iverilog);
     _backendHealthCache = hasNative;
     _backendHealthTime = now;
     return hasNative;
@@ -5118,14 +5118,31 @@ async function loadIcarusWasmModule() {
   return _icarusWasmModulePromise;
 }
 
+function normalizeSimModeOption(rawMode = 'behavioral') {
+  const s = String(rawMode || 'behavioral').trim().toLowerCase().replace(/_/g, '-');
+  if (s === 'post-synth-func' || s === 'post-synthesis' || s === 'post-synth' || s === 'synth-func') {
+    return 'post-synth-func';
+  }
+  if (s === 'post-impl-func' || s === 'post-implementation' || s === 'post-impl' || s === 'impl-func') {
+    return 'post-impl-func';
+  }
+  if (s === 'post-impl-timing' || s === 'post-timing' || s === 'timing' || s === 'impl-timing') {
+    return 'post-impl-timing';
+  }
+  return 'behavioral';
+}
+
 /**
- * Run IEEE-1364 / SystemVerilog-2012 Behavioral Simulation (Browser + Node universal ES module).
+ * Run IEEE-1364 / SystemVerilog-2012 Behavioral & Gate-Level Simulation (Browser + Node universal ES module).
  *
  * 3-Tier Engine Selection (`simEngine = 'auto'`):
- *   1. Tier 1: Backend `/api/simulate` when in Browser, `preferBackend !== false`, and native `iverilog`/`xsim` is online
+ *   1. Tier 1: Backend `/api/simulate` when in Browser, `preferBackend !== false`, and native `iverilog` is online
  *   2. Tier 2: Real Icarus Verilog WebAssembly (`./iverilog-sim.js` -> `ivlpp.wasm` + `ivl.wasm` + `vvp.wasm`)
  *   3. Tier 3: Built-in Pure-JS 4-State IEEE-1364 Event-Driven Simulator (`builtin-behavioral-js`), used when
  *              `simEngine === 'builtin-js'` or if Icarus WASM fails to load/initialize.
+ *
+ * Supports multi-mode simulation (`simMode`: `'behavioral' | 'post-synth-func' | 'post-impl-func' | 'post-impl-timing'`),
+ * structural `netlistVerilog`, interactive `runTimeNs` / `overrideFinishTime`, and `forcedSignals`.
  *
  * Note: Real Verilog syntax/compile errors reported by Icarus WASM are returned directly (never masked by JS fallback).
  */
@@ -5134,6 +5151,11 @@ export async function runBehavioralSimulation({
   simTop = '',
   maxCycles = 50000,
   maxTimeNs = 100000,
+  simMode = 'behavioral',
+  netlistVerilog = '',
+  runTimeNs = 0,
+  overrideFinishTime = false,
+  forcedSignals = [],
   preferBackend = true,
   simEngine = 'auto',
   timeoutMs = 15000,
@@ -5141,20 +5163,31 @@ export async function runBehavioralSimulation({
 } = {}) {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const elapsedMs = () => Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime);
+  const resolvedSimMode = normalizeSimModeOption(simMode);
   const requestedEngine = String(simEngine || 'auto').trim().toLowerCase();
   const forceBuiltinJs = requestedEngine === 'builtin-js' || requestedEngine === 'builtin-behavioral-js' || requestedEngine === 'js';
   const forceIcarusWasm = requestedEngine === 'iverilog-wasm' || requestedEngine === 'wasm';
 
-  // Tier 1: Optional Browser native backend fast-path (native iverilog / xsim)
+  // Tier 1: Optional Browser native backend fast-path (native iverilog)
   if (!forceBuiltinJs && !forceIcarusWasm && preferBackend !== false && typeof window !== 'undefined' && typeof fetch === 'function') {
     const backendHasNative = await checkNativeSimBackend();
     if (backendHasNative) {
       try {
-        onProgress?.({ stage: 'simulate', engine: 'native-iverilog', message: 'Running native backend simulator (/api/simulate)...' });
+        onProgress?.({ stage: 'simulate', engine: 'native-iverilog', simMode: resolvedSimMode, message: 'Running native backend simulator (/api/simulate)...' });
         const res = await fetch('/api/simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ files, simTop, maxCycles, maxTimeNs })
+          body: JSON.stringify({
+            files,
+            simTop,
+            maxCycles,
+            maxTimeNs,
+            simMode: resolvedSimMode,
+            netlistVerilog,
+            runTimeNs,
+            overrideFinishTime,
+            forcedSignals
+          })
         });
         if (res.ok) {
           const payload = await res.json();
@@ -5162,6 +5195,8 @@ export async function runBehavioralSimulation({
             if (payload.vcdText && (!payload.waveform || !Array.isArray(payload.waveform.signals))) {
               payload.waveform = parseVcd(payload.vcdText);
             }
+            if (!payload.simMode) payload.simMode = resolvedSimMode;
+            if (payload.commandLine === undefined) payload.commandLine = '';
             return payload;
           }
         }
@@ -5180,6 +5215,11 @@ export async function runBehavioralSimulation({
           files,
           simTop,
           maxTimeNs,
+          simMode: resolvedSimMode,
+          netlistVerilog,
+          runTimeNs,
+          overrideFinishTime,
+          forcedSignals,
           timeoutMs,
           onProgress,
           parseVcd
@@ -5191,6 +5231,8 @@ export async function runBehavioralSimulation({
             if (wasmRes.vcdText && (!wasmRes.waveform || !Array.isArray(wasmRes.waveform.signals))) {
               wasmRes.waveform = parseVcd(wasmRes.vcdText);
             }
+            if (!wasmRes.simMode) wasmRes.simMode = resolvedSimMode;
+            if (wasmRes.commandLine === undefined) wasmRes.commandLine = '';
             return wasmRes;
           }
         }
@@ -5198,6 +5240,7 @@ export async function runBehavioralSimulation({
         return {
           ok: false,
           engine: 'iverilog-wasm',
+          simMode: resolvedSimMode,
           simTop: stripBom(simTop || '').trim(),
           vcdText: '',
           waveform: null,
@@ -5207,7 +5250,8 @@ export async function runBehavioralSimulation({
             code: 'XSIM 43-3001',
             message: 'Icarus Verilog WASM engine module is unavailable.'
           }],
-          durationMs: elapsedMs()
+          durationMs: elapsedMs(),
+          commandLine: ''
         };
       }
     } catch (wasmErr) {
@@ -5215,6 +5259,7 @@ export async function runBehavioralSimulation({
         return {
           ok: false,
           engine: 'iverilog-wasm',
+          simMode: resolvedSimMode,
           simTop: stripBom(simTop || '').trim(),
           vcdText: '',
           waveform: null,
@@ -5224,7 +5269,8 @@ export async function runBehavioralSimulation({
             code: 'XSIM 43-3001',
             message: `Icarus Verilog WASM failed to initialize: ${wasmErr?.message || String(wasmErr)}`
           }],
-          durationMs: elapsedMs()
+          durationMs: elapsedMs(),
+          commandLine: ''
         };
       }
       // Fall through cleanly to Tier 3 (built-in Pure-JS IEEE-1364 simulator)
@@ -5232,7 +5278,7 @@ export async function runBehavioralSimulation({
   }
 
   // Tier 3: Built-in Pure-JS 4-State IEEE-1364 Event-Driven Simulator
-  onProgress?.({ stage: 'simulate', engine: 'builtin-behavioral-js', message: 'Running built-in IEEE-1364 Pure-JS behavioral simulator...' });
+  onProgress?.({ stage: 'simulate', engine: 'builtin-behavioral-js', simMode: resolvedSimMode, message: 'Running built-in IEEE-1364 Pure-JS behavioral simulator...' });
   try {
     const normalized = normalizeFiles(files);
     const hdlFiles = normalized.filter((f) => f.type !== 'xdc');
@@ -5240,11 +5286,14 @@ export async function runBehavioralSimulation({
       return {
         ok: false,
         engine: 'builtin-behavioral-js',
+        simMode: resolvedSimMode,
+        simTop: '',
         vcdText: '',
         waveform: null,
         consoleOutput: [],
         messages: [{ severity: 'ERROR', code: 'VRFC 10-100', message: 'No Verilog source or testbench files provided.' }],
-        durationMs: elapsedMs()
+        durationMs: elapsedMs(),
+        commandLine: ''
       };
     }
 
@@ -5266,11 +5315,14 @@ export async function runBehavioralSimulation({
       return {
         ok: false,
         engine: 'builtin-behavioral-js',
+        simMode: resolvedSimMode,
+        simTop: '',
         vcdText: '',
         waveform: null,
         consoleOutput: [],
         messages: [{ severity: 'ERROR', code: 'VRFC 10-101', message: 'No Verilog modules found in provided sources.' }],
-        durationMs: elapsedMs()
+        durationMs: elapsedMs(),
+        commandLine: ''
       };
     }
 
@@ -5280,6 +5332,8 @@ export async function runBehavioralSimulation({
       return {
         ok: false,
         engine: 'builtin-behavioral-js',
+        simMode: resolvedSimMode,
+        simTop: cleanRequestedTop,
         vcdText: '',
         waveform: null,
         consoleOutput: [],
@@ -5288,7 +5342,8 @@ export async function runBehavioralSimulation({
           code: 'VRFC 10-2063',
           message: `Requested simulation top module '${cleanRequestedTop}' not found in sources.`
         }],
-        durationMs: elapsedMs()
+        durationMs: elapsedMs(),
+        commandLine: ''
       };
     }
 
@@ -5299,25 +5354,30 @@ export async function runBehavioralSimulation({
       rawFiles: normalized
     });
 
+    const effectiveMaxTimeNs = Number(runTimeNs) > 0 ? Number(runTimeNs) : maxTimeNs;
     sim.elaborate(resolvedTop);
-    const waveform = sim.run({ maxCycles, maxTimeNs });
+    const waveform = sim.run({ maxCycles, maxTimeNs: effectiveMaxTimeNs });
     const vcdText = serializeVcd({ waveform });
 
     return {
       ok: true,
       engine: 'builtin-behavioral-js',
+      simMode: resolvedSimMode,
       simTop: resolvedTop,
       vcdText,
       waveform,
       consoleOutput: sim.consoleOutput,
       messages: sim.messages,
-      durationMs: elapsedMs()
+      durationMs: elapsedMs(),
+      commandLine: ''
     };
   } catch (err) {
     const isSyntax = err instanceof VerilogSyntaxError;
     return {
       ok: false,
       engine: 'builtin-behavioral-js',
+      simMode: resolvedSimMode,
+      simTop: stripBom(simTop || '').trim(),
       vcdText: '',
       waveform: null,
       consoleOutput: [],
@@ -5328,7 +5388,8 @@ export async function runBehavioralSimulation({
         line: isSyntax ? err.line : undefined,
         message: err?.message || String(err)
       }],
-      durationMs: elapsedMs()
+      durationMs: elapsedMs(),
+      commandLine: ''
     };
   }
 }

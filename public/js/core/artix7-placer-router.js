@@ -881,11 +881,151 @@ function resolvePortXdcConstraint(portName, baseName, parsedXdc) {
   return null;
 }
 
-function stage2PlaceDesign(optData, parsedXdc) {
+function globToRegExp(pattern, caseInsensitive = false) {
+  const pat = String(pattern || '');
+  let re = '^';
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === '*') re += '.*';
+    else if (ch === '?') re += '.';
+    else if ('\\^$.|+()[]{}'.includes(ch)) re += '\\' + ch;
+    else re += ch;
+  }
+  re += '$';
+  return new RegExp(re, caseInsensitive ? 'i' : '');
+}
+
+function matchGlobPattern(pattern, text, caseInsensitive = false) {
+  if (!pattern || !text) return false;
+  if (pattern === '*') return true;
+  const re = globToRegExp(pattern, caseInsensitive);
+  if (re.test(text)) return true;
+  // Handle Yosys hierarchical '.' vs Vivado '/' separator equivalence
+  if (pattern.includes('/') && text.includes('.')) {
+    if (globToRegExp(pattern.replace(/\//g, '.'), caseInsensitive).test(text)) return true;
+  }
+  if (pattern.includes('.') && text.includes('/')) {
+    if (globToRegExp(pattern.replace(/\./g, '/'), caseInsensitive).test(text)) return true;
+  }
+  return false;
+}
+
+function parseInlinePblockRange(rawRange) {
+  if (!rawRange) return null;
+  if (typeof rawRange === 'object' && Number.isFinite(rawRange.x0) && Number.isFinite(rawRange.x1)) {
+    return {
+      type: rawRange.type || 'SLICE',
+      x0: Math.max(0, Math.min(65, rawRange.x0)),
+      y0: Math.max(0, Math.min(149, rawRange.y0)),
+      x1: Math.max(0, Math.min(65, rawRange.x1)),
+      y1: Math.max(0, Math.min(149, rawRange.y1)),
+      raw: rawRange.raw || `SLICE_X${rawRange.x0}Y${rawRange.y0}:SLICE_X${rawRange.x1}Y${rawRange.y1}`
+    };
+  }
+  const token = String(rawRange).trim().toUpperCase();
+  const sM = token.match(/^SLICE_X(\d+)Y(\d+):SLICE_X(\d+)Y(\d+)$/);
+  if (sM) {
+    return {
+      type: 'SLICE',
+      x0: Math.max(0, Math.min(65, Math.min(Number(sM[1]), Number(sM[3])))),
+      y0: Math.max(0, Math.min(149, Math.min(Number(sM[2]), Number(sM[4])))),
+      x1: Math.max(0, Math.min(65, Math.max(Number(sM[1]), Number(sM[3])))),
+      y1: Math.max(0, Math.min(149, Math.max(Number(sM[2]), Number(sM[4])))),
+      raw: token
+    };
+  }
+  const crM = token.match(/^CLOCKREGION_X(\d+)Y(\d+)(?::CLOCKREGION_X(\d+)Y(\d+))?$/);
+  if (crM) {
+    const crX0 = Math.min(Number(crM[1]), Number(crM[3] ?? crM[1]));
+    const crX1 = Math.max(Number(crM[1]), Number(crM[3] ?? crM[1]));
+    const crY0 = Math.min(Number(crM[2]), Number(crM[4] ?? crM[2]));
+    const crY1 = Math.max(Number(crM[2]), Number(crM[4] ?? crM[2]));
+    return {
+      type: 'CLOCKREGION',
+      x0: crX0 <= 0 ? 0 : 33,
+      x1: crX1 <= 0 ? 32 : 65,
+      y0: Math.max(0, Math.min(2, crY0)) * 50,
+      y1: Math.min(149, Math.max(0, Math.min(2, crY1)) * 50 + 49),
+      raw: token
+    };
+  }
+  return null;
+}
+
+function normalizePblocks(parsedXdc, extraPblocks) {
+  const byName = new Map();
+  const rawList = [
+    ...(Array.isArray(parsedXdc?.pblocks) ? parsedXdc.pblocks : []),
+    ...(Array.isArray(extraPblocks) ? extraPblocks : [])
+  ];
+  for (const pb of rawList) {
+    if (!pb || !pb.name) continue;
+    const ranges = [];
+    for (const r of pb.ranges || []) {
+      const parsed = parseInlinePblockRange(r);
+      if (parsed) ranges.push(parsed);
+    }
+    let sliceBounds = pb.sliceBounds && Number.isFinite(pb.sliceBounds.x0)
+      ? {
+          x0: Math.max(0, Math.min(65, Math.min(pb.sliceBounds.x0, pb.sliceBounds.x1))),
+          y0: Math.max(0, Math.min(149, Math.min(pb.sliceBounds.y0, pb.sliceBounds.y1))),
+          x1: Math.max(0, Math.min(65, Math.max(pb.sliceBounds.x0, pb.sliceBounds.x1))),
+          y1: Math.max(0, Math.min(149, Math.max(pb.sliceBounds.y0, pb.sliceBounds.y1)))
+        }
+      : null;
+    if (!sliceBounds && ranges.length > 0) {
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -Infinity;
+      let y1 = -Infinity;
+      for (const r of ranges) {
+        if (r.x0 < x0) x0 = r.x0;
+        if (r.y0 < y0) y0 = r.y0;
+        if (r.x1 > x1) x1 = r.x1;
+        if (r.y1 > y1) y1 = r.y1;
+      }
+      if (Number.isFinite(x0)) sliceBounds = { x0, y0, x1, y1 };
+    }
+    const cells = Array.isArray(pb.cells) ? [...pb.cells] : [];
+    const existing = byName.get(pb.name);
+    if (existing) {
+      existing.ranges.push(...ranges);
+      for (const pat of cells) {
+        if (!existing.cells.includes(pat)) existing.cells.push(pat);
+      }
+      if (sliceBounds) existing.sliceBounds = sliceBounds;
+    } else {
+      byName.set(pb.name, { name: pb.name, ranges, sliceBounds, cells });
+    }
+  }
+  return [...byName.values()];
+}
+
+function findPblockForCell(cell, pblocks) {
+  if (!pblocks || pblocks.length === 0) return null;
+  for (const pb of pblocks) {
+    if (!pb.sliceBounds || !pb.cells || pb.cells.length === 0) continue;
+    for (const pat of pb.cells) {
+      if (
+        matchGlobPattern(pat, cell.cellName) ||
+        (cell.moduleName && matchGlobPattern(pat, `${cell.moduleName}/${cell.cellName}`)) ||
+        (cell.moduleName && matchGlobPattern(pat, cell.moduleName))
+      ) {
+        return pb;
+      }
+    }
+  }
+  return null;
+}
+
+function stage2PlaceDesign(optData, parsedXdc, extraPblocks = null) {
   const { cells, portIobRecords, nets } = optData;
   const placements = [];
   const placementByCell = new Map();
   const warnings = [];
+  const normalizedPblocks = normalizePblocks(parsedXdc, extraPblocks);
+  const pblockBoundsByCell = new Map();
+  const pblockPlacedCells = new Map(normalizedPblocks.map((pb) => [pb.name, []]));
 
   const occupiedIobs = new Set();    // `${iobX}_${iobY}`
   const occupiedBufgs = new Set();   // bufgY
@@ -1231,14 +1371,41 @@ function stage2PlaceDesign(optData, parsedXdc) {
   for (const p of placements) {
     floatPos.set(p.cellName, { x: p.x, y: p.y, fixed: true });
   }
+  // Precompute Pblock bounding boxes for fabric cells
+  const pblockDieBoundsByCell = new Map();
+  for (const c of fabricCells) {
+    const pb = findPblockForCell(c, normalizedPblocks);
+    if (pb && pb.sliceBounds) {
+      const b = pb.sliceBounds;
+      const d0 = sliceToDieCoords(b.x0, b.y0);
+      const d1 = sliceToDieCoords(b.x1, b.y1);
+      pblockBoundsByCell.set(c.cellName, { pblockName: pb.name, ...b });
+      pblockDieBoundsByCell.set(c.cellName, {
+        minX: Math.min(d0.x, d1.x),
+        maxX: Math.max(d0.x, d1.x),
+        minY: Math.min(d0.y, d1.y),
+        maxY: Math.max(d0.y, d1.y)
+      });
+    }
+  }
+
   for (let i = 0; i < fabricCells.length; i++) {
     const c = fabricCells[i];
     const h = stableHash(c.cellName);
     const jitterX = ((h & 0xff) / 255 - 0.5) * 60;
     const jitterY = (((h >> 8) & 0xff) / 255 - 0.5) * 60;
+    const pbDie = pblockDieBoundsByCell.get(c.cellName);
+    let initX = Math.max(LEFT_FABRIC_X0, Math.min(RIGHT_FABRIC_X1, globalAnchorX + jitterX));
+    let initY = Math.max(ACTIVE_TOP + 20, Math.min(ACTIVE_BOTTOM - 20, globalAnchorY + jitterY));
+    if (pbDie) {
+      const cx = (pbDie.minX + pbDie.maxX) / 2;
+      const cy = (pbDie.minY + pbDie.maxY) / 2;
+      initX = Math.max(pbDie.minX, Math.min(pbDie.maxX, cx + jitterX * 0.25));
+      initY = Math.max(pbDie.minY, Math.min(pbDie.maxY, cy + jitterY * 0.25));
+    }
     floatPos.set(c.cellName, {
-      x: Math.max(LEFT_FABRIC_X0, Math.min(RIGHT_FABRIC_X1, globalAnchorX + jitterX)),
-      y: Math.max(ACTIVE_TOP + 20, Math.min(ACTIVE_BOTTOM - 20, globalAnchorY + jitterY)),
+      x: initX,
+      y: initY,
       fixed: false
     });
   }
@@ -1272,9 +1439,17 @@ function stage2PlaceDesign(optData, parsedXdc) {
       if (nx > LEFT_FABRIC_X1 && nx < RIGHT_FABRIC_X0) {
         nx = nx < SPINE_X ? LEFT_FABRIC_X1 - 6 : RIGHT_FABRIC_X0 + 6;
       }
+      const pbDie = pblockDieBoundsByCell.get(c.cellName);
+      if (pbDie) {
+        nx = Math.max(pbDie.minX, Math.min(pbDie.maxX, nx));
+        ny = Math.max(pbDie.minY, Math.min(pbDie.maxY, ny));
+      } else {
+        nx = Math.max(LEFT_FABRIC_X0, Math.min(RIGHT_FABRIC_X1, nx));
+        ny = Math.max(ACTIVE_TOP + 12, Math.min(ACTIVE_BOTTOM - 12, ny));
+      }
       nextPos.set(c.cellName, {
-        x: Math.max(LEFT_FABRIC_X0, Math.min(RIGHT_FABRIC_X1, nx)),
-        y: Math.max(ACTIVE_TOP + 12, Math.min(ACTIVE_BOTTOM - 12, ny)),
+        x: nx,
+        y: ny,
         fixed: false
       });
     }
@@ -1283,22 +1458,29 @@ function stage2PlaceDesign(optData, parsedXdc) {
     }
   }
 
-  // Legalization helper: spiral search for nearest free SLICE_XmYn + BEL slot
-  const allocateSliceBel = (targetX, targetY, kind) => {
-    const { sliceX: startSX, sliceY: startSY } = dieCoordsToSlice(targetX, targetY);
+  // Legalization helper: spiral search for nearest free SLICE_XmYn + BEL slot (respecting optional Pblock bounds)
+  const allocateSliceBel = (targetX, targetY, kind, bounds = null) => {
+    const rawSlice = dieCoordsToSlice(targetX, targetY);
+    const minX = bounds ? bounds.x0 : 0;
+    const maxX = bounds ? bounds.x1 : 65;
+    const minY = bounds ? bounds.y0 : 0;
+    const maxY = bounds ? bounds.y1 : 149;
+    const startSX = Math.max(minX, Math.min(maxX, rawSlice.sliceX));
+    const startSY = Math.max(minY, Math.min(maxY, rawSlice.sliceY));
 
-    const trySlot = (sx, sy) => {
+    const trySlot = (sx, sy, ignoreBounds = false) => {
       if (sx < 0 || sx > 65 || sy < 0 || sy > 149) return null;
+      if (!ignoreBounds && (sx < minX || sx > maxX || sy < minY || sy > maxY)) return null;
       const st = getSliceState(sx, sy);
       if (kind === 'LUT' || kind === 'LUTRAM') {
         if (st.luts.length < 4) {
-          const bel = ARTIX7_DIE_SPEC.sliceGrid.lutBels[st.luts.length];
+          const bel = ARTIX7_DIE_SPEC.sliceGrid.lutBels.find((b) => !st.luts.includes(b)) || ARTIX7_DIE_SPEC.sliceGrid.lutBels[st.luts.length];
           st.luts.push(bel);
           return { sliceX: sx, sliceY: sy, bel, siteType: kind === 'LUTRAM' ? 'SLICEM' : (sx % 4 === 0 ? 'SLICEM' : 'SLICEL') };
         }
       } else if (kind === 'FF' || kind === 'LATCH') {
         if (st.ffs.length < 4) {
-          const bel = ARTIX7_DIE_SPEC.sliceGrid.ffBels[st.ffs.length];
+          const bel = ARTIX7_DIE_SPEC.sliceGrid.ffBels.find((b) => !st.ffs.includes(b)) || ARTIX7_DIE_SPEC.sliceGrid.ffBels[st.ffs.length];
           st.ffs.push(bel);
           return { sliceX: sx, sliceY: sy, bel, siteType: sx % 4 === 0 ? 'SLICEM' : 'SLICEL' };
         }
@@ -1309,7 +1491,7 @@ function stage2PlaceDesign(optData, parsedXdc) {
         }
       } else if (kind === 'MUXF') {
         if (st.muxes.length < 3) {
-          const bel = ARTIX7_DIE_SPEC.sliceGrid.muxBels[st.muxes.length];
+          const bel = ARTIX7_DIE_SPEC.sliceGrid.muxBels.find((b) => !st.muxes.includes(b)) || ARTIX7_DIE_SPEC.sliceGrid.muxBels[st.muxes.length];
           st.muxes.push(bel);
           return { sliceX: sx, sliceY: sy, bel, siteType: 'SLICEL' };
         }
@@ -1320,7 +1502,8 @@ function stage2PlaceDesign(optData, parsedXdc) {
     const direct = trySlot(startSX, startSY);
     if (direct) return direct;
 
-    for (let radius = 1; radius <= 75; radius++) {
+    const maxRadius = bounds ? Math.max(1, (maxX - minX) + (maxY - minY)) : 75;
+    for (let radius = 1; radius <= maxRadius; radius++) {
       for (let dx = -radius; dx <= radius; dx++) {
         const dy1 = radius - Math.abs(dx);
         const candidates = dy1 === 0 ? [[startSX + dx, startSY]] : [[startSX + dx, startSY + dy1], [startSX + dx, startSY - dy1]];
@@ -1331,11 +1514,28 @@ function stage2PlaceDesign(optData, parsedXdc) {
       }
     }
 
-    // Fallback scan
-    for (let sx = 0; sx <= 65; sx++) {
-      for (let sy = 0; sy <= 149; sy++) {
+    // Fallback scan inside bounds first
+    for (let sx = minX; sx <= maxX; sx++) {
+      for (let sy = minY; sy <= maxY; sy++) {
         const hit = trySlot(sx, sy);
         if (hit) return hit;
+      }
+    }
+
+    // Extreme fallback outside bounds if pblock is completely full
+    if (bounds) {
+      warnings.push({
+        id: 'Place 30-188',
+        code: 'Place 30-188',
+        severity: 'WARNING',
+        category: 'Implementation',
+        message: `Pblock '${bounds.pblockName}' (SLICE_X${minX}Y${minY}:SLICE_X${maxX}Y${maxY}) is full; spilling cell outside requested range.`
+      });
+      for (let sx = 0; sx <= 65; sx++) {
+        for (let sy = 0; sy <= 149; sy++) {
+          const hit = trySlot(sx, sy, true);
+          if (hit) return hit;
+        }
       }
     }
     return { sliceX: 0, sliceY: 0, bel: 'A6LUT', siteType: 'SLICEL' };
@@ -1352,7 +1552,8 @@ function stage2PlaceDesign(optData, parsedXdc) {
 
   for (const c of sortedFabric) {
     const pos = floatPos.get(c.cellName) || { x: globalAnchorX, y: globalAnchorY };
-    const slot = allocateSliceBel(pos.x, pos.y, c.category);
+    const pbBounds = pblockBoundsByCell.get(c.cellName) || null;
+    const slot = allocateSliceBel(pos.x, pos.y, c.category, pbBounds);
     const coords = sliceToDieCoords(slot.sliceX, slot.sliceY);
     const placement = {
       cellName: c.cellName,
@@ -1369,8 +1570,12 @@ function stage2PlaceDesign(optData, parsedXdc) {
       sliceX: slot.sliceX,
       sliceY: slot.sliceY,
       siteType: slot.siteType,
+      pblock: pbBounds ? pbBounds.pblockName : null,
       temporaryAutoPlaced: false
     };
+    if (pbBounds && pblockPlacedCells.has(pbBounds.pblockName)) {
+      pblockPlacedCells.get(pbBounds.pblockName).push(c.cellName);
+    }
     placements.push(placement);
     placementByCell.set(c.cellName, placement);
   }
@@ -1387,6 +1592,7 @@ function stage2PlaceDesign(optData, parsedXdc) {
       x: p.x,
       y: p.y,
       siteType: p.siteType,
+      pblock: p.pblock || null,
       temporaryAutoPlaced: p.temporaryAutoPlaced,
       cellType: p.cellType,
       category: p.category,
@@ -1398,10 +1604,41 @@ function stage2PlaceDesign(optData, parsedXdc) {
     }
   }
 
+  const pblocks = normalizedPblocks.map((pb) => {
+    let dieBounds = null;
+    if (pb.sliceBounds) {
+      const c0 = sliceToDieCoords(pb.sliceBounds.x0, pb.sliceBounds.y0);
+      const c1 = sliceToDieCoords(pb.sliceBounds.x1, pb.sliceBounds.y1);
+      const minX = Math.min(c0.x, c1.x);
+      const minY = Math.min(c0.y, c1.y);
+      const maxX = Math.max(c0.x, c1.x);
+      const maxY = Math.max(c0.y, c1.y);
+      dieBounds = {
+        x: Number(minX.toFixed(2)),
+        y: Number(minY.toFixed(2)),
+        w: Number(Math.max(8, maxX - minX).toFixed(2)),
+        h: Number(Math.max(8, maxY - minY).toFixed(2))
+      };
+    }
+    const placedList = pblockPlacedCells.get(pb.name) || [];
+    return {
+      name: pb.name,
+      ranges: pb.ranges,
+      sliceBounds: pb.sliceBounds,
+      dieBounds,
+      cellPatterns: pb.cells,
+      placedCellCount: placedList.length,
+      placedCells: placedList
+    };
+  });
+
   return {
     placements,
     placementByCell,
     cellPlacementsByName,
+    sliceOccupancy,
+    pblockBoundsByCell,
+    pblocks,
     uniqueSlicesUsed: sliceOccupancy.size,
     constrainedIobCount,
     autoPlacedIobCount,
@@ -1413,70 +1650,64 @@ function stage2PlaceDesign(optData, parsedXdc) {
 // 7. CLOCK NETWORK DETECTION & CLOCK INTERACTION MATRIX (CDC)
 // ============================================================================
 
-function parseXdcTimingExceptions(xdcText = '') {
-  const falsePathRules = [];
-  const asyncClockGroups = [];
-  const generatedClockRules = [];
-  let hasInputDelay = false;
-  let hasOutputDelay = false;
+function parseXdcTimingExceptions(xdcText = '', parsedXdc = null) {
+  const xdc =
+    parsedXdc && Array.isArray(parsedXdc.generatedClocks)
+      ? parsedXdc
+      : parseXdc(xdcText || '');
 
-  const lines = String(xdcText || '').split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) continue;
+  const falsePaths = Array.isArray(xdc.falsePaths) ? xdc.falsePaths : [];
+  const clockGroups = Array.isArray(xdc.clockGroups) ? xdc.clockGroups : [];
+  const generatedClockRules = Array.isArray(xdc.generatedClocks) ? xdc.generatedClocks : [];
+  const inputDelays = Array.isArray(xdc.inputDelays) ? xdc.inputDelays : [];
+  const outputDelays = Array.isArray(xdc.outputDelays) ? xdc.outputDelays : [];
+  const multicyclePaths = Array.isArray(xdc.multicyclePaths) ? xdc.multicyclePaths : [];
+  const maxDelays = Array.isArray(xdc.maxDelays) ? xdc.maxDelays : [];
+  const minDelays = Array.isArray(xdc.minDelays) ? xdc.minDelays : [];
+  const clockUncertainties = Array.isArray(xdc.clockUncertainties) ? xdc.clockUncertainties : [];
 
-    if (/^set_input_delay\b/i.test(line)) hasInputDelay = true;
-    if (/^set_output_delay\b/i.test(line)) hasOutputDelay = true;
+  const falsePathRules = falsePaths.map((fp) => ({
+    raw: fp.raw || '',
+    from: fp.from?.patterns?.[0] || '*',
+    to: fp.to?.patterns?.[0] || '*',
+    rule: fp
+  }));
+  const asyncClockGroups = clockGroups.map((cg) => cg.groups).filter((g) => Array.isArray(g) && g.length >= 2);
 
-    if (/^set_false_path\b/i.test(line)) {
-      const fromMatch = line.match(/-from\s+\[?\s*(?:get_clocks\s+)?([^\]]+)\]?/i);
-      const toMatch = line.match(/-to\s+\[?\s*(?:get_clocks\s+)?([^\]]+)\]?/i);
-      falsePathRules.push({
-        raw: line,
-        from: fromMatch ? fromMatch[1].replace(/[{}[\]"']/g, '').trim() : '*',
-        to: toMatch ? toMatch[1].replace(/[{}[\]"']/g, '').trim() : '*'
-      });
-    }
-
-    if (/^set_clock_groups\b/i.test(line) && /-asynchronous\b/i.test(line)) {
-      const groups = [];
-      const re = /-group\s+(?:\{([^}]+)\}|\[([^\]]+)\]|(\S+))/gi;
-      let m;
-      while ((m = re.exec(line)) !== null) {
-        const body = (m[1] || m[2] || m[3] || '').replace(/get_clocks\s+/gi, '').trim();
-        const names = body.split(/\s+/).map((s) => s.replace(/[{}[\]"']/g, '')).filter(Boolean);
-        if (names.length > 0) groups.push(names);
-      }
-      if (groups.length >= 2) asyncClockGroups.push(groups);
-    }
-
-    if (/^create_generated_clock\b/i.test(line)) {
-      const nameM = line.match(/-name\s+([^\s\]}]+)/i);
-      const divM = line.match(/-divide_by\s+(\d+(?:\.\d+)?)/i);
-      const srcM = line.match(/-source\s+\[[^\]]*?\s+([^\s\]]+)\]/i);
-      generatedClockRules.push({
-        name: nameM ? nameM[1].replace(/[{}"]/g, '') : null,
-        divideBy: divM ? Number(divM[1]) : 2,
-        source: srcM ? srcM[1].replace(/[{}"]/g, '') : null,
-        raw: line
-      });
-    }
-  }
-
-  return { falsePathRules, asyncClockGroups, generatedClockRules, hasInputDelay, hasOutputDelay };
+  return {
+    falsePathRules,
+    falsePaths,
+    asyncClockGroups,
+    clockGroups,
+    generatedClockRules,
+    inputDelays,
+    outputDelays,
+    multicyclePaths,
+    maxDelays,
+    minDelays,
+    clockUncertainties,
+    hasInputDelay: inputDelays.length > 0,
+    hasOutputDelay: outputDelays.length > 0
+  };
 }
 
 function isClockPairIgnored(srcClk, dstClk, exceptions) {
   const matchPattern = (pat, name) => {
     if (!pat || pat === '*') return true;
-    const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    return new RegExp(`^${escaped}$`, 'i').test(name);
+    return matchGlobPattern(pat, name, true);
   };
 
-  for (const fp of exceptions.falsePathRules) {
-    if (matchPattern(fp.from, srcClk) && matchPattern(fp.to, dstClk)) return true;
+  for (const fp of exceptions.falsePaths || []) {
+    // Only apply pure clock-to-clock false paths at the clock interaction matrix level
+    const fromIsClock = !fp.from || fp.from.kind === 'clocks' || fp.from.kind === 'generic';
+    const toIsClock = !fp.to || fp.to.kind === 'clocks' || fp.to.kind === 'generic';
+    if (!fromIsClock || !toIsClock || (!fp.from && !fp.to)) continue;
+    if (fp.through && fp.through.length > 0) continue;
+    const fromMatch = !fp.from || fp.from.patterns.some((p) => matchPattern(p, srcClk));
+    const toMatch = !fp.to || fp.to.patterns.some((p) => matchPattern(p, dstClk));
+    if (fromMatch && toMatch) return true;
   }
-  for (const groups of exceptions.asyncClockGroups) {
+  for (const groups of exceptions.asyncClockGroups || []) {
     const srcIdx = groups.findIndex((g) => g.some((p) => matchPattern(p, srcClk)));
     const dstIdx = groups.findIndex((g) => g.some((p) => matchPattern(p, dstClk)));
     if (srcIdx !== -1 && dstIdx !== -1 && srcIdx !== dstIdx) return true;
@@ -1487,7 +1718,7 @@ function isClockPairIgnored(srcClk, dstClk, exceptions) {
 function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
   const { cells, netsMap, netNamesById } = optData;
   const { placementByCell } = placeData;
-  const exceptions = parseXdcTimingExceptions(xdcText);
+  const exceptions = parseXdcTimingExceptions(xdcText, parsedXdc);
   const xdcClocks = Array.isArray(parsedXdc?.clocks) ? parsedXdc.clocks : [];
 
   // Map netId -> driver cell
@@ -1515,13 +1746,16 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
 
   const ensureDomain = (name, init) => {
     if (!domainsMap.has(name)) {
+      const pNs = Number(init.periodNs) > 0 ? Number(init.periodNs) : 10.0;
       domainsMap.set(name, {
         name,
         kind: init.kind || 'primary', // 'primary' | 'generated'
         portName: init.portName || null,
         sourceClock: init.sourceClock || null,
-        periodNs: init.periodNs || 10.0,
-        frequencyMhz: Number((1000 / (init.periodNs || 10.0)).toFixed(3)),
+        periodNs: pNs,
+        frequencyMhz: Number((1000 / pNs).toFixed(3)),
+        divideBy: init.divideBy ?? null,
+        multiplyBy: init.multiplyBy ?? null,
         constrained: Boolean(init.constrained),
         bufferedByBufg: Boolean(init.bufferedByBufg),
         bufgLoc: init.bufgLoc || null,
@@ -1542,12 +1776,78 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
 
   // Seed XDC create_clock definitions first
   const xdcClockByPort = new Map();
+  const xdcClockByName = new Map();
   for (const xc of xdcClocks) {
     const port = xc.port || xc.target || 'clk';
     const name = xc.name || port;
     const periodNs = Number(xc.periodNs) > 0 ? Number(xc.periodNs) : 10.0;
-    xdcClockByPort.set(port, { name, periodNs, port });
+    const rec = { name, periodNs, port };
+    xdcClockByPort.set(port, rec);
+    xdcClockByName.set(name.toLowerCase(), rec);
   }
+
+  const resolveMasterClockForGenRule = (genRule, fallbackParentDomName = null) => {
+    // 1. Explicit -master_clock
+    if (genRule?.masterClock) {
+      const mcLower = genRule.masterClock.toLowerCase();
+      for (const d of domainsMap.values()) {
+        if (d.name.toLowerCase() === mcLower || (d.portName && d.portName.toLowerCase() === mcLower)) {
+          return { name: d.name, periodNs: d.periodNs };
+        }
+      }
+      const xdcM = xdcClockByName.get(mcLower) || xdcClockByPort.get(genRule.masterClock);
+      if (xdcM) return { name: xdcM.name, periodNs: xdcM.periodNs };
+    }
+    // 2. Explicit -source (port, pin, or clock name)
+    if (genRule?.source) {
+      const srcClean = String(genRule.source).replace(/\/[^/]+$/, '');
+      const srcLower = srcClean.toLowerCase();
+      const xdcByPort = xdcClockByPort.get(srcClean) || xdcClockByName.get(srcLower);
+      if (xdcByPort) return { name: xdcByPort.name, periodNs: xdcByPort.periodNs };
+      for (const d of domainsMap.values()) {
+        if (
+          d.name.toLowerCase() === srcLower ||
+          (d.portName && d.portName.toLowerCase() === srcLower) ||
+          (d.driverCell && d.driverCell.toLowerCase() === srcLower)
+        ) {
+          return { name: d.name, periodNs: d.periodNs };
+        }
+      }
+    }
+    // 3. Driving FF's parent clock domain
+    if (fallbackParentDomName && domainsMap.has(fallbackParentDomName)) {
+      const pd = domainsMap.get(fallbackParentDomName);
+      return { name: pd.name, periodNs: pd.periodNs };
+    }
+    // 4. First declared primary XDC clock or primary domain
+    if (xdcClocks.length > 0 && Number(xdcClocks[0].periodNs) > 0) {
+      return { name: xdcClocks[0].name || xdcClocks[0].port, periodNs: Number(xdcClocks[0].periodNs) };
+    }
+    const firstPrimary = [...domainsMap.values()].find((d) => d.kind === 'primary');
+    if (firstPrimary) return { name: firstPrimary.name, periodNs: firstPrimary.periodNs };
+    return { name: null, periodNs: 10.0 };
+  };
+
+  const computeGenClockPeriodNs = (masterPeriodNs, genRule) => {
+    const div = Number(genRule?.divideBy) > 0 ? Number(genRule.divideBy) : 1;
+    const mul = Number(genRule?.multiplyBy) > 0 ? Number(genRule.multiplyBy) : 1;
+    return Number(((masterPeriodNs * div) / mul).toFixed(3));
+  };
+
+  const matchGeneratedClockRule = (domainName, trace) => {
+    const tracedNames = (trace.tracedNets || []).map((nid) => netNamesById.get(nid)).filter(Boolean);
+    const driverBase = trace.driverCell ? cleanYosysName(trace.driverCell) : '';
+    return exceptions.generatedClockRules.find((r) => {
+      if (r.name && r.name.toLowerCase() === String(domainName || '').toLowerCase()) return true;
+      for (const pat of r.targetPatterns || (r.target ? [r.target] : [])) {
+        const patClean = String(pat).replace(/\/(Q|O|CLKOUT\d*)$/i, '');
+        if (matchGlobPattern(pat, domainName, true) || matchGlobPattern(patClean, domainName, true)) return true;
+        if (driverBase && (matchGlobPattern(pat, driverBase, true) || matchGlobPattern(patClean, driverBase, true))) return true;
+        if (tracedNames.some((nm) => matchGlobPattern(pat, nm, true) || matchGlobPattern(patClean, nm, true))) return true;
+      }
+      return false;
+    });
+  };
 
   // Helper to trace a clock pin's net backward to determine primary vs derived clock
   const traceClockNet = (startNetId) => {
@@ -1663,6 +1963,7 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
 
   // Resolve clock domain for every sequential cell
   const derivedDriverRefs = new Map();
+  const derivedGenRules = new Map();
   for (const ff of ffCells) {
     if (!ff.clockPins || ff.clockPins.length === 0) continue;
     const clkNetId = ff.clockPins[0].netId;
@@ -1672,13 +1973,13 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
     let domainName = trace.rawName;
     let periodNs = 10.0;
     let constrained = false;
+    let sourceClock = null;
+    let divideBy = null;
+    let multiplyBy = null;
 
     if (trace.kind === 'primary') {
       const xdcMatch = xdcClockByPort.get(trace.portName) || xdcClocks.find((c) => c.port === trace.portName);
       if (xdcMatch) {
-        // Keep port name if XDC clock name is generic 'sys_clk_pin' and port is descriptive, OR keep XDC name
-        // Actually Vivado uses XDC clock name when explicitly specified; if XDC defines sys_clk_pin on clk_100MHz,
-        // check if portName is itself a descriptive clock name like clk_100MHz.
         domainName = xdcMatch.name || trace.portName;
         periodNs = Number(xdcMatch.periodNs) > 0 ? Number(xdcMatch.periodNs) : 10.0;
         constrained = true;
@@ -1688,14 +1989,17 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
         constrained = false;
       }
     } else {
-      // Derived / generated clock (e.g. clk_115200)
-      const genRule = exceptions.generatedClockRules.find(
-        (r) => r.name && r.name.toLowerCase() === domainName.toLowerCase()
-      );
+      // Derived / generated clock (e.g. clk_115200 or clk_div2)
+      const genRule = matchGeneratedClockRule(domainName, trace);
       if (genRule) {
-        domainName = genRule.name;
-        periodNs = Number((10.0 * (genRule.divideBy || 2)).toFixed(3));
+        domainName = genRule.name || domainName;
+        const master = resolveMasterClockForGenRule(genRule);
+        periodNs = computeGenClockPeriodNs(master.periodNs, genRule);
+        sourceClock = master.name;
+        divideBy = genRule.divideBy ?? 1;
+        multiplyBy = genRule.multiplyBy ?? 1;
         constrained = true;
+        derivedGenRules.set(domainName, genRule);
       } else {
         // Infer realistic period for common named clocks (e.g. clk_115200 -> ~8680 ns)
         const hzMatch = domainName.match(/(\d{4,7})/);
@@ -1703,7 +2007,8 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
           const hz = Number(hzMatch[1]);
           periodNs = hz > 0 ? Number((1e9 / hz).toFixed(2)) : 8680.56;
         } else {
-          periodNs = 20.0;
+          const basePrimaryPeriod = xdcClocks[0]?.periodNs || 10.0;
+          periodNs = Number((basePrimaryPeriod * 2).toFixed(3));
         }
         constrained = false;
       }
@@ -1715,7 +2020,10 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
     const dom = ensureDomain(domainName, {
       kind: trace.kind,
       portName: trace.portName,
+      sourceClock,
       periodNs,
+      divideBy,
+      multiplyBy,
       constrained,
       bufferedByBufg: trace.bufferedByBufg,
       bufgLoc: trace.bufgLoc,
@@ -1726,19 +2034,6 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
     clockDomainByFf.set(ff.cellName, domainName);
     const pl = placementByCell.get(ff.cellName);
     if (pl) pl.clockDomain = domainName;
-  }
-
-  // Link each generated clock to its parent source clock (the clock of its driving FF!)
-  for (const [domName, drvRef] of derivedDriverRefs.entries()) {
-    const dom = domainsMap.get(domName);
-    if (!dom) continue;
-    const parentDom = clockDomainByFf.get(drvRef.cellName);
-    if (parentDom && parentDom !== domName) {
-      dom.sourceClock = parentDom;
-    } else {
-      const firstPrimary = [...domainsMap.values()].find((d) => d.kind === 'primary');
-      if (firstPrimary) dom.sourceClock = firstPrimary.name;
-    }
   }
 
   // Also ensure any XDC create_clock not yet listed (e.g. combinational design with XDC clock) appears
@@ -1753,6 +2048,43 @@ function analyzeClockNetworksAndCdc(optData, placeData, parsedXdc, xdcText) {
         bufferedByBufg: false
       });
     }
+  }
+
+  // Link each generated clock to its parent source clock and recompute exact master-scaled period
+  for (const [domName, drvRef] of derivedDriverRefs.entries()) {
+    const dom = domainsMap.get(domName);
+    if (!dom) continue;
+    const parentDom = clockDomainByFf.get(drvRef.cellName);
+    const genRule = derivedGenRules.get(domName);
+    if (genRule) {
+      const master = resolveMasterClockForGenRule(genRule, parentDom && parentDom !== domName ? parentDom : null);
+      dom.sourceClock = master.name || dom.sourceClock;
+      dom.periodNs = computeGenClockPeriodNs(master.periodNs, genRule);
+      dom.frequencyMhz = Number((1000 / dom.periodNs).toFixed(3));
+    } else if (parentDom && parentDom !== domName) {
+      dom.sourceClock = parentDom;
+    } else {
+      const firstPrimary = [...domainsMap.values()].find((d) => d.kind === 'primary');
+      if (firstPrimary) dom.sourceClock = firstPrimary.name;
+    }
+  }
+
+  // Ensure any XDC create_generated_clock not yet listed appears with exact master-scaled period
+  for (const genRule of exceptions.generatedClockRules) {
+    const gName = genRule.name || genRule.target;
+    if (!gName || domainsMap.has(gName)) continue;
+    const master = resolveMasterClockForGenRule(genRule);
+    const pNs = computeGenClockPeriodNs(master.periodNs, genRule);
+    ensureDomain(gName, {
+      kind: 'generated',
+      portName: genRule.target || null,
+      sourceClock: master.name,
+      periodNs: pNs,
+      divideBy: genRule.divideBy ?? 1,
+      multiplyBy: genRule.multiplyBy ?? 1,
+      constrained: true,
+      bufferedByBufg: false
+    });
   }
 
   // Categorize clock networks
@@ -2046,10 +2378,277 @@ function routeManhattanNet(driverPlace, sinkPlaces, netId, isClock) {
   };
 }
 
+function routeAllNets(optData, placeData, clockAnalysis) {
+  const routes = [];
+  for (const net of optData.nets) {
+    if (!net.driver) continue;
+    const drvPlace = placeData.placementByCell.get(net.driver.cellName);
+    if (!drvPlace) continue;
+
+    const sinkPlaces = [];
+    const sinkCellNames = [];
+    for (const s of net.sinks) {
+      const sp = placeData.placementByCell.get(s.cellName);
+      if (sp && s.cellName !== net.driver.cellName) {
+        sinkPlaces.push(sp);
+        sinkCellNames.push(s.cellName);
+      }
+    }
+    if (sinkPlaces.length === 0) continue;
+
+    const isClock = clockAnalysis.clockNetIds.has(net.netId) || drvPlace.category === 'BUFG';
+    const routed = routeManhattanNet(drvPlace, sinkPlaces, net.netId, isClock);
+    routes.push({
+      netName: net.netName,
+      netId: net.netId,
+      isClock,
+      isCritical: false,
+      driverCell: net.driver.cellName,
+      driverLoc: drvPlace.loc,
+      sinkCells: sinkCellNames,
+      sinkCount: sinkCellNames.length,
+      manhattanDist: routed.manhattanDist,
+      routeDelayNs: routed.routeDelayNs,
+      segments: routed.segments
+    });
+  }
+  return routes;
+}
+
+function runPhysOptDesign(optData, placeData, clockAnalysis, parsedXdc, synthesisResult, { strategy = 'Performance_Explore', isPostRoute = false } = {}) {
+  const baselineRoutes = routeAllNets(optData, placeData, clockAnalysis);
+  const baselineTiming = computePostRouteTiming(optData, placeData, baselineRoutes, clockAnalysis, parsedXdc, synthesisResult);
+  const wnsBefore = baselineTiming.wns;
+
+  const { cells, nets } = optData;
+  const { placementByCell, cellPlacementsByName, sliceOccupancy, pblockBoundsByCell } = placeData;
+
+  const cellByName = new Map(cells.map((c) => [c.cellName, c]));
+  const neighborsByCell = new Map();
+  const addNbr = (a, b, isCrit = false) => {
+    if (a === b) return;
+    if (!neighborsByCell.has(a)) neighborsByCell.set(a, []);
+    neighborsByCell.get(a).push({ cellName: b, weight: isCrit ? 2.5 : 1.0 });
+  };
+  const critSet = new Set(baselineTiming.criticalCellNames || []);
+  for (const net of nets) {
+    if (!net.driver || clockAnalysis.clockNetIds.has(net.netId)) continue;
+    const dName = net.driver.cellName;
+    for (const s of net.sinks) {
+      if (s.cellName === dName) continue;
+      const bothCrit = critSet.has(dName) && critSet.has(s.cellName);
+      addNbr(dName, s.cellName, bothCrit);
+      addNbr(s.cellName, dName, bothCrit);
+    }
+  }
+
+  // Identify high-fanout non-clock nets (>= 16 sinks, or >= 6 sinks on smaller designs)
+  const highFanoutNets = baselineRoutes.filter((r) => !r.isClock && r.sinkCount >= 6);
+  const highFanoutDrivers = new Set(highFanoutNets.map((r) => r.driverCell));
+
+  const getSliceState = (sx, sy) => {
+    const key = `${sx}_${sy}`;
+    if (!sliceOccupancy.has(key)) {
+      sliceOccupancy.set(key, { luts: [], ffs: [], carry4: false, muxes: [] });
+    }
+    return sliceOccupancy.get(key);
+  };
+
+  const freeSliceBel = (pl) => {
+    const st = sliceOccupancy.get(`${pl.sliceX}_${pl.sliceY}`);
+    if (!st) return;
+    if (pl.category === 'LUT' || pl.category === 'LUTRAM') {
+      st.luts = st.luts.filter((b) => b !== pl.bel);
+    } else if (pl.category === 'FF' || pl.category === 'LATCH') {
+      st.ffs = st.ffs.filter((b) => b !== pl.bel);
+    } else if (pl.category === 'MUXF') {
+      st.muxes = st.muxes.filter((b) => b !== pl.bel);
+    } else if (pl.category === 'CARRY4') {
+      st.carry4 = false;
+    }
+  };
+
+  const tryAllocSliceBelAt = (sx, sy, kind) => {
+    if (sx < 0 || sx > 65 || sy < 0 || sy > 149) return null;
+    const st = getSliceState(sx, sy);
+    if (kind === 'LUT' || kind === 'LUTRAM') {
+      if (st.luts.length < 4) {
+        const bel = ARTIX7_DIE_SPEC.sliceGrid.lutBels.find((b) => !st.luts.includes(b));
+        if (!bel) return null;
+        st.luts.push(bel);
+        return { sliceX: sx, sliceY: sy, bel, siteType: kind === 'LUTRAM' ? 'SLICEM' : (sx % 4 === 0 ? 'SLICEM' : 'SLICEL') };
+      }
+    } else if (kind === 'FF' || kind === 'LATCH') {
+      if (st.ffs.length < 4) {
+        const bel = ARTIX7_DIE_SPEC.sliceGrid.ffBels.find((b) => !st.ffs.includes(b));
+        if (!bel) return null;
+        st.ffs.push(bel);
+        return { sliceX: sx, sliceY: sy, bel, siteType: sx % 4 === 0 ? 'SLICEM' : 'SLICEL' };
+      }
+    } else if (kind === 'MUXF') {
+      if (st.muxes.length < 3) {
+        const bel = ARTIX7_DIE_SPEC.sliceGrid.muxBels.find((b) => !st.muxes.includes(b));
+        if (!bel) return null;
+        st.muxes.push(bel);
+        return { sliceX: sx, sliceY: sy, bel, siteType: 'SLICEL' };
+      }
+    }
+    return null;
+  };
+
+  const computeWeightedDist = (cellName, candX, candY) => {
+    const nbrs = neighborsByCell.get(cellName) || [];
+    let total = 0;
+    for (const n of nbrs) {
+      const np = placementByCell.get(n.cellName);
+      if (!np) continue;
+      total += (Math.abs(np.x - candX) + Math.abs(np.y - candY)) * n.weight;
+    }
+    return total;
+  };
+
+  // Candidate fabric cells: critical-path LUTs/MUXFs first, then high-fanout drivers, then critical FFs
+  const movableCategories = new Set(['LUT', 'LUTRAM', 'MUXF', 'FF']);
+  const candidateNames = [];
+  const seenCand = new Set();
+  for (const name of [...critSet, ...highFanoutDrivers]) {
+    if (seenCand.has(name)) continue;
+    const pl = placementByCell.get(name);
+    if (pl && movableCategories.has(pl.category) && Number.isFinite(pl.sliceX)) {
+      seenCand.add(name);
+      candidateNames.push(name);
+    }
+  }
+  // Sort so LUTs/MUXFs optimize before FFs
+  const catRank = { LUT: 0, LUTRAM: 0, MUXF: 1, FF: 2 };
+  candidateNames.sort((a, b) => {
+    const ra = catRank[placementByCell.get(a)?.category] ?? 9;
+    const rb = catRank[placementByCell.get(b)?.category] ?? 9;
+    return ra !== rb ? ra - rb : a.localeCompare(b);
+  });
+
+  let cellsMoved = 0;
+  for (const cName of candidateNames) {
+    const pl = placementByCell.get(cName);
+    const nbrs = neighborsByCell.get(cName);
+    if (!pl || !nbrs || nbrs.length === 0) continue;
+
+    let sumX = 0;
+    let sumY = 0;
+    let sumW = 0;
+    for (const n of nbrs) {
+      const np = placementByCell.get(n.cellName);
+      if (!np) continue;
+      sumX += np.x * n.weight;
+      sumY += np.y * n.weight;
+      sumW += n.weight;
+    }
+    if (sumW <= 0) continue;
+
+    let midX = sumX / sumW;
+    let midY = sumY / sumW;
+    if (midX > LEFT_FABRIC_X1 && midX < RIGHT_FABRIC_X0) {
+      midX = midX < SPINE_X ? LEFT_FABRIC_X1 - 6 : RIGHT_FABRIC_X0 + 6;
+    }
+    const pbBounds = pblockBoundsByCell ? pblockBoundsByCell.get(cName) : null;
+    const minSX = pbBounds ? pbBounds.x0 : 0;
+    const maxSX = pbBounds ? pbBounds.x1 : 65;
+    const minSY = pbBounds ? pbBounds.y0 : 0;
+    const maxSY = pbBounds ? pbBounds.y1 : 149;
+
+    const targetSlice = dieCoordsToSlice(midX, midY);
+    const targetSX = Math.max(minSX, Math.min(maxSX, targetSlice.sliceX));
+    const targetSY = Math.max(minSY, Math.min(maxSY, targetSlice.sliceY));
+
+    const curCost = computeWeightedDist(cName, pl.x, pl.y);
+    let bestCandidate = null;
+    let bestCost = curCost - 1.5; // require genuine wirelength reduction
+
+    for (let radius = 0; radius <= 6; radius++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const dy1 = radius - Math.abs(dx);
+        const pts = dy1 === 0 ? [[targetSX + dx, targetSY]] : [[targetSX + dx, targetSY + dy1], [targetSX + dx, targetSY - dy1]];
+        for (const [cx, cy] of pts) {
+          if (cx < minSX || cx > maxSX || cy < minSY || cy > maxSY) continue;
+          if (cx === pl.sliceX && cy === pl.sliceY) continue;
+          const st = sliceOccupancy.get(`${cx}_${cy}`);
+          const hasFree =
+            !st ||
+            ((pl.category === 'LUT' || pl.category === 'LUTRAM') && st.luts.length < 4) ||
+            ((pl.category === 'FF' || pl.category === 'LATCH') && st.ffs.length < 4) ||
+            (pl.category === 'MUXF' && st.muxes.length < 3);
+          if (!hasFree) continue;
+          const coords = sliceToDieCoords(cx, cy);
+          const cost = computeWeightedDist(cName, coords.x, coords.y);
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestCandidate = { sx: cx, sy: cy, coords };
+          }
+        }
+      }
+      if (bestCandidate && radius >= 2) break;
+    }
+
+    if (bestCandidate) {
+      freeSliceBel(pl);
+      const newSlot = tryAllocSliceBelAt(bestCandidate.sx, bestCandidate.sy, pl.category);
+      if (newSlot) {
+        pl.sliceX = newSlot.sliceX;
+        pl.sliceY = newSlot.sliceY;
+        pl.loc = `SLICE_X${newSlot.sliceX}Y${newSlot.sliceY}`;
+        pl.bel = newSlot.bel;
+        pl.siteType = newSlot.siteType;
+        pl.clockRegion = getClockRegionForSlice(newSlot.sliceX, newSlot.sliceY);
+        pl.x = bestCandidate.coords.x;
+        pl.y = bestCandidate.coords.y;
+        if (cellPlacementsByName[cName]) {
+          cellPlacementsByName[cName].loc = pl.loc;
+          cellPlacementsByName[cName].bel = pl.bel;
+          cellPlacementsByName[cName].clockRegion = pl.clockRegion;
+          cellPlacementsByName[cName].x = pl.x;
+          cellPlacementsByName[cName].y = pl.y;
+          cellPlacementsByName[cName].siteType = pl.siteType;
+        }
+        cellsMoved++;
+      } else {
+        // Restore original slot on unlikely failure
+        tryAllocSliceBelAt(pl.sliceX, pl.sliceY, pl.category);
+      }
+    }
+  }
+
+  // Recompute occupied slices
+  let occupiedSlices = 0;
+  for (const st of sliceOccupancy.values()) {
+    if (st.luts.length > 0 || st.ffs.length > 0 || st.carry4 || st.muxes.length > 0) {
+      occupiedSlices++;
+    }
+  }
+  placeData.uniqueSlicesUsed = occupiedSlices;
+
+  return {
+    ran: true,
+    strategy,
+    isPostRoute,
+    cellsMoved,
+    highFanoutNetsFound: highFanoutNets.length,
+    criticalCellsAnalyzed: critSet.size,
+    wnsBefore
+  };
+}
+
 function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parsedXdc, synthesisResult) {
   const { cells } = optData;
   const { placementByCell } = placeData;
-  const { clockDomainByFf, domainsMap } = clockAnalysis;
+  const { clockDomainByFf, domainsMap, clockNetworks, exceptions } = clockAnalysis;
+
+  const corners = {
+    slow: { process: 'Slow', voltage: 0.95, tempC: 85 },
+    fast: { process: 'Fast', voltage: 1.05, tempC: 0 }
+  };
+  const FAST_CORNER_SCALE = 0.38;
+  const HOLD_CLOCK_SKEW_NS = 0.085;
+  const HOLD_CRPR_NS = 0.025;
 
   const routeByNetId = new Map(routes.map((r) => [r.netId, r]));
 
@@ -2084,6 +2683,167 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
 
   const getCellDelay = (c) => CELL_DELAY_NS[c.cellType] ?? 0.145;
 
+  // XDC Timing Constraint lookup helpers
+  const xdcClocks = Array.isArray(parsedXdc?.clocks) ? parsedXdc.clocks : [];
+  const inputDelayRules = exceptions.inputDelays || [];
+  const outputDelayRules = exceptions.outputDelays || [];
+  const falsePathRules = exceptions.falsePaths || [];
+  const multicycleRules = exceptions.multicyclePaths || [];
+  const maxDelayRules = exceptions.maxDelays || [];
+  const minDelayRules = exceptions.minDelays || [];
+  const clockGroupRules = exceptions.clockGroups || [];
+  const clockUncertaintyRules = exceptions.clockUncertainties || [];
+
+  const clockPortNames = new Set(
+    [...xdcClocks.map((c) => c.port), ...clockNetworks.allClocks.map((c) => c.portName)].filter(Boolean)
+  );
+
+  const resolveClockDomainName = (rawName) => {
+    if (!rawName) return null;
+    if (domainsMap.has(rawName)) return rawName;
+    const lower = String(rawName).toLowerCase();
+    for (const d of domainsMap.values()) {
+      if (d.name.toLowerCase() === lower || (d.portName && d.portName.toLowerCase() === lower)) {
+        return d.name;
+      }
+    }
+    return null;
+  };
+
+  const matchPortPattern = (pat, portName) => {
+    if (!pat || !portName) return false;
+    if (pat === '*') return true;
+    if (matchGlobPattern(pat, portName)) return true;
+    // Match vector base name e.g. `sw` matches `sw[0]`
+    if (!pat.includes('[') && portName.startsWith(`${pat}[`)) return true;
+    return false;
+  };
+
+  const resolvePortDelayByClock = (rules, portName, isClockPort = false) => {
+    const byClock = new Map();
+    for (const r of rules) {
+      const matched = (r.ports || []).some((pat) => {
+        if (isClockPort && (pat === '*' || r.targetKind === 'all_inputs' || r.targetKind === 'all_outputs')) {
+          return false;
+        }
+        return matchPortPattern(pat, portName);
+      });
+      if (!matched) continue;
+      const resolvedClk = resolveClockDomainName(r.clock);
+      if (!resolvedClk) continue;
+      if (!byClock.has(resolvedClk)) {
+        byClock.set(resolvedClk, { clockName: resolvedClk, hasMax: false, hasMin: false, maxNs: null, minNs: null });
+      }
+      const entry = byClock.get(resolvedClk);
+      if (r.isMax && Number.isFinite(r.valueNs)) {
+        entry.hasMax = true;
+        entry.maxNs = entry.maxNs === null ? r.valueNs : Math.max(entry.maxNs, r.valueNs);
+      }
+      if (r.isMin && Number.isFinite(r.valueNs)) {
+        entry.hasMin = true;
+        entry.minNs = entry.minNs === null ? r.valueNs : Math.min(entry.minNs, r.valueNs);
+      }
+    }
+    return byClock;
+  };
+
+  const matchEndpointSpec = (spec, { cell, portName, clockName }) => {
+    if (!spec || !Array.isArray(spec.patterns) || spec.patterns.length === 0) return true;
+    if (spec.kind === 'all_inputs') return cell.category === 'IOB' && cell.direction !== 'output';
+    if (spec.kind === 'all_outputs') return cell.category === 'IOB' && cell.direction === 'output';
+    if (spec.kind === 'all_registers') return cell.category === 'FF' || cell.category === 'LATCH';
+
+    for (const pat of spec.patterns) {
+      if (pat === '*') return true;
+      if (spec.kind === 'clocks') {
+        if (clockName && matchGlobPattern(pat, clockName, true)) return true;
+        const dom = clockName ? domainsMap.get(clockName) : null;
+        if (dom?.portName && matchGlobPattern(pat, dom.portName, true)) return true;
+      } else if (spec.kind === 'ports') {
+        if (portName && matchPortPattern(pat, portName)) return true;
+      } else if (spec.kind === 'cells' || spec.kind === 'pins' || spec.kind === 'nets') {
+        const patNoPin = pat.replace(/\/[^/]+$/, '');
+        if (
+          matchGlobPattern(pat, cell.cellName) ||
+          matchGlobPattern(patNoPin, cell.cellName) ||
+          (cell.moduleName && matchGlobPattern(pat, `${cell.moduleName}/${cell.cellName}`)) ||
+          (portName && matchPortPattern(pat, portName))
+        ) {
+          return true;
+        }
+      } else {
+        // generic bare token
+        if (
+          (clockName && matchGlobPattern(pat, clockName, true)) ||
+          (portName && matchPortPattern(pat, portName)) ||
+          matchGlobPattern(pat, cell.cellName)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const matchThroughSpecs = (throughList, hops) => {
+    if (!Array.isArray(throughList) || throughList.length === 0) return true;
+    for (const spec of throughList) {
+      const hit = (hops || []).some((h) => {
+        const nm = h.cell?.cellName || '';
+        const net = h.netName || '';
+        return (spec.patterns || []).some(
+          (pat) => matchGlobPattern(pat, nm) || matchGlobPattern(pat.replace(/\/[^/]+$/, ''), nm) || matchGlobPattern(pat, net)
+        );
+      });
+      if (!hit) return false;
+    }
+    return true;
+  };
+
+  const matchPathRule = (rule, { sp, nxt, spClk, dstClk, hops }) => {
+    const hasFilter = Boolean(rule.from || rule.to || (rule.through && rule.through.length > 0));
+    if (!hasFilter) return false;
+    if (rule.from && !matchEndpointSpec(rule.from, { cell: sp, portName: sp.portName, clockName: spClk })) {
+      return false;
+    }
+    if (rule.to && !matchEndpointSpec(rule.to, { cell: nxt, portName: nxt.portName, clockName: dstClk })) {
+      return false;
+    }
+    if (rule.through && rule.through.length > 0 && !matchThroughSpecs(rule.through, hops)) {
+      return false;
+    }
+    return true;
+  };
+
+  const getClockUncertaintyForPath = (spClk, dstClk) => {
+    let setupUncNs = 0;
+    let holdUncNs = 0;
+    for (const u of clockUncertaintyRules) {
+      let matches = false;
+      const hasTargets = Array.isArray(u.targets) && u.targets.length > 0;
+      const hasFromTo = Boolean(u.from || u.to);
+      if (!hasTargets && !hasFromTo) {
+        matches = true;
+      } else if (hasTargets) {
+        matches = u.targets.some(
+          (pat) =>
+            (dstClk && matchGlobPattern(pat, dstClk, true)) ||
+            (spClk && matchGlobPattern(pat, spClk, true)) ||
+            (dstClk && domainsMap.get(dstClk)?.portName && matchGlobPattern(pat, domainsMap.get(dstClk).portName, true))
+        );
+      } else if (hasFromTo) {
+        const fm = !u.from || (spClk && u.from.patterns.some((p) => matchGlobPattern(p, spClk, true)));
+        const tm = !u.to || (dstClk && u.to.patterns.some((p) => matchGlobPattern(p, dstClk, true)));
+        matches = Boolean(fm && tm);
+      }
+      if (matches) {
+        if (u.setup) setupUncNs = u.valueNs;
+        if (u.hold) holdUncNs = u.valueNs;
+      }
+    }
+    return { setupUncNs, holdUncNs };
+  };
+
   // Startpoints: FFs/LATCHes and input IOBs
   const startpoints = cells.filter(
     (c) => c.category === 'FF' || c.category === 'LATCH' || (c.category === 'IOB' && c.direction !== 'output')
@@ -2094,59 +2854,98 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   let bestAnyPath = null;
   let globalMinIntraRouteNs = Infinity;
   let globalMinRegToRegDelayNs = Infinity;
-  const perClockWorst = new Map(); // clockName -> { clock, periodNs, worstTotalNs, minRouteNs, endpoints, failingEndpoints, worstPath, endpointWorstSlack, pairWorstPath }
-  const unconstrainedMap = new Map(); // `${sp}->${nxt}` -> pathRecord
+  let globalMinHoldSlackNs = Infinity;
+  let hasMaxDelayConstrainedPath = false;
+  const perClockWorst = new Map();
+  const unconstrainedMap = new Map();
+  const userIgnoredPathsMap = new Map();
+  const matchedFalsePathIndices = new Set();
+  const matchedClockGroupIndices = new Set();
 
-  const recordClockEndpoint = (clkName, totalNs, periodNs, pathObj, minRouteForPair = null) => {
+  const recordClockEndpoint = (
+    clkName,
+    setupArrivalNs,
+    setupReqNs,
+    pathObj,
+    minRouteForPair = null,
+    opts = {}
+  ) => {
+    const {
+      setupSlackNs = Number((setupReqNs - setupArrivalNs).toFixed(3)),
+      holdSlackNs = null,
+      ignoreSetup = false,
+      ignoreHold = false,
+      basePeriodNs = setupReqNs
+    } = opts;
+
     if (!perClockWorst.has(clkName)) {
       perClockWorst.set(clkName, {
         clock: clkName,
-        periodNs,
+        periodNs: basePeriodNs,
         worstTotalNs: 0,
         minRouteNs: Infinity,
         endpoints: 0,
         failingEndpoints: 0,
+        holdEndpoints: 0,
+        holdFailingEndpoints: 0,
         worstPath: null,
         endpointWorstSlack: new Map(),
+        endpointWorstHoldSlack: new Map(),
         pairWorstPath: new Map()
       });
     }
     const rec = perClockWorst.get(clkName);
-    const slack = Number((periodNs - totalNs).toFixed(3));
-    const epKey = pathObj.endCell.cellName || pathObj.endCell.portName;
-    if (!rec.endpointWorstSlack.has(epKey) || slack < rec.endpointWorstSlack.get(epKey)) {
-      rec.endpointWorstSlack.set(epKey, slack);
+    const epKey =
+      pathObj.endCell.category === 'IOB'
+        ? (pathObj.endCell.portName || pathObj.endCell.cellName)
+        : (pathObj.endCell.cellName || pathObj.endCell.portName);
+
+    if (!ignoreSetup) {
+      if (!rec.endpointWorstSlack.has(epKey) || setupSlackNs < rec.endpointWorstSlack.get(epKey)) {
+        rec.endpointWorstSlack.set(epKey, setupSlackNs);
+      }
+      rec.endpoints = rec.endpointWorstSlack.size;
     }
-    rec.endpoints = rec.endpointWorstSlack.size;
+
+    if (!ignoreHold && Number.isFinite(holdSlackNs)) {
+      if (!rec.endpointWorstHoldSlack.has(epKey) || holdSlackNs < rec.endpointWorstHoldSlack.get(epKey)) {
+        rec.endpointWorstHoldSlack.set(epKey, holdSlackNs);
+      }
+      rec.holdEndpoints = rec.endpointWorstHoldSlack.size;
+      if (holdSlackNs < globalMinHoldSlackNs) globalMinHoldSlackNs = holdSlackNs;
+    }
 
     const routeCandidate = Number.isFinite(minRouteForPair) ? minRouteForPair : pathObj.routeDelayNs;
     if (Number.isFinite(routeCandidate) && routeCandidate < rec.minRouteNs) {
       rec.minRouteNs = routeCandidate;
     }
 
-    if (totalNs > rec.worstTotalNs) {
-      rec.worstTotalNs = totalNs;
+    if (!ignoreSetup && setupArrivalNs > rec.worstTotalNs) {
+      rec.worstTotalNs = setupArrivalNs;
       rec.worstPath = pathObj;
     }
 
-    const srcName = pathObj.startCell.portName || pathObj.startCell.cellName;
-    const dstName = pathObj.endCell.portName || pathObj.endCell.cellName;
-    const pairKey = `${srcName}-->${dstName}`;
-    const prevPair = rec.pairWorstPath.get(pairKey);
-    if (!prevPair || slack < prevPair.slackNs) {
-      rec.pairWorstPath.set(pairKey, {
-        source: srcName,
-        destination: dstName,
-        sourceClock: clkName,
-        destClock: clkName,
-        slackNs: slack,
-        delayNs: totalNs,
-        logicDelayNs: pathObj.logicDelayNs,
-        routeDelayNs: pathObj.routeDelayNs,
-        requirementNs: periodNs,
-        levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
-        hops: pathObj.hops
-      });
+    if (!ignoreSetup) {
+      const srcName = pathObj.startCell.portName || pathObj.startCell.cellName;
+      const dstName = pathObj.endCell.portName || pathObj.endCell.cellName;
+      const pairKey = `${srcName}-->${dstName}`;
+      const prevPair = rec.pairWorstPath.get(pairKey);
+      if (!prevPair || setupSlackNs < prevPair.slackNs) {
+        rec.pairWorstPath.set(pairKey, {
+          source: srcName,
+          destination: dstName,
+          sourceClock: pathObj.srcClock || clkName,
+          destClock: pathObj.dstClock || clkName,
+          slackNs: setupSlackNs,
+          holdSlackNs: Number.isFinite(holdSlackNs) ? holdSlackNs : null,
+          delayNs: setupArrivalNs,
+          logicDelayNs: pathObj.logicDelayNs,
+          routeDelayNs: pathObj.routeDelayNs,
+          requirementNs: setupReqNs,
+          levels: pathObj.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length,
+          hops: pathObj.hops
+        });
+      }
     }
   };
 
@@ -2154,12 +2953,17 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   for (const sp of startpoints) {
     const spDelay = getCellDelay(sp);
     const spIsReg = sp.category === 'FF' || sp.category === 'LATCH';
+    const spIsInIob = sp.category === 'IOB' && sp.direction !== 'output';
     const spClk = spIsReg ? clockDomainByFf.get(sp.cellName) : null;
+    const spInDelays =
+      spIsInIob && inputDelayRules.length > 0
+        ? resolvePortDelayByClock(inputDelayRules, sp.portName, clockPortNames.has(sp.portName))
+        : null;
 
-    const coneCells = new Map(); // cellName -> cell
+    const coneCells = new Map();
     const directEdgesToCone = [];
-    const epMax = new Map(); // endCellName -> { cell, logicSum, routeSum, total, prevCellName, edge }
-    const epMin = new Map(); // endCellName -> { logicSum, routeSum, total }
+    const epMax = new Map();
+    const epMin = new Map();
 
     const recordEndpointCandidate = (nxt, prevCellName, edge, maxLogic, maxRoute, minLogic, minRoute) => {
       const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
@@ -2236,8 +3040,8 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       }
     }
 
-    const maxState = new Map(); // cellName -> { logicSum, routeSum, total, depth, prevCellName, edge }
-    const minState = new Map(); // cellName -> { logicSum, routeSum, total }
+    const maxState = new Map();
+    const minState = new Map();
 
     for (const edge of directEdgesToCone) {
       const nxt = edge.to;
@@ -2364,51 +3168,246 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     for (const [endName, epEntry] of epMax.entries()) {
       const nxt = epEntry.cell;
       const nxtIsReg = nxt.category === 'FF' || nxt.category === 'LATCH';
+      const nxtIsOutIob = nxt.category === 'IOB' && nxt.direction === 'output';
       const totalLogic = Number(epEntry.logicSum.toFixed(3));
       const totalRoute = Number(epEntry.routeSum.toFixed(3));
       const totalNs = Number((totalLogic + totalRoute).toFixed(3));
       const minEntry = epMin.get(endName);
       const minPairRouteNs = minEntry ? Number(minEntry.routeSum.toFixed(3)) : totalRoute;
       const minPairTotalNs = minEntry ? Number(minEntry.total.toFixed(3)) : totalNs;
+      // Fast-corner pure data path delay (excludes destination FF setup time 0.095 ns)
+      const rawMinDataDelayNs = minEntry
+        ? Math.max(0.05, minEntry.logicSum - (nxtIsReg ? 0.095 : 0) + minEntry.routeSum)
+        : Math.max(0.05, totalLogic - (nxtIsReg ? 0.095 : 0) + totalRoute);
+      const fastMinDataDelayNs = Number((rawMinDataDelayNs * FAST_CORNER_SCALE).toFixed(3));
+
+      const dstClk = nxtIsReg ? clockDomainByFf.get(nxt.cellName) : null;
+      const nxtOutDelays =
+        nxtIsOutIob && outputDelayRules.length > 0
+          ? resolvePortDelayByClock(outputDelayRules, nxt.portName, false)
+          : null;
+
+      // Determine matching input/output delay clock
+      let matchedInDelay = null;
+      if (spIsInIob && nxtIsReg && dstClk && spInDelays) {
+        matchedInDelay = spInDelays.get(dstClk) || null;
+      }
+      let matchedOutDelay = null;
+      if (spIsReg && spClk && nxtIsOutIob && nxtOutDelays) {
+        matchedOutDelay = nxtOutDelays.get(spClk) || null;
+      }
+      let matchedIoBoth = null;
+      if (spIsInIob && nxtIsOutIob && spInDelays && nxtOutDelays) {
+        for (const [cName, inSpec] of spInDelays.entries()) {
+          if (nxtOutDelays.has(cName) && domainsMap.get(cName)?.constrained) {
+            matchedIoBoth = { clockName: cName, inSpec, outSpec: nxtOutDelays.get(cName) };
+            break;
+          }
+        }
+      }
+
+      const effSrcClk = spClk || matchedInDelay?.clockName || matchedIoBoth?.clockName || null;
+      const effDstClk = dstClk || matchedOutDelay?.clockName || matchedIoBoth?.clockName || null;
 
       const pathObj = {
         startCell: sp,
         endCell: nxt,
         isRegToReg: spIsReg && nxtIsReg,
-        srcClock: spClk,
-        dstClock: nxtIsReg ? clockDomainByFf.get(nxt.cellName) : null,
+        srcClock: effSrcClk,
+        dstClock: effDstClk,
         logicDelayNs: totalLogic,
         routeDelayNs: totalRoute,
         totalPathNs: totalNs,
         hops: buildHops(epEntry)
       };
 
-      const isSameClockReg = Boolean(spIsReg && nxtIsReg && spClk && spClk === pathObj.dstClock);
-      const domInfo = isSameClockReg ? domainsMap.get(spClk) : null;
-      const isConstrainedRegPath = Boolean(isSameClockReg && domInfo?.constrained);
+      // Check set_false_path & set_clock_groups exclusions
+      let ignoreSetup = false;
+      let ignoreHold = false;
+      let ignoreExceptionLabel = null;
+      let ignoreRuleFrom = null;
+      let ignoreRuleThrough = null;
+      let ignoreRuleTo = null;
 
-      if (isSameClockReg) {
-        const pNs = domInfo?.periodNs || 10.0;
-        if (domInfo?.constrained) {
-          recordClockEndpoint(spClk, totalNs, pNs, pathObj, minPairRouteNs);
-          if (minPairRouteNs < globalMinIntraRouteNs) globalMinIntraRouteNs = minPairRouteNs;
-          if (minPairTotalNs < globalMinRegToRegDelayNs) globalMinRegToRegDelayNs = minPairTotalNs;
-          const slack = Number((pNs - totalNs).toFixed(3));
-          if (
-            !bestConstrainedRegToReg ||
-            slack < bestConstrainedRegToReg.slack ||
-            (slack === bestConstrainedRegToReg.slack && totalNs > bestConstrainedRegToReg.path.totalPathNs)
-          ) {
-            bestConstrainedRegToReg = { slack, periodNs: pNs, path: pathObj };
-          }
-        }
-        if (!bestRegToReg || totalNs > bestRegToReg.totalPathNs) {
-          bestRegToReg = pathObj;
+      for (let fpIdx = 0; fpIdx < falsePathRules.length; fpIdx++) {
+        const fp = falsePathRules[fpIdx];
+        if (matchPathRule(fp, { sp, nxt, spClk: effSrcClk, dstClk: effDstClk, hops: pathObj.hops })) {
+          matchedFalsePathIndices.add(fpIdx);
+          if (fp.setup) ignoreSetup = true;
+          if (fp.hold) ignoreHold = true;
+          ignoreExceptionLabel = 'set_false_path';
+          ignoreRuleFrom = fp.from?.raw || (sp.portName || sp.cellName);
+          ignoreRuleThrough = fp.through?.length ? fp.through.map((t) => t.raw).join(' -> ') : '--';
+          ignoreRuleTo = fp.to?.raw || (nxt.portName || nxt.cellName);
         }
       }
 
+      if (!ignoreSetup && effSrcClk && effDstClk && effSrcClk !== effDstClk) {
+        for (let cgIdx = 0; cgIdx < clockGroupRules.length; cgIdx++) {
+          const cg = clockGroupRules[cgIdx];
+          const srcGrp = cg.groups.findIndex((g) => g.some((p) => matchGlobPattern(p, effSrcClk, true)));
+          const dstGrp = cg.groups.findIndex((g) => g.some((p) => matchGlobPattern(p, effDstClk, true)));
+          if (srcGrp !== -1 && dstGrp !== -1 && srcGrp !== dstGrp) {
+            matchedClockGroupIndices.add(cgIdx);
+            ignoreSetup = true;
+            ignoreHold = true;
+            ignoreExceptionLabel = `set_clock_groups -${cg.relation}`;
+            ignoreRuleFrom = effSrcClk;
+            ignoreRuleThrough = '--';
+            ignoreRuleTo = effDstClk;
+            break;
+          }
+        }
+      }
+
+      if (ignoreSetup || ignoreHold) {
+        const srcNm = sp.portName || sp.cellName;
+        const dstNm = nxt.portName || nxt.cellName;
+        const igKey = `${srcNm}-->${dstNm}`;
+        if (!userIgnoredPathsMap.has(igKey) && userIgnoredPathsMap.size < 128) {
+          userIgnoredPathsMap.set(igKey, {
+            name: `Ignored Path ${userIgnoredPathsMap.size + 1}`,
+            source: srcNm,
+            destination: dstNm,
+            from: srcNm,
+            through: ignoreRuleThrough || '--',
+            to: dstNm,
+            sourceClock: effSrcClk || 'NONE',
+            destClock: effDstClk || 'NONE',
+            delayNs: totalNs,
+            exception: ignoreExceptionLabel || 'set_false_path',
+            ruleFrom: ignoreRuleFrom,
+            ruleTo: ignoreRuleTo
+          });
+        }
+      }
+
+      const fullyIgnored = ignoreSetup && ignoreHold;
+      if (fullyIgnored) {
+        continue;
+      }
+
+      // Check set_multicycle_path, set_max_delay, set_min_delay, set_clock_uncertainty
+      let matchedMulticycle = null;
+      for (const mc of multicycleRules) {
+        if (mc.setup && matchPathRule(mc, { sp, nxt, spClk: effSrcClk, dstClk: effDstClk, hops: pathObj.hops })) {
+          matchedMulticycle = mc;
+        }
+      }
+      let matchedMaxDelay = null;
+      for (const md of maxDelayRules) {
+        if (matchPathRule(md, { sp, nxt, spClk: effSrcClk, dstClk: effDstClk, hops: pathObj.hops })) {
+          matchedMaxDelay = md;
+        }
+      }
+      let matchedMinDelay = null;
+      for (const md of minDelayRules) {
+        if (matchPathRule(md, { sp, nxt, spClk: effSrcClk, dstClk: effDstClk, hops: pathObj.hops })) {
+          matchedMinDelay = md;
+        }
+      }
+      const { setupUncNs, holdUncNs } = getClockUncertaintyForPath(effSrcClk, effDstClk);
+
+      const isSameClockReg = Boolean(spIsReg && nxtIsReg && spClk && spClk === dstClk);
+      const sameDomInfo = isSameClockReg ? domainsMap.get(spClk) : null;
+      const isConstrainedSameClkReg = Boolean(isSameClockReg && sameDomInfo?.constrained);
+      const isConstrainedInputToReg = Boolean(matchedInDelay && dstClk && domainsMap.get(dstClk)?.constrained);
+      const isConstrainedRegToOutput = Boolean(matchedOutDelay && spClk && domainsMap.get(spClk)?.constrained);
+      const isConstrainedIoBoth = Boolean(matchedIoBoth);
+      const isConstrainedMaxDelay = Boolean(matchedMaxDelay);
+
+      const isConstrainedPath =
+        isConstrainedSameClkReg ||
+        isConstrainedInputToReg ||
+        isConstrainedRegToOutput ||
+        isConstrainedIoBoth ||
+        isConstrainedMaxDelay;
+
+      if (isConstrainedPath) {
+        let targetClk = null;
+        let basePeriodNs = 10.0;
+        let inMax = 0;
+        let inMin = 0;
+        let outMax = 0;
+        let outMin = 0;
+
+        if (isConstrainedSameClkReg) {
+          targetClk = spClk;
+          basePeriodNs = sameDomInfo.periodNs || 10.0;
+        } else if (isConstrainedInputToReg) {
+          targetClk = dstClk;
+          basePeriodNs = domainsMap.get(dstClk)?.periodNs || 10.0;
+          inMax = matchedInDelay.maxNs ?? matchedInDelay.minNs ?? 0;
+          inMin = matchedInDelay.minNs ?? matchedInDelay.maxNs ?? 0;
+        } else if (isConstrainedRegToOutput) {
+          targetClk = spClk;
+          basePeriodNs = domainsMap.get(spClk)?.periodNs || 10.0;
+          outMax = matchedOutDelay.maxNs ?? matchedOutDelay.minNs ?? 0;
+          outMin = matchedOutDelay.minNs ?? matchedOutDelay.maxNs ?? 0;
+        } else if (isConstrainedIoBoth) {
+          targetClk = matchedIoBoth.clockName;
+          basePeriodNs = domainsMap.get(targetClk)?.periodNs || 10.0;
+          inMax = matchedIoBoth.inSpec.maxNs ?? matchedIoBoth.inSpec.minNs ?? 0;
+          inMin = matchedIoBoth.inSpec.minNs ?? matchedIoBoth.inSpec.maxNs ?? 0;
+          outMax = matchedIoBoth.outSpec.maxNs ?? matchedIoBoth.outSpec.minNs ?? 0;
+          outMin = matchedIoBoth.outSpec.minNs ?? matchedIoBoth.outSpec.maxNs ?? 0;
+        } else if (isConstrainedMaxDelay) {
+          hasMaxDelayConstrainedPath = true;
+          targetClk = effDstClk || effSrcClk || 'MaxDelay';
+          basePeriodNs = domainsMap.get(targetClk)?.periodNs || matchedMaxDelay.valueNs;
+        }
+
+        let setupReqNs = basePeriodNs;
+        if (matchedMulticycle) {
+          setupReqNs = Number((basePeriodNs * matchedMulticycle.multiplier).toFixed(3));
+        }
+        if (matchedMaxDelay) {
+          setupReqNs = matchedMaxDelay.valueNs;
+        }
+
+        const setupArrivalNs = Number((totalNs + inMax + outMax).toFixed(3));
+        const setupSlackNs = Number((setupReqNs - setupArrivalNs - setupUncNs).toFixed(3));
+
+        const holdReqNs = matchedMinDelay ? matchedMinDelay.valueNs : 0.0;
+        const fastHoldArrivalNs = Number((fastMinDataDelayNs + inMin + outMin).toFixed(3));
+        const holdSlackNs = Number(
+          (fastHoldArrivalNs - holdReqNs - HOLD_CLOCK_SKEW_NS + HOLD_CRPR_NS - holdUncNs).toFixed(3)
+        );
+
+        recordClockEndpoint(targetClk, setupArrivalNs, setupReqNs, pathObj, minPairRouteNs, {
+          setupSlackNs,
+          holdSlackNs,
+          ignoreSetup,
+          ignoreHold,
+          basePeriodNs
+        });
+
+        if (minPairRouteNs < globalMinIntraRouteNs) globalMinIntraRouteNs = minPairRouteNs;
+        if (minPairTotalNs < globalMinRegToRegDelayNs) globalMinRegToRegDelayNs = minPairTotalNs;
+
+        if (!ignoreSetup) {
+          if (
+            !bestConstrainedRegToReg ||
+            setupSlackNs < bestConstrainedRegToReg.slack ||
+            (setupSlackNs === bestConstrainedRegToReg.slack && setupArrivalNs > bestConstrainedRegToReg.arrivalNs)
+          ) {
+            bestConstrainedRegToReg = {
+              slack: setupSlackNs,
+              periodNs: basePeriodNs,
+              requirementNs: setupReqNs,
+              arrivalNs: setupArrivalNs,
+              path: pathObj
+            };
+          }
+        }
+      }
+
+      if (isSameClockReg && (!bestRegToReg || totalNs > bestRegToReg.totalPathNs)) {
+        bestRegToReg = pathObj;
+      }
+
       // Record unconstrained combinational / unclocked I/O or reg paths
-      if (!isConstrainedRegPath) {
+      if (!isConstrainedPath) {
         const uKey = `${sp.portName || sp.cellName}-->${nxt.portName || nxt.cellName}`;
         const prevU = unconstrainedMap.get(uKey);
         if (!prevU || totalNs > prevU.delayNs) {
@@ -2416,7 +3415,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
             source: sp.portName || sp.cellName,
             destination: nxt.portName || nxt.cellName,
             sourceClock: spClk || 'NONE',
-            destClock: pathObj.dstClock || 'NONE',
+            destClock: dstClk || 'NONE',
             delayNs: totalNs,
             logicDelayNs: totalLogic,
             routeDelayNs: totalRoute,
@@ -2431,7 +3430,47 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     }
   }
 
-  // Prefer constrained intra-clock reg-to-reg worst-slack path; fall back to any reg-to-reg or I/O path
+  // Ensure any XDC set_false_path / set_clock_groups rules that matched 0 data edges (e.g. async reset CLR) still appear in userIgnoredPaths
+  for (let i = 0; i < falsePathRules.length; i++) {
+    if (matchedFalsePathIndices.has(i)) continue;
+    const fp = falsePathRules[i];
+    const fromLabel = fp.from?.raw || '*';
+    const toLabel = fp.to?.raw || '*';
+    const throughLabel = fp.through?.length ? fp.through.map((t) => t.raw).join(' -> ') : '--';
+    const key = `rule_fp_${i}`;
+    userIgnoredPathsMap.set(key, {
+      name: `False Path ${userIgnoredPathsMap.size + 1}`,
+      source: fromLabel,
+      destination: toLabel,
+      from: fromLabel,
+      through: throughLabel,
+      to: toLabel,
+      sourceClock: '*',
+      destClock: '*',
+      delayNs: null,
+      exception: 'set_false_path'
+    });
+  }
+  for (let i = 0; i < clockGroupRules.length; i++) {
+    if (matchedClockGroupIndices.has(i)) continue;
+    const cg = clockGroupRules[i];
+    const fromLabel = cg.groups[0]?.join(' ') || '*';
+    const toLabel = cg.groups.slice(1).map((g) => g.join(' ')).join(' | ') || '*';
+    userIgnoredPathsMap.set(`rule_cg_${i}`, {
+      name: `Clock Group ${userIgnoredPathsMap.size + 1}`,
+      source: fromLabel,
+      destination: toLabel,
+      from: fromLabel,
+      through: '--',
+      to: toLabel,
+      sourceClock: fromLabel,
+      destClock: toLabel,
+      delayNs: null,
+      exception: `set_clock_groups -${cg.relation}`
+    });
+  }
+
+  // Prefer constrained worst-slack path; fall back to any reg-to-reg or I/O path
   const chosenPath = bestConstrainedRegToReg?.path || bestRegToReg || bestAnyPath;
   const primaryClkPeriod =
     Number(parsedXdc?.clocks?.[0]?.periodNs) > 0
@@ -2483,8 +3522,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     r.isCritical = criticalNetIds.has(r.netId);
   }
 
-  // Determine whether user-specified clock constraints exist
-  const xdcClocks = Array.isArray(parsedXdc?.clocks) ? parsedXdc.clocks : [];
+  // Determine whether user-specified clock / timing constraints exist
   const constrainedDomains = [...domainsMap.values()].filter((d) => d.constrained);
   const ffCells = cells.filter((c) => c.category === 'FF' || c.category === 'LATCH');
   const latchCells = cells.filter((c) => c.category === 'LATCH');
@@ -2493,7 +3531,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   const bufgCells = cells.filter((c) => c.category === 'BUFG');
   const inputIobs = cells.filter((c) => c.category === 'IOB' && c.direction !== 'output');
   const outputIobs = cells.filter((c) => c.category === 'IOB' && c.direction === 'output');
-  const hasClockConstraints = xdcClocks.length > 0 || constrainedDomains.length > 0;
+  const hasClockConstraints = xdcClocks.length > 0 || constrainedDomains.length > 0 || hasMaxDelayConstrainedPath;
 
   const formatHops = (hops) => {
     let cumH = 0;
@@ -2521,16 +3559,33 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   const intraClockPaths = [];
   const constrainedEndpointSet = new Set();
   let totalTns = 0;
+  let totalThs = 0;
   let totalIntraEndpoints = 0;
   let totalIntraFailing = 0;
+  let totalHoldEndpoints = 0;
+  let totalHoldFailing = 0;
   let minConstrainedWns = Infinity;
   let minConstrainedWhs = Infinity;
   let minConstrainedWpws = Infinity;
   const minPulseWidthNs = 0.5; // Artix-7 -1 FDRE/FDCE minimum clock pulse width (DS181)
-  const minRouteNs = Number.isFinite(globalMinIntraRouteNs) ? globalMinIntraRouteNs : routeDelayNs;
-  const rawWhs = Number((0.168 + Math.min(0.065, minRouteNs * 0.06)).toFixed(3));
+  const fallbackFastWhs = Number(
+    (Math.max(0.456 + 0.145, globalMinRegToRegDelayNs < Infinity ? globalMinRegToRegDelayNs - 0.095 : 0.61) * FAST_CORNER_SCALE - HOLD_CLOCK_SKEW_NS + HOLD_CRPR_NS).toFixed(3)
+  );
 
-  for (const dom of domainsMap.values()) {
+  // Include both declared clock domains and any synthetic 'MaxDelay' group
+  const summaryDomains = [...domainsMap.values()];
+  if (perClockWorst.has('MaxDelay') && !domainsMap.has('MaxDelay')) {
+    summaryDomains.push({
+      name: 'MaxDelay',
+      periodNs: perClockWorst.get('MaxDelay').periodNs,
+      frequencyMhz: Number((1000 / Math.max(0.01, perClockWorst.get('MaxDelay').periodNs)).toFixed(3)),
+      constrained: true,
+      loadFfCount: 0,
+      isVirtualMaxDelay: true
+    });
+  }
+
+  for (const dom of summaryDomains) {
     const rec = perClockWorst.get(dom.name);
     const worstNs = rec ? rec.worstTotalNs : 0;
 
@@ -2538,6 +3593,11 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     let failCount = 0;
     let clkTns = 0.0;
     let clkWns = null;
+
+    let holdEpCount = 0;
+    let holdFailCount = 0;
+    let clkThs = 0.0;
+    let clkWhs = null;
 
     if (rec && rec.endpointWorstSlack.size > 0) {
       epCount = rec.endpointWorstSlack.size;
@@ -2557,29 +3617,56 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
         clkWns = Number(domMinSlack.toFixed(3));
         clkTns = negSlackSum < 0 ? Number(negSlackSum.toFixed(3)) : 0.0;
       }
-    } else {
+    } else if (!dom.isVirtualMaxDelay && dom.loadFfCount > 0 && falsePathRules.length === 0) {
       epCount = dom.loadFfCount;
-      if (dom.constrained && dom.loadFfCount > 0) {
-        clkWns = Number((dom.periodNs - totalPathNs).toFixed(3));
+      if (dom.constrained) {
+        const { setupUncNs } = getClockUncertaintyForPath(dom.name, dom.name);
+        clkWns = Number((dom.periodNs - totalPathNs - setupUncNs).toFixed(3));
         failCount = clkWns < 0 ? Math.max(1, epCount) : 0;
         clkTns = clkWns < 0 ? Number((clkWns * failCount).toFixed(3)) : 0.0;
       }
     }
 
-    if (dom.constrained) {
-      totalTns += clkTns;
-      totalIntraEndpoints += epCount;
-      totalIntraFailing += failCount;
-      if (clkWns !== null && clkWns < minConstrainedWns) minConstrainedWns = clkWns;
+    if (rec && rec.endpointWorstHoldSlack.size > 0) {
+      holdEpCount = rec.endpointWorstHoldSlack.size;
+      let domMinHold = Infinity;
+      let negHoldSum = 0;
+      for (const epHold of rec.endpointWorstHoldSlack.values()) {
+        if (epHold < domMinHold) domMinHold = epHold;
+        if (epHold < 0) {
+          holdFailCount++;
+          negHoldSum += epHold;
+        }
+      }
+      rec.holdEndpoints = holdEpCount;
+      rec.holdFailingEndpoints = holdFailCount;
+      if (dom.constrained) {
+        clkWhs = Number(domMinHold.toFixed(3));
+        clkThs = negHoldSum < 0 ? Number(negHoldSum.toFixed(3)) : 0.0;
+      }
+    } else if (dom.constrained && !dom.isVirtualMaxDelay && dom.loadFfCount > 0 && falsePathRules.length === 0) {
+      holdEpCount = epCount;
+      const { holdUncNs } = getClockUncertaintyForPath(dom.name, dom.name);
+      clkWhs = Number((fallbackFastWhs - holdUncNs).toFixed(3));
+      holdFailCount = clkWhs < 0 ? Math.max(1, holdEpCount) : 0;
+      clkThs = clkWhs < 0 ? Number((clkWhs * holdFailCount).toFixed(3)) : 0.0;
     }
 
-    const domMinRouteNs = rec && Number.isFinite(rec.minRouteNs) ? rec.minRouteNs : minRouteNs;
-    const clkWhs = dom.constrained
-      ? Number((0.168 + Math.min(0.065, domMinRouteNs * 0.06)).toFixed(3))
-      : null;
-    if (clkWhs !== null && clkWhs < minConstrainedWhs) minConstrainedWhs = clkWhs;
+    if (dom.constrained) {
+      totalTns += clkTns;
+      totalThs += clkThs;
+      totalIntraEndpoints += epCount;
+      totalIntraFailing += failCount;
+      totalHoldEndpoints += holdEpCount;
+      totalHoldFailing += holdFailCount;
+      if (clkWns !== null && clkWns < minConstrainedWns) minConstrainedWns = clkWns;
+      if (clkWhs !== null && clkWhs < minConstrainedWhs) minConstrainedWhs = clkWhs;
+    }
 
-    const clkWpws = dom.constrained ? Number((dom.periodNs / 2 - minPulseWidthNs).toFixed(3)) : null;
+    const clkWpws =
+      dom.constrained && !dom.isVirtualMaxDelay
+        ? Number((dom.periodNs / 2 - minPulseWidthNs).toFixed(3))
+        : null;
     if (clkWpws !== null && clkWpws < minConstrainedWpws) minConstrainedWpws = clkWpws;
 
     const clkFmax = worstNs > 0 ? Number((1000 / worstNs).toFixed(2)) : Number((1000 / dom.periodNs).toFixed(2));
@@ -2593,6 +3680,7 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
         sourceClock: p.sourceClock,
         destClock: p.destClock,
         slackNs: p.slackNs,
+        holdSlackNs: p.holdSlackNs,
         delayNs: p.delayNs,
         logicDelayNs: p.logicDelayNs,
         routeDelayNs: p.routeDelayNs,
@@ -2609,12 +3697,14 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       wns: clkWns,
       tns: clkTns,
       whs: clkWhs,
-      ths: dom.constrained ? 0.0 : null,
+      ths: clkWhs !== null ? clkThs : null,
       wpws: clkWpws,
       tpws: clkWpws !== null ? (clkWpws < 0 ? clkWpws : 0.0) : null,
       fmaxMhz: clkFmax,
       endpoints: epCount,
       failingEndpoints: failCount,
+      holdEndpoints: holdEpCount,
+      holdFailingEndpoints: holdFailCount,
       setupPaths: sortedPaths
     });
   }
@@ -2646,30 +3736,51 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   let timingStatusText;
 
   if (hasClockConstraints) {
-    wns = Number.isFinite(minConstrainedWns)
-      ? minConstrainedWns
-      : Number((activeClockPeriodNs - totalPathNs).toFixed(3));
-    tns = wns < 0 ? Number((totalTns < 0 ? totalTns : wns).toFixed(3)) : 0.0;
-    setupTotalEndpoints = Math.max(1, totalIntraEndpoints || ffCells.length || outputIobs.length);
-    setupFailingEndpoints = wns < 0 ? Math.max(1, totalIntraFailing) : 0;
+    const allExcludedByFalsePath =
+      !Number.isFinite(minConstrainedWns) && totalIntraEndpoints === 0 && userIgnoredPathsMap.size > 0;
 
-    whs = Number.isFinite(minConstrainedWhs) ? minConstrainedWhs : rawWhs;
-    ths = whs < 0 ? Number(whs.toFixed(3)) : 0.0;
-    holdFailingEndpoints = whs < 0 ? 1 : 0;
-    holdTotalEndpoints = setupTotalEndpoints;
+    if (allExcludedByFalsePath) {
+      wns = Infinity;
+      tns = 0.0;
+      setupTotalEndpoints = 0;
+      setupFailingEndpoints = 0;
+      whs = Infinity;
+      ths = 0.0;
+      holdTotalEndpoints = 0;
+      holdFailingEndpoints = 0;
+    } else {
+      wns = Number.isFinite(minConstrainedWns)
+        ? minConstrainedWns
+        : Number((activeClockPeriodNs - totalPathNs).toFixed(3));
+      tns = wns < 0 ? Number((totalTns < 0 ? totalTns : wns).toFixed(3)) : 0.0;
+      setupTotalEndpoints = Math.max(1, totalIntraEndpoints || ffCells.length || outputIobs.length);
+      setupFailingEndpoints = wns < 0 ? Math.max(1, totalIntraFailing) : 0;
 
-    wpws = Number.isFinite(minConstrainedWpws)
-      ? minConstrainedWpws
-      : Number((activeClockPeriodNs / 2 - minPulseWidthNs).toFixed(3));
-    tpws = wpws < 0 ? Number(wpws.toFixed(3)) : 0.0;
-    pulseWidthFailingEndpoints = wpws < 0 ? 1 : 0;
-    const clockBufferOrRootCount = bufgCells.length > 0 ? bufgCells.length : Math.max(1, xdcClocks.length);
-    pulseWidthTotalEndpoints = Math.max(
-      1,
-      ffCells.length + bramCells.length + dspCells.length + clockBufferOrRootCount
-    );
+      whs = Number.isFinite(minConstrainedWhs) ? minConstrainedWhs : fallbackFastWhs;
+      ths = whs < 0 ? Number((totalThs < 0 ? totalThs : whs).toFixed(3)) : 0.0;
+      holdFailingEndpoints = whs < 0 ? Math.max(1, totalHoldFailing) : 0;
+      holdTotalEndpoints = totalHoldEndpoints > 0 ? totalHoldEndpoints : setupTotalEndpoints;
+    }
 
-    met = wns >= 0 && whs >= 0 && wpws >= 0;
+    if (xdcClocks.length > 0 || constrainedDomains.length > 0) {
+      wpws = Number.isFinite(minConstrainedWpws)
+        ? minConstrainedWpws
+        : Number((activeClockPeriodNs / 2 - minPulseWidthNs).toFixed(3));
+      tpws = wpws < 0 ? Number(wpws.toFixed(3)) : 0.0;
+      pulseWidthFailingEndpoints = wpws < 0 ? 1 : 0;
+      const clockBufferOrRootCount = bufgCells.length > 0 ? bufgCells.length : Math.max(1, xdcClocks.length);
+      pulseWidthTotalEndpoints = Math.max(
+        1,
+        ffCells.length + bramCells.length + dspCells.length + clockBufferOrRootCount
+      );
+    } else {
+      wpws = null;
+      tpws = null;
+      pulseWidthFailingEndpoints = null;
+      pulseWidthTotalEndpoints = null;
+    }
+
+    met = (wns === Infinity || wns >= 0) && (whs === Infinity || whs >= 0) && (wpws === null || wpws >= 0);
     timingStatusText = met
       ? 'All user specified timing constraints are met.'
       : 'Timing constraints are NOT met.';
@@ -2695,10 +3806,6 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   }
 
   // Build Vivado check_timing structured categories
-  const { clockNetworks, exceptions } = clockAnalysis;
-  const clockPortNames = new Set(
-    [...xdcClocks.map((c) => c.port), ...clockNetworks.allClocks.map((c) => c.portName)].filter(Boolean)
-  );
   const unclockedFfItems = [];
   const unconstrainedInternalEndpointItems = [];
   for (const ff of ffCells) {
@@ -2711,12 +3818,50 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       unconstrainedInternalEndpointItems.push(`${ff.cellName}/D`);
     }
   }
-  const noInputDelayItems = hasClockConstraints && !exceptions.hasInputDelay
-    ? inputIobs.map((c) => c.portName || c.cellName).filter((nm) => !clockPortNames.has(nm))
-    : [];
-  const noOutputDelayItems = hasClockConstraints && !exceptions.hasOutputDelay
-    ? outputIobs.map((c) => c.portName || c.cellName)
-    : [];
+
+  const noInputDelayItems = [];
+  const partialInputDelayItems = [];
+  if (hasClockConstraints) {
+    for (const c of inputIobs) {
+      const nm = c.portName || c.cellName;
+      if (clockPortNames.has(nm)) continue;
+      if (inputDelayRules.length === 0) {
+        noInputDelayItems.push(nm);
+      } else {
+        const byClk = resolvePortDelayByClock(inputDelayRules, nm, false);
+        if (byClk.size === 0) {
+          noInputDelayItems.push(nm);
+        } else {
+          const vals = [...byClk.values()];
+          const hasMax = vals.some((v) => v.hasMax);
+          const hasMin = vals.some((v) => v.hasMin);
+          if (hasMax !== hasMin) partialInputDelayItems.push(nm);
+        }
+      }
+    }
+  }
+
+  const noOutputDelayItems = [];
+  const partialOutputDelayItems = [];
+  if (hasClockConstraints) {
+    for (const c of outputIobs) {
+      const nm = c.portName || c.cellName;
+      if (outputDelayRules.length === 0) {
+        noOutputDelayItems.push(nm);
+      } else {
+        const byClk = resolvePortDelayByClock(outputDelayRules, nm, false);
+        if (byClk.size === 0) {
+          noOutputDelayItems.push(nm);
+        } else {
+          const vals = [...byClk.values()];
+          const hasMax = vals.some((v) => v.hasMax);
+          const hasMin = vals.some((v) => v.hasMin);
+          if (hasMax !== hasMin) partialOutputDelayItems.push(nm);
+        }
+      }
+    }
+  }
+
   const unconstrainedGenClks = clockNetworks.generatedClocks
     .filter((c) => !c.constrained)
     .map((c) => c.name);
@@ -2798,18 +3943,18 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     {
       id: 'partial_input_delay',
       label: 'partial_input_delay',
-      count: 0,
-      severity: 'LOW',
+      count: partialInputDelayItems.length,
+      severity: partialInputDelayItems.length > 0 ? 'MEDIUM' : 'LOW',
       description: 'Input ports with only min or max delay specified',
-      items: []
+      items: partialInputDelayItems.slice(0, 64)
     },
     {
       id: 'partial_output_delay',
       label: 'partial_output_delay',
-      count: 0,
-      severity: 'LOW',
+      count: partialOutputDelayItems.length,
+      severity: partialOutputDelayItems.length > 0 ? 'MEDIUM' : 'LOW',
       description: 'Output ports with only min or max delay specified',
-      items: []
+      items: partialOutputDelayItems.slice(0, 64)
     },
     {
       id: 'latch_loops',
@@ -2838,6 +3983,24 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
       steps: formatHops(p.hops)
     }));
 
+  const userIgnoredPaths = [...userIgnoredPathsMap.values()];
+  const otherPathGroups = [
+    ...multicycleRules.map((mc, idx) => ({
+      name: `Multicycle ${idx + 1}`,
+      group: `multicycle (${mc.multiplier}x ${mc.mode})`,
+      from: mc.from?.raw || '*',
+      to: mc.to?.raw || '*',
+      cycles: mc.multiplier
+    })),
+    ...maxDelayRules.map((md, idx) => ({
+      name: `MaxDelay ${idx + 1}`,
+      group: `set_max_delay (${md.valueNs} ns${md.datapathOnly ? ' -datapath_only' : ''})`,
+      from: md.from?.raw || '*',
+      to: md.to?.raw || '*',
+      valueNs: md.valueNs
+    }))
+  ];
+
   const fmaxMhz = totalPathNs > 0 ? Number((1000 / Math.max(0.8, totalPathNs)).toFixed(2)) : 500.0;
   const logicLevels = chosenPath
     ? chosenPath.hops.filter((h) => h.cell.category !== 'IOB' && h.cell.category !== 'FF' && h.cell.category !== 'LATCH').length
@@ -2846,7 +4009,9 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
   return {
     hasClockConstraints,
     timingStatusText,
+    corners,
     clockPeriodNs: activeClockPeriodNs,
+    requirementNs: bestConstrainedRegToReg?.requirementNs ?? activeClockPeriodNs,
     targetClockMhz: Number((1000 / activeClockPeriodNs).toFixed(3)),
     wns,
     tns,
@@ -2872,6 +4037,8 @@ function computePostRouteTiming(optData, placeData, routes, clockAnalysis, parse
     intraClockPaths,
     checkTiming,
     unconstrainedPaths,
+    userIgnoredPaths,
+    otherPathGroups,
     criticalPath,
     criticalCellNames: [...criticalCellNames],
     criticalNetIds: [...criticalNetIds]
@@ -2974,6 +4141,38 @@ function computeMethodologyDiagnostics(optData, placeData, clockAnalysis, timing
       description: `${autoPlacedIobCount} top-level port(s) lack PACKAGE_PIN constraints in XDC and were temporarily auto-placed during place_design (${autoPorts.slice(0, 6).join(', ')}${autoPorts.length > 6 ? ', ...' : ''}).`,
       objects: autoPorts.slice(0, 12)
     });
+  }
+
+  // Apply XDC create_waiver rules so waived methodology findings no longer count as active violations
+  const waivers = Array.isArray(parsedXdc?.waivers) ? parsedXdc.waivers : [];
+  if (waivers.length > 0) {
+    for (const diag of diagnostics) {
+      const diagIdUpper = String(diag.id || diag.rule || '').trim().toUpperCase();
+      const matchedWaiver = waivers.find((w) => {
+        const wIdUpper = String(w.id || '').trim().toUpperCase();
+        if (!wIdUpper) return false;
+        const idMatches =
+          diagIdUpper === wIdUpper ||
+          diagIdUpper.endsWith(` ${wIdUpper}`) ||
+          diagIdUpper.endsWith(wIdUpper);
+        if (!idMatches) return false;
+        if (Array.isArray(w.objects) && w.objects.length > 0) {
+          const objs = Array.isArray(diag.objects) ? diag.objects : [];
+          return w.objects.some((pat) => {
+            if (pat === '*') return true;
+            if (objs.some((o) => matchGlobPattern(pat, String(o), true))) return true;
+            return String(diag.description || '').includes(pat);
+          });
+        }
+        return true;
+      });
+      if (matchedWaiver) {
+        diag.waived = true;
+        diag.waiverDesc = matchedWaiver.description || `Waived via create_waiver -id ${matchedWaiver.id}`;
+        diag.originalSeverity = diag.severity;
+        diag.severity = 'WAIVED';
+      }
+    }
   }
 
   return diagnostics;
@@ -3151,10 +4350,160 @@ function computeDetailedUtilization(optData, placeData) {
   };
 }
 
-function computePostRoutePower(utilization, routes, timing, clockAnalysis, autoPlacedIobCount) {
+export function computeVcdSwitchingActivity(vcdText = '', clockPeriodNs = 10.0) {
+  const raw = String(vcdText || '');
+  if (!raw.trim()) return null;
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const varsById = new Map(); // id -> { id, name, width, isClock }
+  const prevValById = new Map();
+  const transitionsById = new Map();
+
+  let inDefs = true;
+  let currentTime = null;
+  let firstTime = null;
+  let lastTime = null;
+  let timeSteps = 0;
+
+  const countBitFlips = (prev, next, width) => {
+    if (prev === undefined) return 0;
+    if (prev === next) return 0;
+    if (width <= 1) {
+      return (prev === '0' && next === '1') || (prev === '1' && next === '0') ? 1 : 0;
+    }
+    const maxLen = Math.max(prev.length, next.length, width);
+    const pPad = prev.padStart(maxLen, prev[0] === '1' ? '0' : (prev[0] || '0'));
+    const nPad = next.padStart(maxLen, next[0] === '1' ? '0' : (next[0] || '0'));
+    let flips = 0;
+    for (let i = 0; i < maxLen; i++) {
+      if ((pPad[i] === '0' && nPad[i] === '1') || (pPad[i] === '1' && nPad[i] === '0')) {
+        flips++;
+      }
+    }
+    return flips;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (inDefs) {
+      if (line.startsWith('$var')) {
+        const m = line.match(/^\$var\s+\S+\s+(\d+)\s+(\S+)\s+(\S+)/);
+        if (m) {
+          const width = Math.max(1, Number(m[1]) || 1);
+          const id = m[2];
+          const name = m[3];
+          if (!varsById.has(id)) {
+            varsById.set(id, {
+              id,
+              name,
+              width,
+              isClock: width === 1 && /(^|_)clk($|_|\d)|clock/i.test(name)
+            });
+            transitionsById.set(id, 0);
+          }
+        }
+      } else if (line.includes('$enddefinitions')) {
+        inDefs = false;
+      }
+      continue;
+    }
+
+    if (line.startsWith('$')) continue;
+    if (line.startsWith('#')) {
+      const t = Number(line.slice(1));
+      if (Number.isFinite(t)) {
+        currentTime = t;
+        if (firstTime === null) firstTime = t;
+        lastTime = t;
+        timeSteps++;
+      }
+      continue;
+    }
+
+    if (line[0] === 'b' || line[0] === 'B') {
+      const spaceIdx = line.search(/\s+/);
+      if (spaceIdx > 1) {
+        const val = line.slice(1, spaceIdx).toLowerCase();
+        const id = line.slice(spaceIdx).trim();
+        const meta = varsById.get(id);
+        if (meta) {
+          const flips = countBitFlips(prevValById.get(id), val, meta.width);
+          if (flips > 0) transitionsById.set(id, (transitionsById.get(id) || 0) + flips);
+          prevValById.set(id, val);
+        }
+      }
+    } else if (line[0] === '0' || line[0] === '1' || line[0] === 'x' || line[0] === 'X' || line[0] === 'z' || line[0] === 'Z') {
+      const val = line[0].toLowerCase();
+      const id = line.slice(1).trim();
+      const meta = varsById.get(id);
+      if (meta) {
+        const flips = countBitFlips(prevValById.get(id), val, 1);
+        if (flips > 0) transitionsById.set(id, (transitionsById.get(id) || 0) + flips);
+        prevValById.set(id, val);
+      }
+    }
+  }
+
+  if (varsById.size === 0) return null;
+
+  let maxClkTransitions = 0;
+  let totalTransitions = 0;
+  let nonClockTransitions = 0;
+  let totalBits = 0;
+  let nonClockBits = 0;
+
+  for (const [id, meta] of varsById.entries()) {
+    const tr = transitionsById.get(id) || 0;
+    totalTransitions += tr;
+    totalBits += meta.width;
+    if (meta.isClock) {
+      if (tr > maxClkTransitions) maxClkTransitions = tr;
+    } else {
+      nonClockTransitions += tr;
+      nonClockBits += meta.width;
+    }
+  }
+
+  let cycles = 1;
+  if (maxClkTransitions >= 2) {
+    cycles = Math.max(1, maxClkTransitions / 2);
+  } else if (firstTime !== null && lastTime !== null && lastTime > firstTime) {
+    cycles = Math.max(1, (lastTime - firstTime) / Math.max(1, clockPeriodNs));
+  } else {
+    cycles = Math.max(1, timeSteps - 1);
+  }
+
+  const effectiveBits = nonClockBits > 0 ? nonClockBits : Math.max(1, totalBits);
+  const effectiveTransitions = nonClockBits > 0 ? nonClockTransitions : totalTransitions;
+  const rawToggleRatePct = (effectiveTransitions / (effectiveBits * cycles)) * 100;
+  const measuredToggleRatePct = Number(Math.max(0.1, Math.min(100.0, rawToggleRatePct)).toFixed(2));
+  const activityFactor = Number(Math.max(0.1, Math.min(6.0, measuredToggleRatePct / 12.5)).toFixed(3));
+
+  return {
+    signalCount: varsById.size,
+    totalBits,
+    totalTransitions,
+    cycles: Number(cycles.toFixed(2)),
+    measuredToggleRatePct,
+    activityFactor
+  };
+}
+
+function computePostRoutePower(utilization, routes, timing, clockAnalysis, autoPlacedIobCount, vcdText = '') {
   const targetMhz = Number(timing?.targetClockMhz || BASYS3_PART.clockMhz || 100);
   const freqScale = Math.max(0.1, targetMhz / 100);
   const totalWire = routes.reduce((acc, r) => acc + (r.manhattanDist || 0), 0);
+
+  const vcdStats = vcdText && String(vcdText).trim()
+    ? computeVcdSwitchingActivity(vcdText, Number(timing?.clockPeriodNs || 10.0))
+    : null;
+  const activityFactor = vcdStats ? vcdStats.activityFactor : 1.0;
+  const activitySource = vcdStats
+    ? 'Simulation VCD Switching Activity'
+    : 'Vectorless Default (12.5%)';
+  const measuredToggleRatePct = vcdStats ? vcdStats.measuredToggleRatePct : 12.5;
 
   // Authentic Artix-7 xc7a35t-1 quiescent + dynamic power model (Watts)
   const staticW = 0.072;
@@ -3168,14 +4517,24 @@ function computePostRoutePower(utilization, routes, timing, clockAnalysis, autoP
     ).toFixed(4)
   );
   const logicW = Number(
-    ((utilization.sliceLuts * 0.000042 + utilization.carry4 * 0.000028 + (utilization.f7Muxes + utilization.f8Muxes) * 0.000018) * freqScale).toFixed(4)
+    (
+      (utilization.sliceLuts * 0.000042 +
+        utilization.carry4 * 0.000028 +
+        (utilization.f7Muxes + utilization.f8Muxes) * 0.000018) *
+      freqScale *
+      activityFactor
+    ).toFixed(4)
   );
   const signalsW = Number(
-    ((totalWire * 0.00000045 + (utilization.sliceLuts + utilization.sliceRegisters) * 0.000016) * freqScale).toFixed(4)
+    (
+      (totalWire * 0.00000045 + (utilization.sliceLuts + utilization.sliceRegisters) * 0.000016) *
+      freqScale *
+      activityFactor
+    ).toFixed(4)
   );
-  const bramW = Number((utilization.bramTile * 0.0075 * freqScale).toFixed(4));
-  const dspW = Number((utilization.dsp * 0.0042 * freqScale).toFixed(4));
-  const ioW = Number((utilization.bondedIob * 0.00115).toFixed(4));
+  const bramW = Number((utilization.bramTile * 0.0075 * freqScale * (vcdStats ? Math.max(0.5, activityFactor * 0.6 + 0.4) : 1.0)).toFixed(4));
+  const dspW = Number((utilization.dsp * 0.0042 * freqScale * (vcdStats ? Math.max(0.5, activityFactor * 0.6 + 0.4) : 1.0)).toFixed(4));
+  const ioW = Number((utilization.bondedIob * 0.00115 * activityFactor).toFixed(4));
 
   const dynamicW = Number((clocksW + signalsW + logicW + ioW + bramW + dspW).toFixed(4));
   const totalW = Number((staticW + dynamicW).toFixed(4));
@@ -3185,8 +4544,11 @@ function computePostRoutePower(utilization, routes, timing, clockAnalysis, autoP
   const maxJunctionC = 85.0;
   const junctionTempC = Number((ambientC + totalW * 4.8).toFixed(1));
   const thermalMarginC = Number((maxJunctionC - junctionTempC).toFixed(1));
-  const confidence =
-    autoPlacedIobCount > 0 || clockAnalysis.clockNetworks.unconstrainedClocks.length > 0 ? 'Low' : 'Medium';
+  const confidence = vcdStats
+    ? 'High'
+    : autoPlacedIobCount > 0 || clockAnalysis.clockNetworks.unconstrainedClocks.length > 0
+      ? 'Low'
+      : 'Medium';
 
   return {
     totalW,
@@ -3202,13 +4564,17 @@ function computePostRoutePower(utilization, routes, timing, clockAnalysis, autoP
     thermalMarginC,
     ambientTempC: ambientC,
     maxJunctionTempC: maxJunctionC,
-    confidence
+    confidence,
+    activitySource,
+    measuredToggleRatePct,
+    ...(vcdStats ? { vcdStats } : {})
   };
 }
 
-function buildImplementationLog({ optData, placeData, routes, timing, clockAnalysis, methodology, utilization, power, durationMs }) {
+function buildImplementationLog({ optData, placeData, physOpt, routes, timing, clockAnalysis, methodology, utilization, power, durationMs }) {
   const lines = [];
   const totalWire = Math.round(routes.reduce((a, r) => a + r.manhattanDist, 0));
+  const fmtLogSlack = (v) => (v === null || v === undefined ? 'NA' : Number.isFinite(v) ? v.toFixed(3) : 'inf');
 
   lines.push(`#-----------------------------------------------------------`);
   lines.push(`# Vivado v2025.2 (WEBverilog.FPGA Artix-7 Implementation Engine)`);
@@ -3225,6 +4591,14 @@ function buildImplementationLog({ optData, placeData, routes, timing, clockAnaly
   lines.push(`Command: place_design`);
   lines.push(`INFO: [Place 30-611] Multithreading enabled for place_design using Artix-7 xc7a35t die model.`);
   lines.push(`INFO: [Place 30-101] I/O Placement: ${placeData.constrainedIobCount} constrained Basys 3 pin(s), ${placeData.autoPlacedIobCount} temporarily auto-placed port(s).`);
+  if (placeData.pblocks && placeData.pblocks.length > 0) {
+    for (const pb of placeData.pblocks) {
+      const bStr = pb.sliceBounds
+        ? `SLICE_X${pb.sliceBounds.x0}Y${pb.sliceBounds.y0}:SLICE_X${pb.sliceBounds.x1}Y${pb.sliceBounds.y1}`
+        : 'unbounded';
+      lines.push(`INFO: [Place 30-420] Pblock '${pb.name}' constrained ${pb.placedCellCount} cell(s) within ${bStr}.`);
+    }
+  }
   for (const w of placeData.warnings) {
     lines.push(`WARNING: [${w.id}] ${w.message}`);
   }
@@ -3233,6 +4607,18 @@ function buildImplementationLog({ optData, placeData, routes, timing, clockAnaly
   lines.push(`place_design completed successfully.`);
   lines.push(``);
 
+  if (physOpt && physOpt.ran) {
+    lines.push(`Command: phys_opt_design`);
+    lines.push(`INFO: [Physopt 32-619] Strategy '${physOpt.strategy}' | Pre-Physopt Estimated WNS=${fmtLogSlack(physOpt.wnsBefore)} ns.`);
+    lines.push(`INFO: [Physopt 32-662] Analyzed ${physOpt.highFanoutNetsFound} high-fanout net(s) and ${physOpt.criticalCellsAnalyzed} critical-path cell(s); relocated ${physOpt.cellsMoved} fabric cell(s) to reduce Manhattan wirelength.`);
+    lines.push(`INFO: [Physopt 32-702] Post-Physopt Timing Summary | WNS=${fmtLogSlack(physOpt.wnsAfter)} ns (delta: ${physOpt.deltaWnsNs >= 0 ? '+' : ''}${physOpt.deltaWnsNs.toFixed(3)} ns).`);
+    if (physOpt.postRouteRan) {
+      lines.push(`INFO: [Physopt 32-775] Post-route phys_opt_design refinement pass completed.`);
+    }
+    lines.push(`phys_opt_design completed successfully.`);
+    lines.push(``);
+  }
+
   lines.push(`Command: route_design`);
   lines.push(`INFO: [Route 35-254] Multithreading enabled for route_design.`);
   lines.push(`INFO: [Route 35-328] Estimated wirelength: ${totalWire} die units across ${routes.length} routed net(s).`);
@@ -3240,12 +4626,14 @@ function buildImplementationLog({ optData, placeData, routes, timing, clockAnaly
   lines.push(`route_design completed successfully.`);
   lines.push(``);
 
-  const fmtLogSlack = (v) => (v === null || v === undefined ? 'NA' : Number.isFinite(v) ? v.toFixed(3) : 'inf');
   lines.push(`Command: report_timing_summary`);
-  lines.push(`  Design Timing Summary (${timing.pathType}):`);
+  lines.push(`  Design Timing Summary (${timing.pathType} | Multi-Corner: Slow 0.95V/85C Setup, Fast 1.05V/0C Hold):`);
   lines.push(`  WNS(ns): ${fmtLogSlack(timing.wns)} | TNS(ns): ${fmtLogSlack(timing.tns)} | WHS(ns): ${fmtLogSlack(timing.whs)} | THS(ns): ${fmtLogSlack(timing.ths)} | WPWS(ns): ${fmtLogSlack(timing.wpws)} | TPWS(ns): ${fmtLogSlack(timing.tpws)}`);
   lines.push(`  Target Clock: ${timing.targetClockMhz} MHz (${timing.clockPeriodNs} ns) | Est. Fmax: ${timing.fmaxMhz} MHz`);
   lines.push(`  Critical Path: ${timing.totalPathNs.toFixed(3)} ns (Logic: ${timing.logicDelayNs.toFixed(3)} ns, Route: ${timing.routeDelayNs.toFixed(3)} ns, Levels: ${timing.logicLevels})`);
+  if (timing.userIgnoredPaths && timing.userIgnoredPaths.length > 0) {
+    lines.push(`  User Ignored Paths: ${timing.userIgnoredPaths.length} path(s) excluded via set_false_path / set_clock_groups.`);
+  }
   lines.push(`  Status: ${timing.timingStatusText || (timing.met ? 'All user specified timing constraints are met.' : 'Timing constraints are NOT met.')}`);
   lines.push(``);
 
@@ -3261,16 +4649,22 @@ function buildImplementationLog({ optData, placeData, routes, timing, clockAnaly
   lines.push(``);
 
   lines.push(`Command: report_methodology`);
-  if (methodology.length === 0) {
+  const activeMeth = methodology.filter((m) => !m.waived);
+  const waivedMeth = methodology.filter((m) => m.waived);
+  if (activeMeth.length === 0 && waivedMeth.length === 0) {
     lines.push(`  0 methodology violations found.`);
   } else {
-    for (const m of methodology) {
+    for (const m of activeMeth) {
       lines.push(`${m.severity}: [${m.id}] ${m.description}`);
+    }
+    for (const m of waivedMeth) {
+      lines.push(`INFO: [WAIVED ${m.id}] ${m.description} (Waiver: ${m.waiverDesc})`);
     }
   }
   lines.push(``);
 
   lines.push(`Command: report_power`);
+  lines.push(`  Activity Source: ${power.activitySource} (Toggle Rate: ${power.measuredToggleRatePct}%)`);
   lines.push(`  Total On-Chip Power: ${power.totalW.toFixed(4)} W (Dynamic: ${power.dynamicW.toFixed(4)} W, Static: ${power.staticW.toFixed(4)} W)`);
   lines.push(`  Breakdown: Clocks=${power.clocksW}W, Signals=${power.signalsW}W, Logic=${power.logicW}W, IO=${power.ioW}W, BRAM=${power.bramW}W, DSP=${power.dspW}W`);
   lines.push(`  Junction Temp: ${power.junctionTempC} C | Thermal Margin: ${power.thermalMarginC} C | Confidence: ${power.confidence}`);
@@ -3290,7 +4684,10 @@ export function runArtix7Implementation({
   topPorts = null,
   xdcText = '',
   parsedXdc = null,
-  synthesisResult = null
+  synthesisResult = null,
+  settings = null,
+  pblocks = null,
+  vcdText = ''
 } = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -3305,61 +4702,96 @@ export function runArtix7Implementation({
     topPorts: resolvedPorts
   });
 
-  // Parse XDC if not pre-parsed
-  const resolvedParsedXdc = parsedXdc || parseXdc(xdcText || '', optData.topPorts);
+  // Parse XDC if not pre-parsed (or if caller passed an older parsedXdc without v2025.5 fields)
+  const resolvedParsedXdc =
+    parsedXdc && Array.isArray(parsedXdc.generatedClocks)
+      ? parsedXdc
+      : xdcText
+        ? parseXdc(xdcText, optData.topPorts)
+        : parsedXdc || parseXdc('', optData.topPorts);
 
-  // Stage 2: place_design
-  const placeData = stage2PlaceDesign(optData, resolvedParsedXdc);
+  // Stage 2: place_design (with optional Pblock floorplan constraints)
+  const placeData = stage2PlaceDesign(optData, resolvedParsedXdc, pblocks);
 
   // Clock Networks & CDC analysis
   const clockAnalysis = analyzeClockNetworksAndCdc(optData, placeData, resolvedParsedXdc, xdcText || '');
 
-  // Stage 3: route_design — Manhattan orthogonal routes for all signal nets
-  const routes = [];
-  for (const net of optData.nets) {
-    if (!net.driver) continue;
-    const drvPlace = placeData.placementByCell.get(net.driver.cellName);
-    if (!drvPlace) continue;
+  // Optional Stage 2.5: phys_opt_design (triggered by settings.implementation.physOpt or Performance_/Flow_RunPhysOpt strategy)
+  const implSettings = settings?.implementation || settings || {};
+  const implStrategy = String(implSettings.strategy || 'Vivado Implementation Defaults');
+  const shouldRunPhysOpt =
+    Boolean(implSettings.physOpt) ||
+    /^(Performance_|Flow_RunPhysOpt)/i.test(implStrategy);
+  const shouldRunPostRoutePhysOpt =
+    Boolean(implSettings.postRoutePhysOpt) ||
+    /PostRoutePhysOpt/i.test(implStrategy);
 
-    const sinkPlaces = [];
-    const sinkCellNames = [];
-    for (const s of net.sinks) {
-      const sp = placeData.placementByCell.get(s.cellName);
-      if (sp && s.cellName !== net.driver.cellName) {
-        sinkPlaces.push(sp);
-        sinkCellNames.push(s.cellName);
-      }
-    }
-    if (sinkPlaces.length === 0) continue;
+  let physOpt = {
+    ran: false,
+    strategy: implStrategy,
+    cellsMoved: 0,
+    highFanoutNetsFound: 0,
+    criticalCellsAnalyzed: 0,
+    wnsBefore: null,
+    wnsAfter: null,
+    deltaWnsNs: 0,
+    postRouteRan: false
+  };
 
-    const isClock = clockAnalysis.clockNetIds.has(net.netId) || drvPlace.category === 'BUFG';
-    const routed = routeManhattanNet(drvPlace, sinkPlaces, net.netId, isClock);
-    routes.push({
-      netName: net.netName,
-      netId: net.netId,
-      isClock,
-      isCritical: false,
-      driverCell: net.driver.cellName,
-      driverLoc: drvPlace.loc,
-      sinkCells: sinkCellNames,
-      sinkCount: sinkCellNames.length,
-      manhattanDist: routed.manhattanDist,
-      routeDelayNs: routed.routeDelayNs,
-      segments: routed.segments
+  if (shouldRunPhysOpt) {
+    const preOpt = runPhysOptDesign(optData, placeData, clockAnalysis, resolvedParsedXdc, synthesisResult, {
+      strategy: implStrategy,
+      isPostRoute: false
     });
+    physOpt = {
+      ...physOpt,
+      ...preOpt,
+      wnsAfter: null,
+      deltaWnsNs: 0
+    };
   }
 
-  // Post-Route Static Timing Analysis
-  const timing = computePostRouteTiming(optData, placeData, routes, clockAnalysis, resolvedParsedXdc, synthesisResult);
+  // Stage 3: route_design — Manhattan orthogonal routes for all signal nets
+  let routes = routeAllNets(optData, placeData, clockAnalysis);
+
+  // Post-Route Static Timing Analysis (Multi-Corner: Slow Setup + Fast Hold)
+  let timing = computePostRouteTiming(optData, placeData, routes, clockAnalysis, resolvedParsedXdc, synthesisResult);
+
+  if (physOpt.ran) {
+    if (shouldRunPostRoutePhysOpt) {
+      const postOpt = runPhysOptDesign(optData, placeData, clockAnalysis, resolvedParsedXdc, synthesisResult, {
+        strategy: implStrategy,
+        isPostRoute: true
+      });
+      physOpt.cellsMoved += postOpt.cellsMoved;
+      physOpt.postRouteRan = true;
+      if (postOpt.cellsMoved > 0) {
+        routes = routeAllNets(optData, placeData, clockAnalysis);
+        timing = computePostRouteTiming(optData, placeData, routes, clockAnalysis, resolvedParsedXdc, synthesisResult);
+      }
+    }
+    physOpt.wnsAfter = timing.wns;
+    physOpt.deltaWnsNs =
+      Number.isFinite(physOpt.wnsBefore) && Number.isFinite(physOpt.wnsAfter)
+        ? Number((physOpt.wnsAfter - physOpt.wnsBefore).toFixed(3))
+        : 0;
+  }
 
   // Detailed Artix-7 Utilization
   const utilization = computeDetailedUtilization(optData, placeData);
 
-  // Methodology Diagnostics
+  // Methodology Diagnostics (with create_waiver support)
   const methodology = computeMethodologyDiagnostics(optData, placeData, clockAnalysis, timing, resolvedParsedXdc);
 
-  // Artix-7 Power Report
-  const power = computePostRoutePower(utilization, routes, timing, clockAnalysis, placeData.autoPlacedIobCount);
+  // Artix-7 Power Report (with optional VCD switching activity)
+  const power = computePostRoutePower(
+    utilization,
+    routes,
+    timing,
+    clockAnalysis,
+    placeData.autoPlacedIobCount,
+    vcdText
+  );
 
   const durationMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0));
 
@@ -3367,6 +4799,7 @@ export function runArtix7Implementation({
   const logLines = buildImplementationLog({
     optData,
     placeData,
+    physOpt,
     routes,
     timing,
     clockAnalysis,
@@ -3386,15 +4819,17 @@ export function runArtix7Implementation({
 
   const warnings = [...unloadedPortWarnings, ...(placeData.warnings || [])];
 
-  // Aggregate messages for IDE Messages tab
+  // Aggregate messages for IDE Messages tab (waived methodology items reported as INFO so they don't count as active violations)
   const messages = [
     ...warnings,
     ...methodology.map((m) => ({
       id: m.id,
       code: m.id,
-      severity: m.severity,
+      severity: m.waived ? 'INFO' : m.severity,
+      waived: Boolean(m.waived),
+      waiverDesc: m.waiverDesc || undefined,
       category: 'Methodology',
-      message: m.description
+      message: m.waived ? `[WAIVED] ${m.description} (${m.waiverDesc})` : m.description
     }))
   ];
 
@@ -3420,6 +4855,18 @@ export function runArtix7Implementation({
         constrainedIobs: placeData.constrainedIobCount,
         autoPlacedIobs: placeData.autoPlacedIobCount
       },
+      ...(physOpt.ran
+        ? {
+            phys_opt_design: {
+              ok: true,
+              strategy: physOpt.strategy,
+              cellsMoved: physOpt.cellsMoved,
+              wnsBefore: physOpt.wnsBefore,
+              wnsAfter: physOpt.wnsAfter,
+              deltaWnsNs: physOpt.deltaWnsNs
+            }
+          }
+        : {}),
       route_design: {
         ok: true,
         routedNets: routes.length,
@@ -3427,6 +4874,8 @@ export function runArtix7Implementation({
         totalWirelength: Number(routes.reduce((a, r) => a + r.manhattanDist, 0).toFixed(1))
       }
     },
+    physOpt,
+    pblocks: placeData.pblocks || [],
     placements: placeData.placements,
     cellPlacementsByName: placeData.cellPlacementsByName,
     routes,
@@ -3434,6 +4883,8 @@ export function runArtix7Implementation({
     clockNetworks: clockAnalysis.clockNetworks,
     clockInteraction: clockAnalysis.clockInteraction,
     methodology,
+    activeMethodologyCount: methodology.filter((m) => !m.waived).length,
+    waivedMethodologyCount: methodology.filter((m) => m.waived).length,
     utilization,
     power,
     warnings,

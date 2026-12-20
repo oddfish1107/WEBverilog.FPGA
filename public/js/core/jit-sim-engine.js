@@ -354,6 +354,76 @@ function parseSequentialCell(type, mapBits, params) {
     return { kind: 'dff', bits: [ff] };
   }
 
+  if (type === 'ODDR') {
+    const invC = parseParamInt(params.IS_C_INVERTED, 0) & 1;
+    const invD1 = parseParamInt(params.IS_D1_INVERTED, 0) & 1;
+    const initVal = parseParamInt(params.INIT, 0) & 1;
+    const rNet = get1('R', 0);
+    const sNet = get1('S', 0);
+    const ff = {
+      c: get1('C'),
+      d: get1('D1'),
+      dInv: invD1,
+      e: get1('CE', 1),
+      enPol: 1,
+      q: get1('Q'),
+      clkPol: invC ? 0 : 1,
+      init: initVal,
+    };
+    if (rNet >= 2 || rNet === 1) {
+      ff.r = rNet;
+      ff.srstPol = 1;
+      ff.srstVal = 0;
+      ff.srstOverEn = true;
+    } else if (sNet >= 2 || sNet === 1) {
+      ff.r = sNet;
+      ff.srstPol = 1;
+      ff.srstVal = 1;
+      ff.srstOverEn = true;
+    }
+    return { kind: 'dff', bits: [ff] };
+  }
+
+  if (type === 'IDDR') {
+    const invC = parseParamInt(params.IS_C_INVERTED, 0) & 1;
+    const invD = parseParamInt(params.IS_D_INVERTED, 0) & 1;
+    const initQ1 = parseParamInt(params.INIT_Q1, 0) & 1;
+    const initQ2 = parseParamInt(params.INIT_Q2, 0) & 1;
+    const rNet = get1('R', 0);
+    const sNet = get1('S', 0);
+    const makeIddrFf = (qPort, clkPol, initVal) => {
+      const ff = {
+        c: get1('C'),
+        d: get1('D'),
+        dInv: invD,
+        e: get1('CE', 1),
+        enPol: 1,
+        q: get1(qPort),
+        clkPol,
+        init: initVal,
+      };
+      if (rNet >= 2 || rNet === 1) {
+        ff.r = rNet;
+        ff.srstPol = 1;
+        ff.srstVal = 0;
+        ff.srstOverEn = true;
+      } else if (sNet >= 2 || sNet === 1) {
+        ff.r = sNet;
+        ff.srstPol = 1;
+        ff.srstVal = 1;
+        ff.srstOverEn = true;
+      }
+      return ff;
+    };
+    return {
+      kind: 'dff',
+      bits: [
+        makeIddrFf('Q1', invC ? 0 : 1, initQ1),
+        makeIddrFf('Q2', invC ? 1 : 0, initQ2),
+      ],
+    };
+  }
+
   if (type === 'LDCE' || type === 'LDPE') {
     const invG = parseParamInt(params.IS_G_INVERTED, 0) & 1;
     const defaultInit = type === 'LDPE' ? 1 : 0;
@@ -488,6 +558,340 @@ function parseSequentialCell(type, mapBits, params) {
       bits.push(latch);
     }
     return { kind: 'latch', bits };
+  }
+
+  return null;
+}
+
+/* ============================================================================
+ * Stateful Xilinx Artix-7 Primitives (SRL16E/C32E, RAM32/64X1S, RAMB18/36E1, Sync DSP48E1)
+ * ========================================================================== */
+
+function readBitsBigIntSigned(v, bits) {
+  const w = bits.length;
+  if (w === 0) return 0n;
+  let acc = 0n;
+  for (let i = 0; i < w; i++) {
+    const b = bits[i];
+    if (b === 1 || (b >= 2 && v[b])) acc |= (1n << BigInt(i));
+  }
+  const msb = bits[w - 1];
+  if (msb === 1 || (msb >= 2 && v[msb])) {
+    acc -= (1n << BigInt(w));
+  }
+  return acc;
+}
+
+function readBitsUint32(v, bits) {
+  let acc = 0;
+  const len = Math.min(32, bits.length);
+  for (let i = 0; i < len; i++) {
+    const b = bits[i];
+    if (b === 1 || (b >= 2 && v[b])) acc |= (1 << i);
+  }
+  return acc >>> 0;
+}
+
+function writeBitsUint32(v, bits, val) {
+  const len = Math.min(32, bits.length);
+  for (let i = 0; i < len; i++) {
+    const b = bits[i];
+    if (b >= 2) v[b] = (val >>> i) & 1;
+  }
+}
+
+function writeBitsBigInt(v, bits, val) {
+  for (let i = 0; i < bits.length; i++) {
+    const b = bits[i];
+    if (b >= 2) v[b] = Number((val >> BigInt(i)) & 1n);
+  }
+}
+
+function createStatefulPrimitive(type, conns, params) {
+  const g1 = (p, def = 0) => (conns[p] && conns[p].length > 0 ? conns[p][0] : def);
+  const gv = (p) => conns[p] || [];
+
+  // SRL16E / SRLC32E (Shift Register LUTs)
+  if (type === 'SRL16E' || type === 'SRLC32E') {
+    const depth = type === 'SRLC32E' ? 32 : 16;
+    const clk = g1('CLK');
+    const ce = g1('CE', 1);
+    const d = g1('D', 0);
+    const q = g1('Q', 0);
+    const q31 = type === 'SRLC32E' ? g1('Q31', 0) : 0;
+    const addrBits = type === 'SRLC32E'
+      ? (gv('A').length >= 5 ? gv('A').slice(0, 5) : [g1('A0'), g1('A1'), g1('A2'), g1('A3'), g1('A4')])
+      : [g1('A0'), g1('A1'), g1('A2'), g1('A3')];
+    const initBig = parseParamBigInt(params.INIT, 0n);
+    const sr = new Uint8Array(depth);
+    let prevClk = 0;
+    const outputs = [];
+    if (q >= 2) outputs.push(q);
+    if (q31 >= 2) outputs.push(q31);
+
+    const driveOut = (v) => {
+      let addr = 0;
+      for (let i = 0; i < addrBits.length; i++) {
+        const b = addrBits[i];
+        if (b === 1 || (b >= 2 && v[b])) addr |= (1 << i);
+      }
+      if (q >= 2) v[q] = sr[addr & (depth - 1)];
+      if (q31 >= 2) v[q31] = sr[depth - 1];
+    };
+
+    return {
+      type,
+      clkNets: clk >= 2 ? [clk] : [],
+      outputs,
+      reset(v) {
+        for (let i = 0; i < depth; i++) sr[i] = Number((initBig >> BigInt(i)) & 1n);
+        prevClk = clk >= 2 ? v[clk] : 0;
+        driveOut(v);
+      },
+      evalComb(v) {
+        driveOut(v);
+      },
+      clockTick(v) {
+        if (clk < 2) return false;
+        const cur = v[clk];
+        const rose = prevClk === 0 && cur === 1;
+        prevClk = cur;
+        if (!rose) return false;
+        const ceVal = ce === 1 || (ce >= 2 && v[ce]);
+        if (!ceVal) return false;
+        const dVal = d === 1 ? 1 : (d >= 2 ? v[d] : 0);
+        for (let i = depth - 1; i > 0; i--) sr[i] = sr[i - 1];
+        sr[0] = dVal;
+        driveOut(v);
+        return true;
+      },
+    };
+  }
+
+  // RAM32X1S / RAM64X1S (Distributed LUTRAM)
+  if (type === 'RAM32X1S' || type === 'RAM64X1S') {
+    const depth = type === 'RAM64X1S' ? 64 : 32;
+    const wclk = g1('WCLK');
+    const we = g1('WE', 0);
+    const d = g1('D', 0);
+    const o = g1('O', 0);
+    const addrBits = type === 'RAM64X1S'
+      ? [g1('A0'), g1('A1'), g1('A2'), g1('A3'), g1('A4'), g1('A5')]
+      : [g1('A0'), g1('A1'), g1('A2'), g1('A3'), g1('A4')];
+    const initBig = parseParamBigInt(params.INIT, 0n);
+    const mem = new Uint8Array(depth);
+    let prevClk = 0;
+    const outputs = o >= 2 ? [o] : [];
+
+    const readAddr = (v) => {
+      let addr = 0;
+      for (let i = 0; i < addrBits.length; i++) {
+        const b = addrBits[i];
+        if (b === 1 || (b >= 2 && v[b])) addr |= (1 << i);
+      }
+      return addr & (depth - 1);
+    };
+
+    return {
+      type,
+      clkNets: wclk >= 2 ? [wclk] : [],
+      outputs,
+      reset(v) {
+        for (let i = 0; i < depth; i++) mem[i] = Number((initBig >> BigInt(i)) & 1n);
+        prevClk = wclk >= 2 ? v[wclk] : 0;
+        if (o >= 2) v[o] = mem[readAddr(v)];
+      },
+      evalComb(v) {
+        if (o >= 2) v[o] = mem[readAddr(v)];
+      },
+      clockTick(v) {
+        if (wclk < 2) return false;
+        const cur = v[wclk];
+        const rose = prevClk === 0 && cur === 1;
+        prevClk = cur;
+        if (!rose) return false;
+        const weVal = we === 1 || (we >= 2 && v[we]);
+        if (!weVal) return false;
+        const addr = readAddr(v);
+        const dVal = d === 1 ? 1 : (d >= 2 ? v[d] : 0);
+        mem[addr] = dVal;
+        if (o >= 2) v[o] = mem[addr];
+        return true;
+      },
+    };
+  }
+
+  // RAMB18E1 / RAMB36E1 (Safe Single/Dual-Port Block RAM)
+  if (type === 'RAMB18E1' || type === 'RAMB36E1') {
+    const words = 4096;
+    const mask = words - 1;
+    const mem = new Uint32Array(words);
+    const initWords = new Uint32Array(words);
+    // Load any INIT_00..INIT_7F parameters (each 256 bits = 8 x 32-bit words)
+    for (let k = 0; k < 128; k++) {
+      const key = `INIT_${k.toString(16).toUpperCase().padStart(2, '0')}`;
+      if (params[key] !== undefined) {
+        const rowBig = parseParamBigInt(params[key], 0n);
+        for (let w = 0; w < 8; w++) {
+          const idx = k * 8 + w;
+          if (idx < words) {
+            initWords[idx] = Number((rowBig >> BigInt(w * 32)) & 0xffffffffn) >>> 0;
+          }
+        }
+      }
+    }
+
+    const clkA = g1('CLKARDCLK', g1('CLKA', 0));
+    const enA = g1('ENARDEN', g1('ENA', 1));
+    const rstA = g1('RSTRAMARSTRAM', g1('RSTA', 0));
+    const weA = gv('WEA');
+    const addrA = gv('ADDRARDADDR').length ? gv('ADDRARDADDR') : gv('ADDRA');
+    const diA = gv('DIADI').length ? gv('DIADI') : gv('DIA');
+    const doA = gv('DOADO').length ? gv('DOADO') : gv('DOA');
+
+    const clkB = g1('CLKBWRCLK', g1('CLKB', 0));
+    const enB = g1('ENBWREN', g1('ENB', 1));
+    const rstB = g1('RSTRAMB', g1('RSTB', 0));
+    const weB = gv('WEBWE').length ? gv('WEBWE') : gv('WEB');
+    const addrB = gv('ADDRBWRADDR').length ? gv('ADDRBWRADDR') : gv('ADDRB');
+    const diB = gv('DIBDI').length ? gv('DIBDI') : gv('DIB');
+    const doB = gv('DOBDO').length ? gv('DOBDO') : gv('DOB');
+
+    let prevClkA = 0;
+    let prevClkB = 0;
+    let outRegA = 0;
+    let outRegB = 0;
+    const outputs = [];
+    for (const b of doA) if (b >= 2) outputs.push(b);
+    for (const b of doB) if (b >= 2) outputs.push(b);
+    const clkNets = [];
+    if (clkA >= 2) clkNets.push(clkA);
+    if (clkB >= 2 && clkB !== clkA) clkNets.push(clkB);
+
+    const anyBitHigh = (v, bits) => {
+      for (let i = 0; i < bits.length; i++) {
+        const b = bits[i];
+        if (b === 1 || (b >= 2 && v[b])) return true;
+      }
+      return false;
+    };
+
+    const addrShiftA = addrA.length >= 14 ? (addrA.length - 12) : 0;
+    const addrShiftB = addrB.length >= 14 ? (addrB.length - 12) : 0;
+
+    return {
+      type,
+      clkNets,
+      outputs,
+      reset(v) {
+        mem.set(initWords);
+        outRegA = 0;
+        outRegB = 0;
+        prevClkA = clkA >= 2 ? v[clkA] : 0;
+        prevClkB = clkB >= 2 ? v[clkB] : 0;
+        writeBitsUint32(v, doA, 0);
+        writeBitsUint32(v, doB, 0);
+      },
+      evalComb(v) {
+        writeBitsUint32(v, doA, outRegA);
+        writeBitsUint32(v, doB, outRegB);
+      },
+      clockTick(v) {
+        let changed = false;
+        if (clkA >= 2) {
+          const curA = v[clkA];
+          const roseA = prevClkA === 0 && curA === 1;
+          prevClkA = curA;
+          if (roseA) {
+            const en = enA === 1 || (enA >= 2 && v[enA]);
+            const rst = rstA === 1 || (rstA >= 2 && v[rstA]);
+            if (en) {
+              const rawIdx = (readBitsUint32(v, addrA) >>> addrShiftA) & mask;
+              if (anyBitHigh(v, weA)) {
+                mem[rawIdx] = readBitsUint32(v, diA);
+              }
+              outRegA = rst ? 0 : mem[rawIdx];
+              writeBitsUint32(v, doA, outRegA);
+              changed = true;
+            }
+          }
+        }
+        if (clkB >= 2) {
+          const curB = v[clkB];
+          const roseB = prevClkB === 0 && curB === 1;
+          prevClkB = curB;
+          if (roseB) {
+            const en = enB === 1 || (enB >= 2 && v[enB]);
+            const rst = rstB === 1 || (rstB >= 2 && v[rstB]);
+            if (en) {
+              const rawIdx = (readBitsUint32(v, addrB) >>> addrShiftB) & mask;
+              if (anyBitHigh(v, weB)) {
+                mem[rawIdx] = readBitsUint32(v, diB);
+              }
+              outRegB = rst ? 0 : mem[rawIdx];
+              writeBitsUint32(v, doB, outRegB);
+              changed = true;
+            }
+          }
+        }
+        return changed;
+      },
+    };
+  }
+
+  // Synchronous registered DSP48E1 (when PREG > 0 and CLK is connected)
+  if (type === 'DSP48E1') {
+    const pReg = parseParamInt(params.PREG, 0);
+    const clk = g1('CLK', 0);
+    if (pReg > 0 && clk >= 2) {
+      const aBits = gv('A');
+      const bBits = gv('B');
+      const cBits = gv('C');
+      const pBits = gv('P');
+      const pcoutBits = gv('PCOUT');
+      const cep = g1('CEP', 1);
+      const rstp = g1('RSTP', 0);
+      let prevClk = 0;
+      let pVal = 0n;
+      const outputs = [];
+      for (const b of pBits) if (b >= 2) outputs.push(b);
+      for (const b of pcoutBits) if (b >= 2) outputs.push(b);
+
+      return {
+        type,
+        clkNets: [clk],
+        outputs,
+        reset(v) {
+          pVal = 0n;
+          prevClk = v[clk];
+          writeBitsBigInt(v, pBits, 0n);
+          writeBitsBigInt(v, pcoutBits, 0n);
+        },
+        evalComb(v) {
+          writeBitsBigInt(v, pBits, pVal);
+          writeBitsBigInt(v, pcoutBits, pVal);
+        },
+        clockTick(v) {
+          const cur = v[clk];
+          const rose = prevClk === 0 && cur === 1;
+          prevClk = cur;
+          if (!rose) return false;
+          const rst = rstp === 1 || (rstp >= 2 && v[rstp]);
+          const en = cep === 1 || (cep >= 2 && v[cep]);
+          if (rst) {
+            pVal = 0n;
+          } else if (en) {
+            const aVal = readBitsBigIntSigned(v, aBits);
+            const bVal = readBitsBigIntSigned(v, bBits);
+            const cVal = readBitsBigIntSigned(v, cBits);
+            pVal = aVal * bVal + cVal;
+          }
+          writeBitsBigInt(v, pBits, pVal);
+          writeBitsBigInt(v, pcoutBits, pVal);
+          return true;
+        },
+      };
+    }
   }
 
   return null;
@@ -813,6 +1217,50 @@ function emitCombNodeJs(node, id) {
         if (co[i] >= 2) lines.push(`v[${co[i]}] = _c${id};`);
       }
       return lines.join(' ');
+    }
+    case 'MMCME2_BASE':
+    case 'MMCME2_ADV':
+    case 'PLLE2_BASE':
+    case 'PLLE2_ADV': {
+      const clkIn = g1('CLKIN1', g1('CLKIN', 0));
+      const rst = g1('RST', 0);
+      const pwrdwn = g1('PWRDWN', 0);
+      const clkExpr = netExpr(clkIn);
+      const lines = [];
+      const passPorts = ['CLKOUT0', 'CLKOUT1', 'CLKOUT2', 'CLKOUT3', 'CLKOUT4', 'CLKOUT5', 'CLKOUT6', 'CLKFBOUT'];
+      const invPorts = ['CLKOUT0B', 'CLKOUT1B', 'CLKOUT2B', 'CLKOUT3B', 'CLKFBOUTB'];
+      for (const pName of passPorts) {
+        const y = g1(pName, 0);
+        if (y >= 2) lines.push(`v[${y}] = ${clkExpr};`);
+      }
+      for (const pName of invPorts) {
+        const y = g1(pName, 0);
+        if (y >= 2) lines.push(`v[${y}] = ${clkExpr} ^ 1;`);
+      }
+      const locked = g1('LOCKED', 0);
+      if (locked >= 2) {
+        const notRst = `(${netExpr(rst)} ^ 1)`;
+        lines.push(pwrdwn === 0 ? `v[${locked}] = ${notRst};` : `v[${locked}] = ${notRst} & (${netExpr(pwrdwn)} ^ 1);`);
+      }
+      return lines.join(' ');
+    }
+    case 'DSP48E1': {
+      const dA = gv('A');
+      const dB = gv('B');
+      const dC = gv('C');
+      const dP = gv('P');
+      const dPcout = gv('PCOUT');
+      if (dP.length === 0 && dPcout.length === 0) return '';
+      const aVar = `_da${id}`, bVar = `_db${id}`, cVar = `_dc${id}`, pVar = `_dp${id}`;
+      const stmts = [
+        emitReadWordBigInt(dA, true, aVar),
+        emitReadWordBigInt(dB, true, bVar),
+        emitReadWordBigInt(dC, true, cVar),
+        `const ${pVar} = (${aVar} * ${bVar}) + ${cVar};`,
+      ];
+      if (dP.length > 0) stmts.push(emitWriteWordBigInt(dP, pVar));
+      if (dPcout.length > 0) stmts.push(emitWriteWordBigInt(dPcout, pVar));
+      return stmts.join(' ');
     }
     default:
       break;
@@ -1153,6 +1601,7 @@ export class Basys3JitSimulator {
     this._stepDerivedEdge = null;
     this._derivedClkNets = new Int32Array(0);
     this._prevDerivedClk = new Uint8Array(0);
+    this._statefulPrims = [];
     this._fastPath = true;
 
     // Signal / port tables
@@ -1357,9 +1806,10 @@ export class Basys3JitSimulator {
       }
     }
 
-    // 3. Parse all cells into combinational nodes vs sequential FFs
+    // 3. Parse all cells into combinational nodes vs sequential FFs vs stateful Xilinx primitives
     const combNodes = [];
     const allFfs = [];
+    const statefulPrims = [];
     let numLatches = 0;
     const unsupportedTypes = new Set();
 
@@ -1414,6 +1864,13 @@ export class Basys3JitSimulator {
         continue;
       }
 
+      // Check stateful Artix-7 primitives (SRL16E/C32E, RAM32/64X1S, RAMB18/36E1, Sync DSP48E1)
+      const stateful = createStatefulPrimitive(type, mappedConns, params);
+      if (stateful) {
+        statefulPrims.push(stateful);
+        continue;
+      }
+
       // Combinational cell: determine inputs & outputs from port_directions or standard names
       const portDirs = cell.port_directions || {};
       const inputs = [];
@@ -1421,9 +1878,18 @@ export class Basys3JitSimulator {
       for (const [pKey, bitIdxArr] of Object.entries(mappedConns)) {
         let dir = portDirs[pKey];
         if (!dir) {
-          if (pKey === 'Y' || pKey === 'O' || pKey === 'CO' || pKey === 'P' || pKey === 'G') dir = 'output';
-          else if (pKey === 'IO') dir = 'inout';
-          else dir = 'input';
+          if (
+            pKey === 'Y' || pKey === 'O' || pKey === 'CO' || pKey === 'P' || pKey === 'PCOUT' ||
+            pKey === 'G' || pKey === 'Q' || pKey === 'Q1' || pKey === 'Q2' || pKey === 'Q31' ||
+            pKey === 'LOCKED' || pKey === 'CLKFBOUT' || pKey === 'CLKFBOUTB' ||
+            /^CLKOUT[0-6]B?$/.test(pKey) || pKey === 'DOADO' || pKey === 'DOBDO'
+          ) {
+            dir = 'output';
+          } else if (pKey === 'IO') {
+            dir = 'inout';
+          } else {
+            dir = 'input';
+          }
         }
         if (dir === 'output') {
           for (const b of bitIdxArr) if (b >= 2) outputs.push(b);
@@ -1527,9 +1993,15 @@ export class Basys3JitSimulator {
 
     // 7. Partition acyclic combinational nodes into input-only static cone vs FF/clock-dependent dynamic cone
     //    (100% bit-exact: static cone only depends on primary inputs & constants and is re-evaluated on any input change)
+    this._statefulPrims = statefulPrims;
     const dynamicNets = new Uint8Array(this.numNets);
     for (const ff of allFfs) {
       if (ff.q >= 2) dynamicNets[ff.q] = 1;
+    }
+    for (const sp of statefulPrims) {
+      for (const oNet of sp.outputs) {
+        if (oNet >= 2) dynamicNets[oNet] = 1;
+      }
     }
     if (this.clkNet >= 2) dynamicNets[this.clkNet] = 1;
     // Mark multi-driver nets as dynamic
@@ -1607,23 +2079,48 @@ export class Basys3JitSimulator {
       if (ajs) asyncStmts.push(ajs);
     }
 
+    const evalStatefulComb = statefulPrims.length > 0
+      ? (v) => {
+          for (let i = 0; i < statefulPrims.length; i++) statefulPrims[i].evalComb(v);
+        }
+      : null;
+
     if (asyncStmts.length > 0) {
       const asyncFn = new Function('v', `let _achg = 0;\n${asyncStmts.join('\n')}\nreturn _achg;`);
       this._evalAsyncControls = asyncFn;
       this._evalDynamicComb = (v) => {
+        if (evalStatefulComb) evalStatefulComb(v);
         dynamicCombFn(v);
+        if (evalStatefulComb) evalStatefulComb(v);
         if (asyncFn(v)) {
           dynamicCombFn(v);
+          if (evalStatefulComb) evalStatefulComb(v);
           asyncFn(v);
         }
       };
       this._evalComb = (v) => {
         staticCombFn(v);
+        if (evalStatefulComb) evalStatefulComb(v);
         dynamicCombFn(v);
+        if (evalStatefulComb) evalStatefulComb(v);
         if (asyncFn(v)) {
           dynamicCombFn(v);
+          if (evalStatefulComb) evalStatefulComb(v);
           asyncFn(v);
         }
+      };
+    } else if (evalStatefulComb) {
+      this._evalAsyncControls = null;
+      this._evalDynamicComb = (v) => {
+        evalStatefulComb(v);
+        dynamicCombFn(v);
+        evalStatefulComb(v);
+      };
+      this._evalComb = (v) => {
+        staticCombFn(v);
+        evalStatefulComb(v);
+        dynamicCombFn(v);
+        evalStatefulComb(v);
       };
     } else {
       this._evalAsyncControls = null;
@@ -1638,11 +2135,16 @@ export class Basys3JitSimulator {
     const mainNegedgeFfs = [];
     const derivedMap = new Map(); // clkNet -> { pos: [], neg: [] }
 
-    // If no explicit clkNet was bound by Basys 3 pin/name, infer the most common FF clock net
-    if (this.clkNet < 2 && allFfs.length > 0) {
+    // If no explicit clkNet was bound by Basys 3 pin/name, infer the most common FF / stateful primitive clock net
+    if (this.clkNet < 2 && (allFfs.length > 0 || statefulPrims.length > 0)) {
       const freq = new Map();
       for (const ff of allFfs) {
         if (ff.c >= 2) freq.set(ff.c, (freq.get(ff.c) || 0) + 1);
+      }
+      for (const sp of statefulPrims) {
+        for (const c of sp.clkNets) {
+          if (c >= 2) freq.set(c, (freq.get(c) || 0) + 1);
+        }
       }
       let bestNet = -1, bestCount = 0;
       for (const [net, cnt] of freq.entries()) {
@@ -1732,7 +2234,8 @@ export class Basys3JitSimulator {
     this._fastPath = (
       derivedNetsArr.length === 0 &&
       mainNegedgeFfs.length === 0 &&
-      !combReadsMainClk
+      !combReadsMainClk &&
+      statefulPrims.length === 0
     );
 
     // Fuse main clock posedge FF update + dynamic combinational settle into a single zero-overhead JIT function
@@ -2070,6 +2573,9 @@ export class Basys3JitSimulator {
 
     // Initial combinational settle
     if (this.compiled) {
+      for (let i = 0; i < this._statefulPrims.length; i++) {
+        this._statefulPrims[i].reset(this.nets);
+      }
       this._evalComb(this.nets);
       for (let i = 0; i < this._derivedClkNets.length; i++) {
         this._prevDerivedClk[i] = this.nets[this._derivedClkNets[i]];
@@ -2460,20 +2966,34 @@ export class Basys3JitSimulator {
    * Core Clock Stepping & Hardware Physics Integration
    * ======================================================================== */
 
+  _clockStatefulPrims(v) {
+    const prims = this._statefulPrims;
+    if (prims.length === 0) return false;
+    let changed = false;
+    for (let i = 0; i < prims.length; i++) {
+      if (prims[i].clockTick(v)) changed = true;
+    }
+    return changed;
+  }
+
   _stepOneCycleGeneral() {
     const v = this.nets;
     const tmp = this.tmpFf;
     const prevClk = this._prevDerivedClk;
     const evalDyn = this._evalDynamicComb;
+    const hasStateful = this._statefulPrims.length > 0;
 
     // 1. Falling half (clk = 0)
     if (this.clkNet >= 2) v[this.clkNet] = 0;
     if (this._clockMainNeg) this._clockMainNeg(v, tmp);
+    if (hasStateful) this._clockStatefulPrims(v);
     evalDyn(v);
 
-    if (this._stepDerivedEdge) {
+    if (this._stepDerivedEdge || hasStateful) {
       for (let iter = 0; iter < 6; iter++) {
-        if (!this._stepDerivedEdge(v, tmp, prevClk)) break;
+        const dTrig = this._stepDerivedEdge ? this._stepDerivedEdge(v, tmp, prevClk) : 0;
+        const sTrig = hasStateful ? this._clockStatefulPrims(v) : false;
+        if (!dTrig && !sTrig) break;
         evalDyn(v);
       }
     }
@@ -2481,11 +3001,14 @@ export class Basys3JitSimulator {
     // 2. Rising half (clk = 1)
     if (this.clkNet >= 2) v[this.clkNet] = 1;
     this._clockMainPos(v, tmp);
+    if (hasStateful) this._clockStatefulPrims(v);
     evalDyn(v);
 
-    if (this._stepDerivedEdge) {
+    if (this._stepDerivedEdge || hasStateful) {
       for (let iter = 0; iter < 6; iter++) {
-        if (!this._stepDerivedEdge(v, tmp, prevClk)) break;
+        const dTrig = this._stepDerivedEdge ? this._stepDerivedEdge(v, tmp, prevClk) : 0;
+        const sTrig = hasStateful ? this._clockStatefulPrims(v) : false;
+        if (!dTrig && !sTrig) break;
         evalDyn(v);
       }
     }

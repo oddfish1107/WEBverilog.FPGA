@@ -517,9 +517,24 @@
             </button>
             <div class="flow-group-items">
               <button type="button" class="flow-item" data-flow-action="run-simulation">
+                <span class="flow-sub-chevron" data-toggle-subitems="true" title="Expand / Collapse Simulation Modes">&#9662;</span>
                 <span class="flow-item-icon flow-play-triangle">&#9654;</span>
                 <span>Run Simulation</span>
               </button>
+              <div class="flow-subitems">
+                <button type="button" class="flow-subitem" data-flow-action="sim-behavioral">
+                  <span>&#9654; Run Behavioral Simulation</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="sim-post-synth-func">
+                  <span>&#9654; Run Post-Synthesis Functional Simulation</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="sim-post-impl-func">
+                  <span>&#9654; Run Post-Implementation Functional Simulation</span>
+                </button>
+                <button type="button" class="flow-subitem" data-flow-action="sim-post-impl-timing">
+                  <span>&#9201; Run Post-Implementation Timing Simulation</span>
+                </button>
+              </div>
             </div>
           </section>
 
@@ -1387,7 +1402,29 @@
                   <div class="wf-mode-bar-right">
                     <button type="button" id="btn-wf-surfer-fit" class="wf-tool-btn" title="Zoom to Fit Waveform">Zoom Fit</button>
                     <button type="button" id="btn-wf-download-vcd" class="wf-tool-btn" title="Download IEEE-1364 .vcd Waveform File">Download .vcd</button>
-                    <button type="button" id="btn-wf-rerun-sim" class="wf-tool-btn wf-tool-btn-primary" title="Re-run Behavioral Simulation">Re-run Sim</button>
+                    <button type="button" id="btn-wf-rerun-sim" class="wf-tool-btn wf-tool-btn-primary" title="Re-run Simulation">Re-run Sim</button>
+                  </div>
+                </div>
+
+                <div id="waveform-xsim-bar" class="wf-xsim-bar" role="toolbar" aria-label="Vivado xsim Interactive Controls &amp; Waveform Config">
+                  <div class="wf-xsim-left">
+                    <span id="wf-sim-mode-badge" class="wf-sim-mode-badge mode-behavioral" title="Active Vivado Simulation Mode">Behavioral</span>
+                    <button type="button" id="btn-wf-xsim-restart" class="wf-tool-btn" title="Restart Simulation (reset forced signals &amp; re-run)">&#8634; Restart</button>
+                    <div class="wf-xsim-runfor-group">
+                      <label class="wf-xsim-label" for="wf-xsim-runtime-input">Run For:</label>
+                      <input type="number" id="wf-xsim-runtime-input" class="wf-xsim-input" value="1000" min="10" max="10000000" step="100" aria-label="Simulation Run Time in Nanoseconds" />
+                      <span class="wf-xsim-unit">ns</span>
+                      <button type="button" id="btn-wf-xsim-runfor" class="wf-tool-btn wf-tool-btn-primary" title="Run Simulation for Specified Time (ns)">&#9654; Run For</button>
+                    </div>
+                    <button type="button" id="btn-wf-xsim-force" class="wf-tool-btn" title="Force Constant or Clock on Signals (add_force)">
+                      <span>Force Signal...</span>
+                      <span id="wf-xsim-force-count" class="wf-force-count-badge" hidden>0</span>
+                    </button>
+                  </div>
+                  <div class="wf-xsim-right">
+                    <button type="button" id="btn-wf-save-wcfg" class="wf-tool-btn" title="Save Waveform Configuration (.wcfg XML)">Save .wcfg</button>
+                    <button type="button" id="btn-wf-load-wcfg" class="wf-tool-btn" title="Load Waveform Configuration (.wcfg XML)">Load .wcfg</button>
+                    <input type="file" id="wf-wcfg-file-input" accept=".wcfg,.xml" hidden />
                   </div>
                 </div>
 

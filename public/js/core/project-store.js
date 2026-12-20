@@ -40,12 +40,14 @@ const IGNORED_FILE_NAMES = new Set([
   'desktop.ini'
 ]);
 
-const SUPPORTED_PROJECT_FILE_EXTS = new Set([
+export const SUPPORTED_PROJECT_FILE_EXTS = new Set([
   '.v', '.sv', '.vh', '.svh', '.vhd', '.vhdl',
   '.xdc', '.sdc',
-  '.xci', '.xcix', '.coe', '.mem', '.hex', '.mif',
+  '.xci', '.xcix', '.coe', '.mem', '.hex', '.mif', '.dat',
   '.tcl', '.txt', '.md'
 ]);
+
+export const ALLOWED_EXTS = SUPPORTED_PROJECT_FILE_EXTS;
 
 // ============================================================================
 // 1. BASIC STRING, PATH & XML UTILITIES
@@ -142,6 +144,18 @@ export function inferProjectFileType(relPath, explicitType = '') {
     return 'xdc';
   }
   if (
+    rawType === 'data' ||
+    rawType === 'mem' ||
+    rawType === 'memory' ||
+    ext === '.mem' ||
+    ext === '.hex' ||
+    ext === '.mif' ||
+    ext === '.dat' ||
+    (ext === '.coe' && rawType !== 'ip')
+  ) {
+    return 'data';
+  }
+  if (
     rawType === 'ip' ||
     ext === '.xci' ||
     ext === '.xcix' ||
@@ -163,6 +177,10 @@ export function inferProjectFileType(relPath, explicitType = '') {
     return 'header';
   }
   return 'verilog';
+}
+
+export function getFileCategory(relPath, explicitType = '') {
+  return inferProjectFileType(relPath, explicitType);
 }
 
 function escapeXml(str) {
@@ -362,11 +380,16 @@ export function generateVivadoXprXml(projectInput = {}) {
 
   const renderSourceEntry = (file, usedInTags) => {
     const ext = getPosixExt(file.path);
-    const fileTypeAttr = ext === '.sv'
-      ? '\n          <Attr Name="FileType" Val="SystemVerilog"/>'
-      : (ext === '.vh' || ext === '.svh'
-        ? '\n          <Attr Name="FileType" Val="Verilog Header"/>'
-        : '');
+    let fileTypeName = '';
+    if (ext === '.sv') fileTypeName = 'SystemVerilog';
+    else if (ext === '.vh' || ext === '.svh') fileTypeName = 'Verilog Header';
+    else if (ext === '.mem' || ext === '.hex' || ext === '.dat') fileTypeName = 'Memory File';
+    else if (ext === '.mif') fileTypeName = 'Memory Initialization Files';
+    else if (ext === '.coe') fileTypeName = 'Coefficient Files';
+    else if (ext === '.xci' || ext === '.xcix') fileTypeName = 'IP';
+    const fileTypeAttr = fileTypeName
+      ? `\n          <Attr Name="FileType" Val="${escapeXml(fileTypeName)}"/>`
+      : '';
     const usedInLines = usedInTags
       .map((tag) => `          <Attr Name="UsedIn" Val="${escapeXml(tag)}"/>`)
       .join('\n');
@@ -848,11 +871,14 @@ function parseXprMetadata(xprText = '') {
         .replace(/\\/g, '/')
         .replace(/^\/+/, '');
       let mappedType = 'verilog';
-      if (fsName.includes('constrs') || fsType.includes('constrs') || rawRef.toLowerCase().endsWith('.xdc')) {
+      const rawLower = rawRef.toLowerCase();
+      if (fsName.includes('constrs') || fsType.includes('constrs') || rawLower.endsWith('.xdc')) {
         mappedType = 'xdc';
+      } else if (/\.(mem|hex|mif|dat|coe)$/i.test(rawLower)) {
+        mappedType = 'data';
       } else if (fsName.includes('sim') || fsType.includes('sim')) {
         mappedType = 'sim';
-      } else if (rawRef.toLowerCase().endsWith('.xci') || rawRef.toLowerCase().endsWith('.xcix')) {
+      } else if (rawLower.endsWith('.xci') || rawLower.endsWith('.xcix')) {
         mappedType = 'ip';
       }
       filesetMap.set(rawRef.toLowerCase(), mappedType);
@@ -1114,7 +1140,7 @@ export function parseVivadoProjectTree(fileEntries = []) {
     if (baseLower === 'readme.txt' || baseLower === 'readme.md' || baseLower === 'workspace-manifest.json') {
       continue;
     }
-    if (['.v', '.sv', '.vh', '.svh', '.xdc', '.xci', '.xcix', '.coe', '.mem'].includes(ext)) {
+    if (['.v', '.sv', '.vh', '.svh', '.xdc', '.xci', '.xcix', '.coe', '.mem', '.hex', '.mif', '.dat'].includes(ext)) {
       remaining.push(candidate);
       claimedIndices.add(i);
     } else {
