@@ -660,6 +660,64 @@ await test('14. Icarus Verilog WASM (auto-VCD, watchdog, include, $readmemh, syn
   assert.ok((errRes.messages || []).some((m) => m.severity === 'ERROR'), 'Expected structured ERROR diagnostic');
 });
 
+// 15. v2025.4.0 Nhom 1 (HDL Code Editor, Netlist/5-Tab Properties/Schematic Cross-Probe, IP Integrator BD, Settings 8+33 Strategies)
+await test('15. Patch v2025.4.0 Modules (HDL Editor, Netlist+Properties, IP Integrator Wrapper, 8+33 Strategies)', async () => {
+  const { highlightHdlCode, VivadoCodeEditor } = await import('../public/js/ui/code-editor.js');
+  const { VivadoNetlistTree, VivadoPropertiesInspector } = await import('../public/js/ui/netlist-properties.js');
+  const { parseYosysSrc } = await import('../public/js/ui/schematic-viewer.js');
+  const { BD_IP_CATALOG, VivadoBlockDesignStudio } = await import('../public/js/ui/block-design-studio.js');
+  const {
+    VIVADO_SYNTH_STRATEGIES,
+    VIVADO_IMPL_STRATEGIES,
+    VIVADO_SYNTH_REPORT_STRATEGIES,
+    VIVADO_IMPL_REPORT_STRATEGIES,
+    getDefaultProjectSettings,
+  } = await import('../public/js/ui/settings-dialog.js');
+
+  // 15a. Code Editor tokenizer
+  const vHtml = highlightHdlCode("module m(input clk); // cmt\n  reg [7:0] x = 8'hFF;\nendmodule", 'verilog');
+  assert.ok(vHtml.includes('<span') && vHtml.includes('module') && vHtml.includes("8'hFF"), 'Expected Verilog syntax spans');
+  const xHtml = highlightHdlCode('set_property -dict { PACKAGE_PIN W5 IOSTANDARD LVCMOS33 } [get_ports clk]', 'xdc');
+  assert.ok(xHtml.includes('<span') && xHtml.includes('PACKAGE_PIN'), 'Expected XDC syntax spans');
+  assert.equal(typeof VivadoCodeEditor.prototype.openFind, 'function');
+
+  // 15b. Netlist + Properties + Schematic src parser
+  assert.equal(typeof VivadoNetlistTree.prototype.setNetlist, 'function');
+  assert.equal(typeof VivadoPropertiesInspector.prototype.showObject, 'function');
+  const parsedSrc = parseYosysSrc('/src/led_blink_multi_freq.v:61.5-61.22');
+  assert.equal(parsedSrc.srcFile, 'src/led_blink_multi_freq.v');
+  assert.equal(parsedSrc.srcLine, 61);
+
+  // 15c. IP Integrator 12-IP catalog + synthesizable HDL Wrapper compilation via Icarus WASM
+  assert.ok(BD_IP_CATALOG.length >= 12, 'Expected at least 12 Artix-7 / VoiceBridge BD IPs');
+  const bd = new VivadoBlockDesignStudio(null);
+  const mbDemo = DEMO_PROJECTS.find((p) => p.id === 'microblaze_v_basys3_soc');
+  bd.loadFromProject(mbDemo);
+  const drc = bd.validateDesign();
+  assert.equal(drc.ok, true, 'MicroBlaze-V BD validation must pass cleanly');
+  const wrapped = bd.generateHdlWrapper();
+  assert.ok(wrapped.wrapperCode && wrapped.wrapperCode.includes('module '), 'Expected generated Verilog HDL wrapper');
+  const simBd = await runBehavioralSimulation({
+    files: [
+      { path: wrapped.wrapperPath, type: 'verilog', content: wrapped.wrapperCode },
+      { path: 'sim/tb_bd_chk.v', type: 'sim', content: `\`timescale 1ns/1ps\nmodule tb_bd_chk; reg clk=0, reset=1; always #5 clk=~clk; initial begin #20 reset=0; #20 $display("BD_WRAPPER_OK"); $finish; end endmodule\n` },
+    ],
+    simTop: 'tb_bd_chk',
+    preferBackend: false,
+    simEngine: 'iverilog-wasm',
+  });
+  assert.equal(simBd.ok, true, 'Generated BD HDL wrapper must compile cleanly in Icarus Verilog WASM');
+
+  // 15d. Real Vivado 2025.2 Strategy Tables (8 Synth + 33 Impl + 2/5 Report)
+  assert.equal(VIVADO_SYNTH_STRATEGIES.length, 8, 'Expected all 8 VDS2025 Synthesis strategies');
+  assert.equal(VIVADO_IMPL_STRATEGIES.length, 33, 'Expected all 33 VDI2025 Implementation strategies');
+  assert.equal(VIVADO_SYNTH_REPORT_STRATEGIES.length, 2);
+  assert.equal(VIVADO_IMPL_REPORT_STRATEGIES.length, 5);
+  const defSettings = getDefaultProjectSettings({ name: 'test_proj' });
+  assert.equal(defSettings.synthesis.strategy, 'Vivado Synthesis Defaults');
+  assert.equal(defSettings.implementation.strategy, 'Vivado Implementation Defaults');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

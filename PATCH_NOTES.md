@@ -4,6 +4,29 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.4.0 - 2026-12-21 (Nhom 1 IDE Perfection: HDL Code Editor Chuyen Nghiep, Netlist Tree + 5-Tab Properties + Schematic Cross-Probe, IP Integrator Block Design Tuong Tac & Settings 8+33 Strategies)
+
+### Tinh nang & Nang cap lon
+- **Trinh soan thao ma nguon HDL chuyen nghiep (`public/js/ui/code-editor.js`):**
+  - Thay the `<textarea>` don gian bang `VivadoCodeEditor` khong phu thuoc CDN, dong bo 60fps voi che do **Light & Dark Mode**.
+  - **To mau cu phap (Syntax Highlighting)** cho Verilog, SystemVerilog, XDC va Tcl (tu khoa, directive, system task `$display`/`$dumpvars`, Xilinx 7-Series primitives, hang so kich thuoc `26'd50_000_000`/`8'hFF`, chuoi, comment).
+  - **Thanh tim kiem & thay the (`Ctrl+F` / `Ctrl+H`)**: dem ket qua truc tiep, to sang tat ca khop tim kiem, `Case Sensitive`, `Whole Word`, `Regex`, `Replace` va `Replace All`.
+  - **Bao loi Lint truc tiep tren dong code**: gach chan song do/vang tren doan code loi, huy hieu gutter co tooltip `[CODE] message`.
+  - **Autocomplete (`Ctrl+Space`)**, **khop ngoac & cap `begin`/`end`**, **Code Folding khong mat du lieu**, **`Go to Definition` (`F12` / `Ctrl+Click` nhay xuyen file)**, auto-indent thong minh va Undo/Redo 200 buoc.
+- **Cua so Netlist Tree, Properties 5 tab & Schematic Cross-Probing 2 chieu (`public/js/ui/netlist-properties.js`, `public/js/ui/schematic-viewer.js`):**
+  - Bo sung tab **Netlist** ben canh **Sources** hien thi day du cay `Ports`, `Nets`, `Leaf Cells` (phan nhom `LUT`, `FF`, `IOB`, `BUFG`, `CARRY4`, `RTL Operators`...) va `Submodules` co o tim kiem & menu chuot phai.
+  - Nang cap khung **Properties** thanh 5 tab chuan Vivado (`General`, `Properties`, `Cell Pins`, `Truth Table`, `Statistics`) kem lich su dieu huong `Back`/`Forward` (`<-`/`->`) va nut tuy chon (`Options`) hoat dong that.
+  - Nang cap **Schematic Viewer**: ho tro **Expand Submodule** kem thanh breadcrumb (`top > u_sub`), **Cross-Probing 2 chieu** (`Go to Source` nhay dung file & dong code tu thuoc tinh `src` cua Yosys, `Highlight in Device`), **Trace Fanin / Fanout Cone**, va **Mark mau** (`Yellow/Cyan/Magenta/Green`) qua menu chuot phai.
+- **IP Integrator / Block Design Studio tuong tac that (`public/js/ui/block-design-studio.js`):**
+  - Thay so do SVG tinh bang canvas tuong tac cho phep keo-tha IP, pan/zoom, noi day/AXI bus tung chan va tu dong dinh tuyen Manhattan.
+  - Ho tro **12 IP Artix-7 / Basys 3 / VoiceBridge** (`clk_wiz`, `proc_sys_reset`, `microblaze_riscv`, `axi_interconnect`, `axi_gpio`, `axi_uartlite`, `axi_iic`, `axi_timer`, `blk_mem_gen`, `fifo_generator`, `i2s_receiver`, `i2s_transmitter`) + tha truc tiep **module RTL tu Project Sources**.
+  - Day du **`Run Block Automation`**, **`Run Connection Automation`**, tab **`Address Editor`** (chinh dia chi offset/range + phat hien trung lap `[BD 41-1356]`), **`Validate Design`** (BD DRC `[BD 41-xxx]`), va **`Generate HDL Wrapper`** sinh file `<bdName>_wrapper.v` tong hop/mo phong duoc that tren Icarus Verilog & Yosys.
+- **Hop thoai Settings da danh muc (8+33 Strategies), Quick Access Fuzzy & Phim tat chuan (`public/js/ui/settings-dialog.js`, `public/index.html`, `public/styles/vivado-theme.css`, `public/js/ui/app-main.js`):**
+  - Xay dung cua so **Settings** chia 2 khung (`Project Settings`: `General`, `Simulation`, `Elaboration`, `Synthesis`, `Implementation`, `Bitstream`; `Tool Settings`: `Text Editor`, `Display & Theme`) voi du **8 Synthesis Strategies (`VDS2025`)**, **33 Implementation Strategies (`VDI2025`)**, **Report Strategies (`VRS2025`/`VRI2025`)** va bang **Top Generics**; dong bo thang vao `Project Summary` va `Design Runs`.
+  - Nang cap thanh **Quick Access (`Ctrl+K`)** thanh dropdown goi y mo (fuzzy search) tuc thi cho lenh, file, cai dat va demo; kich hoat day du phim tat (`Ctrl+F/H/N/E/Shift+T`, `F7`, `F9`, `F11`, `F12`).
+
+---
+
 ## v2025.3.1 - 2026-12-19 (Chuan Hoa 100% So Endpoint STA Setup/Hold/Pulse Width & TNS Giong AMD Vivado Desktop)
 
 ### Sua loi & Chuan hoa STA Timing

@@ -64,12 +64,20 @@ import {
   renderAnalysisReportView,
   renderVivadoTimingDockPanel,
 } from './design-analysis-tools.js';
+import { VivadoCodeEditor } from './code-editor.js';
+import { VivadoNetlistTree, VivadoPropertiesInspector } from './netlist-properties.js';
+import { VivadoBlockDesignStudio } from './block-design-studio.js';
+import {
+  openVivadoSettingsDialog,
+  getDefaultProjectSettings,
+} from './settings-dialog.js';
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const RUN_CACHE_STORAGE_PREFIX = 'webverilog_run_cache_v1_';
 const CLOSABLE_DOCK_IDS = ['dock-drc', 'dock-methodology', 'dock-power', 'dock-timing'];
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
 const UI_LAYOUT_STORAGE_KEY = 'webverilog_fpga_ui_layout_v1';
+const EDITOR_SETTINGS_STORAGE_KEY = 'webverilog_fpga_editor_settings_v1';
 const DEFAULT_UI_LAYOUT = {
   flowNavWidth: 228,
   leftColWidth: 300,
@@ -266,6 +274,15 @@ class VivadoWebStudioApp {
     };
 
     // Sub-components
+    this.codeEditor = null;
+    this.netlistTree = null;
+    this.propertiesInspector = null;
+    this.blockDesignStudio = null;
+    this.leftSidebarTab = 'sources';
+    this.editorSettings = this._loadEditorSettings();
+    this._quickAccessItems = [];
+    this._quickAccessActiveIdx = 0;
+
     this.schematicViewer = null;
     this.deviceViewer = null;
     this.waveformViewer = null;
@@ -288,6 +305,36 @@ class VivadoWebStudioApp {
     // Editor DOM refs
     this.editorTextarea = null;
     this.editorGutter = null;
+  }
+
+  _loadEditorSettings() {
+    const defaults = {
+      fontSize: 13,
+      tabSize: 2,
+      wordWrap: false,
+      autocompleteEnabled: true,
+    };
+    try {
+      const raw = localStorage.getItem(EDITOR_SETTINGS_STORAGE_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        fontSize: Math.max(12, Math.min(18, Number(parsed.fontSize) || 13)),
+        tabSize: Number(parsed.tabSize) === 4 ? 4 : 2,
+        wordWrap: Boolean(parsed.wordWrap),
+        autocompleteEnabled: parsed.autocompleteEnabled !== undefined ? Boolean(parsed.autocompleteEnabled) : true,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  _saveEditorSettings() {
+    try {
+      localStorage.setItem(EDITOR_SETTINGS_STORAGE_KEY, JSON.stringify(this.editorSettings));
+    } catch {
+      /* ignore storage quota */
+    }
   }
 
   async init() {
@@ -693,6 +740,8 @@ class VivadoWebStudioApp {
       this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
       this.deviceViewer?.setImplementationResult?.(null);
     }
+    this._syncNetlistTree();
+    this.codeEditor?.setDiagnostics?.(this.messages, this.activeFilePath);
 
     const rptMount = $('reports-mount');
     if (rptMount && this.synthesisResult) {
@@ -744,6 +793,8 @@ class VivadoWebStudioApp {
         dirty: false,
       })),
     };
+    this.project.settings = getDefaultProjectSettings(this.project);
+    this._syncSimEngineFromSettings();
 
     this.virtualBoard?.pause?.();
     this.virtualBoard?.setBitfileLoaded?.(false, '');
@@ -767,6 +818,8 @@ class VivadoWebStudioApp {
     this._resetClosableDockTabs();
     this.deviceViewer?.setImplementationResult?.(null);
     this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
+    this.netlistTree?.clear?.();
+    this.propertiesInspector?.resetHistory?.();
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -1278,6 +1331,94 @@ class VivadoWebStudioApp {
    * Sub-Viewers Initialization
    * ------------------------------------------------------------------------ */
   _initSubViewers() {
+    this.propertiesInspector = new VivadoPropertiesInspector({
+      titleEl: $('properties-object-title'),
+      contentEl: $('properties-content'),
+      backBtnEl: $('btn-prop-back'),
+      forwardBtnEl: $('btn-prop-forward'),
+      optionsBtnEl: $('btn-prop-options'),
+      onGoToSource: (info) => this._handleGoToSource(info),
+      onFocusSchematic: (cellName) => this._focusCellInSchematic(cellName),
+      onFocusDevice: (cellName) => this._focusCellInDevice(cellName),
+    });
+
+    const netlistMount = $('netlist-mount');
+    if (netlistMount) {
+      this.netlistTree = new VivadoNetlistTree(netlistMount, {
+        onSelectCell: (cell) => {
+          if (!cell) return;
+          this._showProperties({
+            kind: 'netlist_cell',
+            name: cell.name || 'Cell',
+            type: cell.type || 'Primitive Cell',
+            properties: {
+              Type: cell.type || '—',
+              Module: cell.module || this.project?.topModule || '—',
+              LOC: cell.loc || cell.placement?.loc || '—',
+              BEL: cell.bel || cell.placement?.bel || '—',
+              Source: cell.src || (cell.file ? `${cell.file}:${cell.line || 1}` : '—'),
+              ...(cell.properties || {}),
+            },
+            parameters: cell.parameters,
+            connections: cell.connections,
+            meta: {
+              file: cell.file,
+              line: cell.line,
+              cellName: cell.name,
+              canFocusSchematic: true,
+              canFocusDevice: Boolean(this.implComplete),
+            },
+          });
+        },
+        onSelectNet: (net) => {
+          if (!net) return;
+          this._showProperties({
+            kind: 'netlist_net',
+            name: net.name || 'Net',
+            type: `Net (${net.width || 1}-bit)`,
+            properties: {
+              Name: net.name || '—',
+              Width: `${net.width || 1} bit(s)`,
+              Driver: net.driver || '—',
+              Fanout: String(net.fanout ?? net.loads?.length ?? '—'),
+              Source: net.src || '—',
+              ...(net.properties || {}),
+            },
+            meta: {
+              file: net.file,
+              line: net.line,
+              netName: net.name,
+            },
+          });
+        },
+        onSelectPort: (port) => {
+          if (!port) return;
+          this._showProperties({
+            kind: 'netlist_port',
+            name: port.name || 'Port',
+            type: `Top Port (${port.direction || 'inout'})`,
+            properties: {
+              Direction: port.direction || '—',
+              Width: `${port.width || 1} bit(s)`,
+              PackagePin: port.pin || '—',
+              IOStandard: port.iostandard || 'LVCMOS33',
+              ...(port.properties || {}),
+            },
+            meta: {
+              file: port.file,
+              line: port.line,
+              cellName: port.name,
+              canFocusSchematic: true,
+              canFocusDevice: Boolean(this.implComplete),
+            },
+          });
+        },
+        onGoToSource: (info) => this._handleGoToSource(info),
+        onFocusSchematic: (cellName) => this._focusCellInSchematic(cellName),
+        onFocusDevice: (cellName) => this._focusCellInDevice(cellName),
+      });
+    }
+
     const schematicMount = $('schematic-mount');
     if (schematicMount) {
       this.schematicViewer = new VivadoSchematicViewer(schematicMount, {
@@ -1286,6 +1427,79 @@ class VivadoWebStudioApp {
           this._updateContextBanner(mode === 'impl' ? 'implemented' : mode === 'xc7' ? 'synthesized' : 'elaborated');
         },
         onRequestImplPlacements: () => (this.implComplete ? (this.implResult?.cellPlacementsByName || {}) : null),
+        onGoToSource: ({ file, line, cellName } = {}) => this._handleGoToSource({ file, line, cellName }),
+        onHighlightInDevice: (cellName) => this._focusCellInDevice(cellName),
+      });
+    }
+
+    const bdMount = $('block-design-mount');
+    if (bdMount) {
+      this.blockDesignStudio = new VivadoBlockDesignStudio(bdMount, {
+        onSelectObject: (titleOrObj, rows, meta) => {
+          if (typeof titleOrObj === 'string') {
+            this._renderProperties(titleOrObj, Array.isArray(rows) ? rows : [], meta || {});
+          } else if (titleOrObj) {
+            this._showProperties(titleOrObj);
+          }
+        },
+        onValidateResult: (res) => {
+          const msgs = Array.isArray(res) ? res : (Array.isArray(res?.messages) ? res.messages : []);
+          if (msgs.length) {
+            this._setMessages([
+              ...this.messages.filter((m) => !String(m.code || '').startsWith('BD ')),
+              ...msgs,
+            ]);
+          }
+          const errs = msgs.filter((m) => String(m.severity || '').toUpperCase() === 'ERROR').length;
+          const warns = msgs.filter((m) => String(m.severity || '').toUpperCase() === 'WARNING').length;
+          const passed = Array.isArray(res) ? errs === 0 : (res?.ok !== false && errs === 0);
+          if (passed) {
+            this._setStatusHint(`Block Design validation passed (${warns} warning(s)).`, 'ok');
+            this.tclConsole?.print(`INFO: [BD 41-759] validate_bd_design passed (${warns} warning(s)).`, 'info');
+          } else {
+            this.activateDockPanel('dock-messages');
+            this._setStatusHint(`Block Design validation found ${errs} error(s), ${warns} warning(s).`, 'warn');
+            this.tclConsole?.print(`ERROR: [BD 41-758] validate_bd_design found ${errs} error(s). Check Messages.`, 'error');
+          }
+        },
+        onGenerateWrapper: ({ bdName, wrapperPath, wrapperCode, wrapperContent, bdJsonPath, bdJsonText, bdJsonContent } = {}) => {
+          if (!this.project) return;
+          const safeBdName = bdName || `${this.project.name || 'design_1'}_bd`;
+          const wPath = wrapperPath || `src/${safeBdName}_wrapper.v`;
+          const jPath = bdJsonPath || `bd/${safeBdName}.bd.json`;
+          const wText = typeof wrapperCode === 'string' ? wrapperCode : wrapperContent;
+          const jText = typeof bdJsonText === 'string' ? bdJsonText : bdJsonContent;
+
+          const upsert = (path, type, content) => {
+            if (!path || typeof content !== 'string') return;
+            const existing = this.project.files.find((f) => f.path === path);
+            if (existing) {
+              existing.content = content;
+              existing.type = type;
+              existing.dirty = true;
+            } else {
+              this.project.files.push({ path, type, content, dirty: true });
+            }
+          };
+
+          if (typeof wText === 'string') upsert(wPath, 'verilog', wText);
+          if (typeof jText === 'string') upsert(jPath, 'ip', jText);
+
+          this._refreshStaticAnalysis();
+          this._renderAllProjectViews();
+          this.saveProjectToStorage();
+          if (typeof wText === 'string') {
+            this.openFileInEditor(wPath, 1);
+          }
+          this.tclConsole?.print(
+            `INFO: [BD 41-1029] Generated HDL Wrapper "${wPath}"${typeof jText === 'string' ? ` and saved "${jPath}"` : ''}.`,
+            'info'
+          );
+          this._setStatusHint(`Generated Block Design HDL wrapper: ${wPath}`, 'ok');
+        },
+        onOpenIpCatalog: () => this._openIpCatalog(),
+        onOpenRtlNetlist: () => this.openSchematicFlow('rtl'),
+        getProjectModules: () => this.analysis?.modules || [],
       });
     }
 
@@ -1581,103 +1795,257 @@ class VivadoWebStudioApp {
   }
 
   /* --------------------------------------------------------------------------
-   * Multi-File Line-Numbered Verilog / XDC Code Editor
+   * Sources | Netlist Switcher & Cross-Probing Helpers
    * ------------------------------------------------------------------------ */
+  setLeftSidebarTab(tab = 'sources') {
+    const next = tab === 'netlist' ? 'netlist' : 'sources';
+    this.leftSidebarTab = next;
+
+    document.querySelectorAll('#sources-pane [data-sidebar-tab]').forEach((btn) => {
+      const isMatch = btn.getAttribute('data-sidebar-tab') === next;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+
+    const srcWrap = $('sources-view-wrap');
+    const netMount = $('netlist-mount');
+    if (srcWrap) {
+      srcWrap.classList.toggle('active', next === 'sources');
+      srcWrap.hidden = next !== 'sources';
+    }
+    if (netMount) {
+      netMount.classList.toggle('active', next === 'netlist');
+      netMount.hidden = next !== 'netlist';
+    }
+  }
+
+  _syncNetlistTree() {
+    if (!this.netlistTree) return;
+    if (!this.synthesisResult?.ok) {
+      this.netlistTree.clear?.();
+      return;
+    }
+    this.netlistTree.setNetlist?.({
+      rtlJson: this.synthesisResult.rtlJson,
+      xc7Json: this.synthesisResult.xc7Json,
+      topModule: this.synthesisResult.topModule || this.project?.topModule,
+      stage: this.implComplete ? 'impl' : 'synth',
+      implResult: this.implComplete ? this.implResult : null,
+      topPorts: this._getTopPorts(),
+    });
+  }
+
+  _syncSimEngineFromSettings() {
+    const engine = this.project?.settings?.simulation?.engine;
+    if (!engine) return;
+    this.simEnginePref = engine;
+    const sel = $('sim-engine-select');
+    if (sel) sel.value = engine;
+  }
+
+  _handleGoToSource({ file, line, cellName } = {}) {
+    if (!this.project) return;
+    if (file) {
+      const normalized = String(file).replace(/\\/g, '/').replace(/^\.\//, '');
+      const base = normalized.split('/').pop();
+      const match = this.project.files.find(
+        (f) => f.path === normalized || f.path.endsWith('/' + normalized) || f.path.split('/').pop() === base
+      );
+      if (match) {
+        this.openFileInEditor(match.path, Math.max(1, Number(line) || 1));
+        this._setStatusHint(`Cross-probed source: ${match.path}:${Math.max(1, Number(line) || 1)}`);
+        return;
+      }
+    }
+    if (cellName) {
+      const cleanSym = String(cellName).replace(/^\$/, '').split(/[.[\]/$]/).filter(Boolean).pop() || cellName;
+      if (this._goToSymbolDefinition(cleanSym)) return;
+    }
+    const topFile = this.analysis?.modules?.find((m) => m.name === this.project.topModule)?.file
+      || this.project.files.find((f) => getFileCategory(f) === 'verilog')?.path;
+    if (topFile) {
+      this.openFileInEditor(topFile, Math.max(1, Number(line) || 1));
+    }
+  }
+
+  async _focusCellInSchematic(cellName) {
+    if (!cellName) return;
+    const mode = this.implComplete ? 'impl' : this.synthesisResult?.ok ? 'xc7' : 'rtl';
+    await this.openSchematicFlow(mode);
+    this.schematicViewer?.focusCellByName?.(cellName);
+    this._setStatusHint(`Focused "${cellName}" in Schematic Viewer.`);
+  }
+
+  async _focusCellInDevice(cellName) {
+    if (!cellName) return;
+    if (!this.implComplete || !this.implResult) {
+      const ok = await this.runImplementationFlow({ openDeviceView: false });
+      if (!ok) return;
+    }
+    this.activateWorkspacePanel('panel-device');
+    this._updateContextBanner('implemented');
+    if (this.implResult) {
+      this.deviceViewer?.setImplementationResult?.(this.implResult);
+    }
+    requestAnimationFrame(() => {
+      const hit = this.deviceViewer?.focusCell?.(cellName);
+      if (hit) {
+        this._setStatusHint(`Highlighted placed cell "${cellName}" on Artix-7 Device Floorplan.`, 'ok');
+      } else {
+        this.deviceViewer?.fitView?.();
+        this._setStatusHint(`Opened Device Floorplan ("${cellName}" not mapped to a discrete site).`, 'warn');
+      }
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+   * Multi-File Vivado Code Editor (VivadoCodeEditor — Syntax, Folding, Find)
+   * ------------------------------------------------------------------------ */
+  _detectEditorLanguage(file) {
+    if (!file) return 'verilog';
+    const lower = String(file.path || '').toLowerCase();
+    if (file.type === 'xdc' || lower.endsWith('.xdc')) return 'xdc';
+    if (lower.endsWith('.sv') || lower.endsWith('.svh')) return 'systemverilog';
+    if (lower.endsWith('.json') || lower.endsWith('.xci')) return 'json';
+    return 'verilog';
+  }
+
+  _collectProjectSymbols() {
+    const out = new Set();
+    if (!this.project) return [];
+    for (const m of (this.analysis?.modules || [])) {
+      if (m.name) out.add(m.name);
+      for (const p of (m.ports || [])) {
+        if (p.name) out.add(p.name);
+      }
+    }
+    const declRe = /\b(?:module|parameter|localparam|wire|reg|logic|integer|input|output|inout|task|function)\b(?:\s+(?:wire|reg|logic|signed|unsigned))?(?:\s*\[[^\]]+\])?\s+([A-Za-z_][A-Za-z0-9_$]*)/g;
+    for (const f of (this.project.files || [])) {
+      if (getFileCategory(f) === 'xdc') continue;
+      let m;
+      declRe.lastIndex = 0;
+      while ((m = declRe.exec(f.content || '')) !== null) {
+        if (m[1]) out.add(m[1]);
+      }
+    }
+    return Array.from(out);
+  }
+
+  _getWordAtEditorCursor() {
+    const ta = this.editorTextarea;
+    if (!ta) return '';
+    const text = ta.value || '';
+    const pos = ta.selectionStart ?? 0;
+    const isId = (ch) => /[A-Za-z0-9_$]/.test(ch || '');
+    let start = pos;
+    let end = pos;
+    while (start > 0 && isId(text[start - 1])) start--;
+    while (end < text.length && isId(text[end])) end++;
+    return text.slice(start, end).trim();
+  }
+
+  _goToSymbolDefinition(symbolName) {
+    const sym = String(symbolName || '').trim();
+    if (!sym || !this.project) return false;
+    const esc = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const files = (this.project.files || []).filter((f) => {
+      const cat = getFileCategory(f);
+      return cat === 'verilog' || cat === 'sim';
+    });
+    // Prioritize active file for local signals, while checking all files for modules
+    const ordered = files.slice().sort((a, b) => {
+      if (a.path === this.activeFilePath) return -1;
+      if (b.path === this.activeFilePath) return 1;
+      return 0;
+    });
+
+    const modRe = new RegExp(`^\\s*module\\s+${esc}\\b`);
+    const declRe = new RegExp(`\\b(?:parameter|localparam|task|function|reg|wire|logic|integer|input|output|inout)\\b[^;\\n]*\\b${esc}\\b`);
+
+    // Pass 1: exact module definition across all files
+    for (const f of ordered) {
+      const lines = (f.content || '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (modRe.test(lines[i])) {
+          this.openFileInEditor(f.path, i + 1);
+          this._setStatusHint(`Go to Definition: module "${sym}" (${f.path}:${i + 1})`, 'ok');
+          return true;
+        }
+      }
+    }
+
+    // Pass 2: reg/wire/logic/parameter/localparam/task/function/port declaration
+    for (const f of ordered) {
+      const lines = (f.content || '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (declRe.test(lines[i])) {
+          this.openFileInEditor(f.path, i + 1);
+          this._setStatusHint(`Go to Definition: "${sym}" (${f.path}:${i + 1})`, 'ok');
+          return true;
+        }
+      }
+    }
+
+    this._setStatusHint(`No definition found for symbol "${sym}" in project sources.`, 'warn');
+    return false;
+  }
+
   _initEditorWidget() {
     const mount = $('code-editor-mount');
     if (!mount) return;
     mount.innerHTML = '';
 
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'display:flex;width:100%;height:100%;overflow:hidden;background:var(--viv-bg-code);';
-
-    const gutter = document.createElement('pre');
-    gutter.className = 'vivado-editor-gutter';
-    gutter.style.cssText =
-      'margin:0;padding:10px 8px 10px 6px;min-width:46px;text-align:right;user-select:none;' +
-      'background:var(--viv-bg-code-gutter);color:var(--viv-text-muted);border-right:1px solid var(--viv-border-subtle);' +
-      'font-family:var(--viv-font-mono);font-size:13px;line-height:1.55;overflow:hidden;flex-shrink:0;';
-
-    const ta = document.createElement('textarea');
-    ta.spellcheck = false;
-    ta.setAttribute('autocomplete', 'off');
-    ta.setAttribute('autocorrect', 'off');
-    ta.setAttribute('autocapitalize', 'off');
-    ta.setAttribute('aria-label', 'Verilog and XDC Source Editor');
-    ta.style.cssText =
-      'flex:1;width:100%;height:100%;border:0;resize:none;padding:10px 12px;margin:0;' +
-      'background:var(--viv-bg-code);color:var(--viv-text-primary);font-family:var(--viv-font-mono);' +
-      'font-size:13px;line-height:1.55;tab-size:2;white-space:pre;overflow:auto;outline:none;';
-
-    wrap.appendChild(gutter);
-    wrap.appendChild(ta);
-    mount.appendChild(wrap);
-
-    this.editorTextarea = ta;
-    this.editorGutter = gutter;
-
-    ta.addEventListener('scroll', () => {
-      gutter.scrollTop = ta.scrollTop;
-    });
-
-    ta.addEventListener('input', () => {
-      const file = this._getActiveFile();
-      if (file) {
-        file.content = ta.value;
-        file.dirty = true;
-        const cat = getFileCategory(file);
-        if (cat === 'verilog' || cat === 'xdc') {
-          this._markRunsOutOfDate();
+    this.codeEditor = new VivadoCodeEditor(mount, {
+      onChange: (value) => {
+        const file = this._getActiveFile();
+        if (file) {
+          file.content = value;
+          file.dirty = true;
+          const cat = getFileCategory(file);
+          if (cat === 'verilog' || cat === 'xdc') {
+            this._markRunsOutOfDate();
+          }
+          this._renderEditorTabs();
+          this._scheduleLightweightAnalysis();
         }
-        this._renderEditorTabs();
-        this._updateLineNumbers();
-        this._scheduleLightweightAnalysis();
-      }
+      },
+      onCursorChange: ({ line, col } = {}) => {
+        const status = $('editor-cursor-status');
+        if (status && line && col) status.textContent = `Ln ${line}, Col ${col}`;
+      },
+      onGoToDefinition: (symbolName) => this._goToSymbolDefinition(symbolName),
+      onSave: () => this.saveProjectToStorage(),
+      getProjectSymbols: () => this._collectProjectSymbols(),
+      fontSize: this.editorSettings.fontSize,
+      tabSize: this.editorSettings.tabSize,
+      wordWrap: this.editorSettings.wordWrap,
+      autocompleteEnabled: this.editorSettings.autocompleteEnabled,
     });
 
-    ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const start = ta.selectionStart;
-        const end = ta.selectionEnd;
-        ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
-        ta.selectionStart = ta.selectionEnd = start + 2;
-        ta.dispatchEvent(new Event('input'));
-      } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
-        e.preventDefault();
-        this.editorAction('toggleComment');
-      }
-    });
-
-    const updateCursor = () => {
-      const pos = ta.selectionStart || 0;
-      const before = ta.value.slice(0, pos);
-      const lines = before.split('\n');
-      const ln = lines.length;
-      const col = lines[lines.length - 1].length + 1;
-      const status = $('editor-cursor-status');
-      if (status) status.textContent = `Ln ${ln}, Col ${col}`;
-    };
-    ta.addEventListener('keyup', updateCursor);
-    ta.addEventListener('click', updateCursor);
+    this.editorTextarea = this.codeEditor.getTextarea?.() || mount.querySelector('textarea') || null;
+    this.editorGutter = null;
 
     const fontSel = $('editor-font-size');
-    fontSel?.addEventListener('change', () => {
-      const px = `${fontSel.value}px`;
-      ta.style.fontSize = px;
-      gutter.style.fontSize = px;
-    });
+    if (fontSel) {
+      fontSel.value = String(this.editorSettings.fontSize || 13);
+      fontSel.addEventListener('change', () => {
+        const px = Math.max(12, Math.min(18, Number(fontSel.value) || 13));
+        this.editorSettings.fontSize = px;
+        this._saveEditorSettings();
+        this.codeEditor?.setFontSize?.(px);
+      });
+    }
 
     $('btn-editor-add-file')?.addEventListener('click', () => this._openAddSourceModal('create'));
     $('btn-editor-lint')?.addEventListener('click', () => this.runLinterFlow());
+    $('btn-editor-find')?.addEventListener('click', () => this.codeEditor?.openFind?.({ replace: false }));
+    $('btn-editor-replace')?.addEventListener('click', () => this.codeEditor?.openFind?.({ replace: true }));
+    $('btn-editor-fold')?.addEventListener('click', () => this.codeEditor?.foldAll?.());
+    $('btn-editor-unfold')?.addEventListener('click', () => this.codeEditor?.unfoldAll?.());
   }
 
   _updateLineNumbers() {
-    if (!this.editorTextarea || !this.editorGutter) return;
-    const lineCount = Math.max(1, this.editorTextarea.value.split('\n').length);
-    let out = '';
-    for (let i = 1; i <= lineCount; i++) out += i + '\n';
-    this.editorGutter.textContent = out;
+    // Maintained internally by VivadoCodeEditor
   }
 
   _scheduleLightweightAnalysis() {
@@ -1727,6 +2095,8 @@ class VivadoWebStudioApp {
     }
 
     this.project = loaded || cloneDemoProject(demo);
+    this.project.settings = getDefaultProjectSettings(this.project);
+    this._syncSimEngineFromSettings();
     const sel = $('demo-project-select');
     if (sel) sel.value = demo.id;
 
@@ -1753,6 +2123,8 @@ class VivadoWebStudioApp {
     this._resetClosableDockTabs();
     this.deviceViewer?.setImplementationResult?.(null);
     this.schematicViewer?.setImplPlacements?.(null, { autoRenderIfActive: false });
+    this.netlistTree?.clear?.();
+    this.propertiesInspector?.resetHistory?.();
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
@@ -1826,9 +2198,12 @@ class VivadoWebStudioApp {
       xdc.content = newText;
       xdc.dirty = true;
     }
-    if (this.activeFilePath === xdc.path && this.editorTextarea) {
-      this.editorTextarea.value = newText;
-      this._updateLineNumbers();
+    if (this.activeFilePath === xdc.path) {
+      if (this.codeEditor?.setValue) {
+        this.codeEditor.setValue(newText, { filePath: xdc.path, language: 'xdc', preserveScroll: true });
+      } else if (this.editorTextarea) {
+        this.editorTextarea.value = newText;
+      }
     }
     this._markRunsOutOfDate();
     this._renderSourcesTree();
@@ -1928,16 +2303,19 @@ class VivadoWebStudioApp {
     this._renderEditorContent();
     this._renderSourcesTree();
 
-    if (lineNumber && this.editorTextarea) {
-      const lines = file.content.split('\n');
-      const targetIdx = Math.max(0, Math.min(lines.length - 1, lineNumber - 1));
-      let offset = 0;
-      for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
-      this.editorTextarea.focus();
-      this.editorTextarea.setSelectionRange(offset, offset + (lines[targetIdx]?.length || 0));
-      const approxLineHeight = 20;
-      this.editorTextarea.scrollTop = Math.max(0, targetIdx * approxLineHeight - 120);
-      if (this.editorGutter) this.editorGutter.scrollTop = this.editorTextarea.scrollTop;
+    if (lineNumber) {
+      if (typeof this.codeEditor?.goToLine === 'function') {
+        this.codeEditor.goToLine(lineNumber, 1);
+      } else if (this.editorTextarea) {
+        const lines = file.content.split('\n');
+        const targetIdx = Math.max(0, Math.min(lines.length - 1, lineNumber - 1));
+        let offset = 0;
+        for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
+        this.editorTextarea.focus();
+        this.editorTextarea.setSelectionRange(offset, offset + (lines[targetIdx]?.length || 0));
+        const approxLineHeight = 20;
+        this.editorTextarea.scrollTop = Math.max(0, targetIdx * approxLineHeight - 120);
+      }
     }
 
     this._showProperties({
@@ -1989,9 +2367,16 @@ class VivadoWebStudioApp {
     const file = this._getActiveFile();
     const label = $('editor-active-filename');
     if (label) label.textContent = file ? file.path : 'No file open';
-    if (!this.editorTextarea) return;
-    this.editorTextarea.value = file ? file.content : '';
-    this._updateLineNumbers();
+    if (this.codeEditor?.setValue) {
+      this.codeEditor.setValue(file ? file.content : '', {
+        filePath: file?.path || '',
+        language: this._detectEditorLanguage(file),
+        preserveScroll: false,
+      });
+      this.codeEditor.setDiagnostics?.(this.messages, this.activeFilePath);
+    } else if (this.editorTextarea) {
+      this.editorTextarea.value = file ? file.content : '';
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -2609,6 +2994,43 @@ class VivadoWebStudioApp {
   }
 
   async editorAction(action) {
+    if (action === 'undo') {
+      this.codeEditor?.undo?.();
+      return;
+    }
+    if (action === 'redo') {
+      this.codeEditor?.redo?.();
+      return;
+    }
+    if (action === 'find') {
+      this.codeEditor?.openFind?.({ replace: false });
+      return;
+    }
+    if (action === 'replace') {
+      this.codeEditor?.openFind?.({ replace: true });
+      return;
+    }
+    if (action === 'foldAll') {
+      this.codeEditor?.foldAll?.();
+      return;
+    }
+    if (action === 'unfoldAll') {
+      this.codeEditor?.unfoldAll?.();
+      return;
+    }
+    if (action === 'indent') {
+      this.codeEditor?.indentSelection?.(false);
+      return;
+    }
+    if (action === 'unindent') {
+      this.codeEditor?.indentSelection?.(true);
+      return;
+    }
+    if (action === 'toggleComment' && typeof this.codeEditor?.toggleComment === 'function') {
+      this.codeEditor.toggleComment();
+      return;
+    }
+
     const ta = this.editorTextarea;
     if (!ta) return;
     ta.focus();
@@ -2800,6 +3222,12 @@ class VivadoWebStudioApp {
     );
     setText('summary-part', BASYS3_PART.part);
     setText('summary-top-module', this.project.topModule || '(auto)');
+    const settings = getDefaultProjectSettings(this.project);
+    setText('summary-target-language', settings.general.targetLanguage || 'Verilog');
+    setText('summary-synth-strategy', settings.synthesis.strategy);
+    setText('summary-synth-report-strategy', settings.synthesis.reportStrategy);
+    setText('summary-impl-strategy', settings.implementation.strategy);
+    setText('summary-impl-report-strategy', settings.implementation.reportStrategy);
 
     const s = this.synthesisResult;
     const u = s?.utilization || {};
@@ -2917,11 +3345,16 @@ class VivadoWebStudioApp {
         : 'Not started';
     const implIcon = this.implComplete ? '<span class="run-check">✓</span>' : '';
 
+    const settings = getDefaultProjectSettings(this.project);
+    const synthStrat = settings.synthesis.strategy;
+    const implStrat = settings.implementation.strategy;
+
     tbody.innerHTML = `
       <tr>
         <td>▾ ${synthIcon}<strong>synth_1</strong></td>
         <td>constrs_1</td>
         <td>${escapeHtml(synthStatus)}</td>
+        <td title="${escapeHtml(synthStrat)}">${escapeHtml(synthStrat)}</td>
         <td class="num">${s?.ok ? fmtNum(t.wns, 3) : '—'}</td>
         <td class="num">${s?.ok ? fmtNum(t.tns, 3) : '—'}</td>
         <td class="num">${s?.ok ? fmtNum(t.whs, 3) : '—'}</td>
@@ -2937,6 +3370,7 @@ class VivadoWebStudioApp {
         <td class="run-child-indent">▸ ${implIcon}impl_1</td>
         <td>constrs_1</td>
         <td>${escapeHtml(implStatus)}</td>
+        <td title="${escapeHtml(implStrat)}">${escapeHtml(implStrat)}</td>
         <td class="num">${this.implComplete ? fmtNum(it.wns, 3) : '—'}</td>
         <td class="num">${this.implComplete ? fmtNum(it.tns, 3) : '—'}</td>
         <td class="num">${this.implComplete ? fmtNum(it.whs, 3) : '—'}</td>
@@ -2998,6 +3432,7 @@ class VivadoWebStudioApp {
   _setMessages(newMsgs) {
     this.messages = this._deduplicateMessages(Array.isArray(newMsgs) ? newMsgs : []);
     this._renderMessagesList();
+    this.codeEditor?.setDiagnostics?.(this.messages, this.activeFilePath);
   }
 
   _renderMessagesList() {
@@ -3070,17 +3505,34 @@ class VivadoWebStudioApp {
     pre.scrollTop = pre.scrollHeight;
   }
 
-  _showProperties(obj) {
-    const title = $('properties-object-title');
+  _renderProperties(title, rows, meta = {}) {
+    if (this.propertiesInspector?.showObject) {
+      this.propertiesInspector.showObject(title, rows, meta);
+      return;
+    }
+    const titleEl = $('properties-object-title');
     const body = $('properties-content');
     if (!body) return;
-    if (!obj) {
-      if (title) title.textContent = 'Properties';
+    if (titleEl) titleEl.textContent = title || 'Properties';
+    if (!Array.isArray(rows) || rows.length === 0) {
       body.innerHTML = '<div style="padding:16px;color:var(--viv-text-muted);text-align:center;">Select an object to see properties</div>';
       return;
     }
-    if (title) title.textContent = obj.name || 'Properties';
+    body.innerHTML = `
+      <table class="vivado-grid-table" style="width:100%;">
+        <thead><tr><th>Property</th><th>Value</th></tr></thead>
+        <tbody>
+          ${rows.map(([k, v]) => `<tr><td style="font-weight:600;color:var(--viv-text-secondary);">${escapeHtml(k)}</td><td class="mono" style="white-space:normal;word-break:break-word;">${escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`).join('')}
+        </tbody>
+      </table>
+    `;
+  }
 
+  _showProperties(obj) {
+    if (!obj) {
+      this._renderProperties('Properties', [], {});
+      return;
+    }
     const rows = [];
     if (obj.type) rows.push(['Type', obj.type]);
     if (obj.kind) rows.push(['Class', obj.kind]);
@@ -3095,100 +3547,21 @@ class VivadoWebStudioApp {
         rows.push([`pin.${k}`, Array.isArray(v) ? v.join(', ') : v]);
       }
     }
-
-    body.innerHTML = `
-      <table class="vivado-grid-table" style="width:100%;">
-        <thead><tr><th>Property</th><th>Value</th></tr></thead>
-        <tbody>
-          ${rows.map(([k, v]) => `<tr><td style="font-weight:600;color:var(--viv-text-secondary);">${escapeHtml(k)}</td><td class="mono" style="white-space:normal;word-break:break-word;">${escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`).join('')}
-        </tbody>
-      </table>
-    `;
+    const meta = {
+      kind: obj.kind || '',
+      file: obj.meta?.file || obj.file || obj.properties?.File || '',
+      line: obj.meta?.line || obj.line || null,
+      cellName: obj.meta?.cellName || (obj.kind === 'cell' || obj.kind === 'netlist_cell' || obj.kind === 'placed_site' ? obj.name : ''),
+      canFocusSchematic: Boolean(obj.meta?.canFocusSchematic || obj.kind === 'cell' || obj.kind === 'netlist_cell' || obj.kind === 'placed_site'),
+      canFocusDevice: Boolean(obj.meta?.canFocusDevice || ((obj.kind === 'cell' || obj.kind === 'netlist_cell' || obj.kind === 'placed_site') && this.implComplete)),
+      ...(obj.meta || {}),
+    };
+    this._renderProperties(obj.name || 'Properties', rows, meta);
   }
 
   _renderBlockDesignCanvas() {
-    const mount = $('block-design-mount');
-    if (!mount || !this.project) return;
-    const topPorts = this._getTopPorts();
-    const mods = this.analysis?.modules || [];
-    const subMods = mods.filter((m) => m.name !== this.project.topModule);
-    const hasVga = topPorts.some((p) => /vga|hsync|vsync/i.test(p.name));
-    const hasUart = topPorts.some((p) => /rstx|rsrx|uart/i.test(p.name));
-    const hasSeg = topPorts.some((p) => /seg|an/i.test(p.name));
-
-    mount.innerHTML = `
-      <div class="bd-canvas-wrap">
-        <div class="bd-toolbar">
-          <span style="font-weight:600;">Vivado IP Integrator — Block Design (${escapeHtml(this.project.name)}_bd.bd)</span>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="vivado-btn" id="bd-btn-add-ip">+ Add IP Core</button>
-            <button type="button" class="vivado-btn" id="bd-btn-open-schematic">Open RTL Schematic</button>
-            <button type="button" class="vivado-btn vivado-btn-primary" id="bd-btn-validate">Validate Design</button>
-          </div>
-        </div>
-        <div class="bd-diagram-stage">
-          <svg viewBox="0 0 920 420" width="900" height="410" style="max-width:100%;height:auto;font-family:var(--viv-font-ui);">
-            <defs>
-              <marker id="bd-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d6fd8"/>
-              </marker>
-            </defs>
-            <!-- Left Basys 3 Input Interfaces -->
-            <g transform="translate(24,42)">
-              <rect width="190" height="330" rx="4" fill="var(--viv-bg-panel)" stroke="#1d6fd8" stroke-width="1.6"/>
-              <rect width="190" height="28" rx="3" fill="#1d6fd8"/>
-              <text x="10" y="18" fill="#fff" font-size="12" font-weight="700">Basys 3 Board Inputs</text>
-              <text x="14" y="62" fill="var(--viv-text-primary)" font-size="12">• 100 MHz Clock (W5)</text>
-              <text x="14" y="102" fill="var(--viv-text-primary)" font-size="12">• 16× Slide Switches (sw[15:0])</text>
-              <text x="14" y="142" fill="var(--viv-text-primary)" font-size="12">• 5× Pushbuttons (btnC/U/D/L/R)</text>
-              <text x="14" y="182" fill="${hasUart ? 'var(--viv-text-primary)' : 'var(--viv-text-muted)'}" font-size="12">• USB-UART RX (B18)</text>
-              <text x="14" y="222" fill="var(--viv-text-muted)" font-size="12">• PMOD JA/JB/JC/JXADC</text>
-            </g>
-            <!-- Center Top Module -->
-            <g transform="translate(290,32)">
-              <rect width="340" height="350" rx="5" fill="var(--viv-bg-panel)" stroke="#25a23a" stroke-width="2"/>
-              <rect width="340" height="32" rx="4" fill="#25a23a"/>
-              <text x="12" y="21" fill="#fff" font-size="13" font-weight="700">${escapeHtml(this.project.topModule || 'top')} (xc7a35tcpg236-1)</text>
-              <text x="14" y="56" fill="var(--viv-text-secondary)" font-size="11.5">RTL Top Module • ${topPorts.length} Logical Ports</text>
-              ${subMods.length
-                ? subMods.slice(0, 4).map((m, idx) => `
-                  <g transform="translate(18, ${76 + idx * 62})">
-                    <rect width="304" height="48" rx="3" fill="var(--viv-bg-panel-alt)" stroke="var(--viv-border-strong)"/>
-                    <text x="12" y="20" fill="var(--viv-link)" font-size="12" font-weight="700">${escapeHtml(m.name)}</text>
-                    <text x="12" y="38" fill="var(--viv-text-muted)" font-size="11">${escapeHtml((m.file || '').split('/').pop())} • ${m.ports?.length || 0} ports</text>
-                  </g>`).join('')
-                : `<g transform="translate(18, 95)">
-                    <rect width="304" height="72" rx="3" fill="var(--viv-bg-panel-alt)" stroke="var(--viv-border-strong)"/>
-                    <text x="14" y="30" fill="var(--viv-text-primary)" font-size="12" font-weight="600">Single-Module Synthesizable Core</text>
-                    <text x="14" y="52" fill="var(--viv-text-muted)" font-size="11">Click "+ Add IP Core" to instantiate clk_wiz / BRAM / UART</text>
-                  </g>`
-              }
-            </g>
-            <!-- Right Basys 3 Output Peripherals -->
-            <g transform="translate(706,42)">
-              <rect width="190" height="330" rx="4" fill="var(--viv-bg-panel)" stroke="#0f766e" stroke-width="1.6"/>
-              <rect width="190" height="28" rx="3" fill="#0f766e"/>
-              <text x="10" y="18" fill="#fff" font-size="12" font-weight="700">Basys 3 Peripherals</text>
-              <text x="14" y="62" fill="var(--viv-text-primary)" font-size="12">• 16× SMD LEDs (led[15:0])</text>
-              <text x="14" y="102" fill="${hasSeg ? 'var(--viv-text-primary)' : 'var(--viv-text-muted)'}" font-size="12">• 4-Digit 7-Seg (Active-Low)</text>
-              <text x="14" y="142" fill="${hasVga ? 'var(--viv-text-primary)' : 'var(--viv-text-muted)'}" font-size="12">• VGA 640×480 @ 60Hz</text>
-              <text x="14" y="182" fill="${hasUart ? 'var(--viv-text-primary)' : 'var(--viv-text-muted)'}" font-size="12">• USB-UART TX (A18)</text>
-            </g>
-            <!-- Interconnect Arrows -->
-            <line x1="214" y1="100" x2="288" y2="100" stroke="#1d6fd8" stroke-width="2" marker-end="url(#bd-arrow)"/>
-            <line x1="214" y1="160" x2="288" y2="160" stroke="#1d6fd8" stroke-width="2" marker-end="url(#bd-arrow)"/>
-            <line x1="214" y1="220" x2="288" y2="220" stroke="#1d6fd8" stroke-width="2" marker-end="url(#bd-arrow)"/>
-            <line x1="630" y1="100" x2="704" y2="100" stroke="#0f766e" stroke-width="2" marker-end="url(#bd-arrow)"/>
-            <line x1="630" y1="160" x2="704" y2="160" stroke="#0f766e" stroke-width="2" marker-end="url(#bd-arrow)"/>
-            <line x1="630" y1="220" x2="704" y2="220" stroke="#0f766e" stroke-width="2" marker-end="url(#bd-arrow)"/>
-          </svg>
-        </div>
-      </div>
-    `;
-
-    $('bd-btn-add-ip')?.addEventListener('click', () => this._openIpCatalog());
-    $('bd-btn-open-schematic')?.addEventListener('click', () => this.openSchematicFlow('rtl'));
-    $('bd-btn-validate')?.addEventListener('click', () => this.runLinterFlow());
+    if (!this.project) return;
+    this.blockDesignStudio?.loadFromProject?.(this.project);
   }
 
   /* --------------------------------------------------------------------------
@@ -3273,10 +3646,12 @@ class VivadoWebStudioApp {
 
   resetDesignRuns() {
     this.synthesisResult = null;
+    this.implResult = null;
     this.implComplete = false;
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.virtualBoard?.setBitfileLoaded?.(false, '');
+    this.netlistTree?.clear?.();
     this._updateTopStatusBadge('Ready', 'neutral');
     this._renderAllProjectViews();
     this.tclConsole?.print('INFO: [Runs] Reset synth_1 and impl_1 successfully.', 'info');
@@ -3338,10 +3713,11 @@ class VivadoWebStudioApp {
         const cat = getFileCategory(f);
         return cat === 'verilog' || cat === 'sim';
       });
+      const simRuntimeNs = Number(this.project?.settings?.simulation?.runtimeNs) || 200000;
       const res = await runBehavioralSimulation({
         files: simFiles,
         simTop: this.project.simTop,
-        maxTimeNs: 200000,
+        maxTimeNs: simRuntimeNs,
         preferBackend: this.backendInfo?.available === true,
         simEngine: this.simEnginePref,
         onProgress: (ev) => {
@@ -3417,9 +3793,10 @@ class VivadoWebStudioApp {
     this._renderSourcesTree();
     this._renderProjectSummary();
     this.isBusy = true;
+    const synthStrat = getDefaultProjectSettings(this.project).synthesis.strategy;
     this._updateTopStatusBadge('Synthesizing (XC7)...', 'running');
-    this._setStatusHint('Running Artix-7 (xc7a35tcpg236-1) Synthesis + Static Timing Analysis...');
-    this.tclConsole?.print(`launch_runs synth_1 -part ${BASYS3_PART.part} -top ${this.project.topModule}`, 'info');
+    this._setStatusHint(`Running Artix-7 (xc7a35tcpg236-1) Synthesis [${synthStrat}] + Static Timing Analysis...`);
+    this.tclConsole?.print(`launch_runs synth_1 -part ${BASYS3_PART.part} -top ${this.project.topModule} -strategy "${synthStrat}"`, 'info');
 
     try {
       const designFiles = this.project.files.filter((f) => getFileCategory(f) === 'verilog');
@@ -3473,6 +3850,7 @@ class VivadoWebStudioApp {
             defaultMode: schematicMode,
           });
         }
+        this._syncNetlistTree();
 
         const rptMount = $('reports-mount');
         if (rptMount) renderReportsPanel(rptMount, res);
@@ -3587,17 +3965,19 @@ class VivadoWebStudioApp {
     this._setMessages([...nonDrcSynthMsgs, ...implWarnings, ...implDrcMsgs]);
 
     this.deviceViewer?.setImplementationResult?.(implRes);
+    this._syncNetlistTree();
     this._updateTopStatusBadge('Implementation Complete', 'ok');
     this._renderAllProjectViews();
+    const implStrat = getDefaultProjectSettings(this.project).implementation.strategy;
     const wnsDisp = Number.isFinite(implRes?.timing?.wns)
       ? `${fmtNum(implRes.timing.wns, 3)} ns`
       : 'inf';
     this._setStatusHint(
-      `Implementation Complete (WNS: ${wnsDisp}, Placed: ${implRes?.placements?.length || 0} sites, Routed: ${implRes?.routes?.length || 0} nets). Open Device or Schematic under Open Implemented Design.`,
+      `Implementation Complete [${implStrat}] (WNS: ${wnsDisp}, Placed: ${implRes?.placements?.length || 0} sites, Routed: ${implRes?.routes?.length || 0} nets).`,
       'ok'
     );
     this.tclConsole?.print(
-      `INFO: [Impl] impl_1 Complete (opt_design -> place_design -> route_design) — ${implRes?.placements?.length || 0} placed sites, ${implRes?.routes?.length || 0} routed nets, WNS = ${wnsDisp}, Power = ${fmtNum(implRes?.power?.totalW, 3)} W.`,
+      `INFO: [Impl] impl_1 Complete [${implStrat}] (opt_design -> place_design -> route_design) — ${implRes?.placements?.length || 0} placed sites, ${implRes?.routes?.length || 0} routed nets, WNS = ${wnsDisp}, Power = ${fmtNum(implRes?.power?.totalW, 3)} W.`,
       'info'
     );
 
@@ -4334,41 +4714,67 @@ class VivadoWebStudioApp {
     return { close };
   }
 
-  _openSettingsModal() {
+  _openSettingsModal(initialCategory = 'general') {
     if (!this.project) return;
-    this._openModal(
-      'Project Settings — Vivado 2025.2 Web Studio',
-      `
-        <table class="summary-kv-table" style="width:100%;">
-          <tr><td>Project Name:</td><td><input id="set-proj-name" type="text" value="${escapeHtml(this.project.name)}" style="width:100%;padding:4px 6px;"/></td></tr>
-          <tr><td>Target Device:</td><td><strong>${BASYS3_PART.part}</strong> (Digilent Basys 3 — Artix-7, 100 MHz W5)</td></tr>
-          <tr><td>Top Synthesis Module:</td><td><input id="set-top-mod" type="text" value="${escapeHtml(this.project.topModule)}" style="width:100%;padding:4px 6px;"/></td></tr>
-          <tr><td>Top Simulation Module:</td><td><input id="set-sim-top" type="text" value="${escapeHtml(this.project.simTop)}" style="width:100%;padding:4px 6px;"/></td></tr>
-        </table>
-      `,
-      [
-        {
-          label: 'Reset Current Demo to Defaults',
-          onClick: () => {
-            localStorage.removeItem(STORAGE_KEY_PREFIX + this.project.id);
-            this.loadProjectById(this.project.id, { tryLocalStorage: false });
-          },
-        },
-        { label: 'Cancel' },
-        {
-          label: 'Apply & Save',
-          primary: true,
-          onClick: () => {
-            this.project.name = ($('set-proj-name')?.value || '').trim() || this.project.name;
-            this.project.topModule = ($('set-top-mod')?.value || '').trim() || this.project.topModule;
-            this.project.simTop = ($('set-sim-top')?.value || '').trim() || this.project.simTop;
-            this._refreshStaticAnalysis();
-            this._renderAllProjectViews();
-            this.saveProjectToStorage();
-          },
-        },
-      ]
-    );
+    if (typeof this._activeModalCleanup === 'function') {
+      this._activeModalCleanup();
+    }
+    this.project.settings = getDefaultProjectSettings(this.project);
+    openVivadoSettingsDialog({
+      project: this.project,
+      editorSettings: this.editorSettings,
+      currentTheme: this._isDarkTheme() ? 'dark' : 'light',
+      currentLayout: this.currentLayoutPreset || 'default',
+      initialCategory,
+      onApply: ({ projectSettings, general, editorSettings, theme, layout }) => {
+        if (!this.project) return;
+        this.project.settings = projectSettings;
+        if (general?.projectName) this.project.name = general.projectName;
+        if (general?.topModule) this.project.topModule = general.topModule;
+        if (general?.simTop) this.project.simTop = general.simTop;
+
+        this._syncSimEngineFromSettings();
+
+        if (editorSettings) {
+          this.editorSettings = {
+            fontSize: Math.max(12, Math.min(18, Number(editorSettings.fontSize) || 13)),
+            tabSize: Number(editorSettings.tabSize) === 4 ? 4 : 2,
+            wordWrap: Boolean(editorSettings.wordWrap),
+            autocompleteEnabled: Boolean(editorSettings.autocompleteEnabled),
+          };
+          this._saveEditorSettings();
+          this.codeEditor?.setFontSize?.(this.editorSettings.fontSize);
+          this.codeEditor?.setTabSize?.(this.editorSettings.tabSize);
+          this.codeEditor?.setWordWrap?.(this.editorSettings.wordWrap);
+          this.codeEditor?.setAutocompleteEnabled?.(this.editorSettings.autocompleteEnabled);
+          const fontSel = $('editor-font-size');
+          if (fontSel) fontSel.value = String(this.editorSettings.fontSize);
+        }
+
+        if (theme && (theme === 'dark') !== this._isDarkTheme()) {
+          this.setTheme(theme);
+        }
+        if (layout && layout !== this.currentLayoutPreset) {
+          this.setLayoutPreset(layout);
+        }
+
+        this._refreshStaticAnalysis();
+        this._renderAllProjectViews();
+        this.saveProjectToStorage();
+        this.tclConsole?.print(
+          `INFO: [Settings] Updated project settings — Synth: "${projectSettings.synthesis.strategy}", Impl: "${projectSettings.implementation.strategy}".`,
+          'info'
+        );
+        this._setStatusHint(
+          `Settings saved — Synth: ${projectSettings.synthesis.strategy} | Impl: ${projectSettings.implementation.strategy}`,
+          'ok'
+        );
+      },
+      onResetDemo: () => {
+        localStorage.removeItem(STORAGE_KEY_PREFIX + this.project.id);
+        this.loadProjectById(this.project.id, { tryLocalStorage: false });
+      },
+    });
   }
 
   _openAddSourceModal(initialTab = 'import', defaultCategory = 'verilog') {
@@ -4753,6 +5159,7 @@ class VivadoWebStudioApp {
     } else if (panelId === 'panel-block-design') {
       this._renderBlockDesignCanvas();
       this._updateContextBanner('block-design');
+      requestAnimationFrame(() => this.blockDesignStudio?.resize?.());
     } else if (panelId === 'panel-hardware') {
       this._updateContextBanner('hardware');
       requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
@@ -4823,6 +5230,24 @@ class VivadoWebStudioApp {
         else this.tclConsole?.print('WARNING: Run Simulation first before exporting VCD.', 'warning');
         return;
       case 'open-editor': return this.activateWorkspacePanel('panel-editor');
+      case 'editor-undo':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.undo?.();
+      case 'editor-redo':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.redo?.();
+      case 'editor-find':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.openFind?.({ replace: false });
+      case 'editor-replace':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.openFind?.({ replace: true });
+      case 'editor-fold-all':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.foldAll?.();
+      case 'editor-unfold-all':
+        this.activateWorkspacePanel('panel-editor');
+        return this.codeEditor?.unfoldAll?.();
       case 'language-templates': return this._openTemplates();
       case 'auto-assign-pins': {
         const assigned = autoAssignBasys3Pins(this._getTopPorts());
@@ -4832,7 +5257,7 @@ class VivadoWebStudioApp {
         this.activateWorkspacePanel('panel-io-planning');
         return;
       }
-      case 'quick-access': return $('quick-access-input')?.focus();
+      case 'quick-access': return this._openQuickAccess();
       case 'run-linter': return this.runLinterFlow();
       case 'run-simulation': return this.runSimulationFlow();
       case 'run-synthesis': return this.runSynthesisFlow({ switchToSchematic: false });
@@ -4984,29 +5409,8 @@ class VivadoWebStudioApp {
     $('btn-wf-download-vcd')?.addEventListener('click', () => this._downloadCurrentVcd());
     $('btn-wf-rerun-sim')?.addEventListener('click', () => this.runSimulationFlow());
 
-    // Quick Access command runner
-    const qa = $('quick-access-input');
-    qa?.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter') return;
-      const q = qa.value.trim().toLowerCase();
-      qa.value = '';
-      if (!q) return;
-      if (q.includes('synth')) this.runSynthesisFlow({ switchToSchematic: false });
-      else if (q.includes('sim') || q.includes('wave')) this.runSimulationFlow();
-      else if (q.includes('schem') || q.includes('rtl')) this.openSchematicFlow('rtl');
-      else if (q.includes('pin') || q.includes('xdc') || q.includes('io')) this.activateWorkspacePanel('panel-io-planning');
-      else if (q.includes('program')) this.programDeviceFlow();
-      else if (q.includes('hw') || q.includes('basys') || q.includes('board')) this.openHardwareManagerFlow();
-      else if (q.includes('bit')) this.runGenerateBitstreamFlow();
-      else if (q.includes('lint')) this.runLinterFlow();
-      else if (q.includes('ip')) this._openIpCatalog();
-      else if (q.includes('temp')) this._openTemplates();
-      else {
-        const match = this.project?.files.find((f) => f.path.toLowerCase().includes(q));
-        if (match) this.openFileInEditor(match.path);
-        else this.tclConsole?.execute(q);
-      }
-    });
+    // Quick Access Fuzzy Search Dropdown
+    this._bindQuickAccess();
 
     // Project Summary Overview | Dashboard subtabs
     document.querySelectorAll('[data-summary-view]').forEach((btn) => {
@@ -5016,6 +5420,258 @@ class VivadoWebStudioApp {
         const grid = document.querySelector('#panel-summary .summary-dashboard-grid');
         if (grid) grid.classList.toggle('dashboard-compact', this.summaryView === 'dashboard');
       });
+    });
+  }
+
+  _fuzzyScore(query, target) {
+    const q = String(query || '').trim().toLowerCase();
+    const t = String(target || '').toLowerCase();
+    if (!q) return 1;
+    if (!t) return -1;
+    if (t === q) return 1000;
+    if (t.startsWith(q)) return 800 - t.length * 0.1;
+    const subIdx = t.indexOf(q);
+    if (subIdx >= 0) return 600 - subIdx * 2 - t.length * 0.05;
+    // Fuzzy subsequence matching
+    let qi = 0;
+    let score = 0;
+    let streak = 0;
+    for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+      if (t[ti] === q[qi]) {
+        qi++;
+        streak++;
+        const isBoundary = ti === 0 || /[\s\-_/.:()]/.test(t[ti - 1]);
+        score += 10 + streak * 4 + (isBoundary ? 12 : 0);
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === q.length ? score : -1;
+  }
+
+  _getQuickAccessCatalog() {
+    const items = [
+      // Flow Navigator actions
+      { label: 'Run Synthesis (Artix-7 XC7)', sub: 'Launch synth_1 synthesis & STA', cat: 'Flow', shortcut: 'F7', run: () => this.runSynthesisFlow({ switchToSchematic: false }) },
+      { label: 'Run Implementation (Place & Route)', sub: 'opt_design -> place_design -> route_design + Device view', cat: 'Flow', shortcut: 'F9', run: () => this.runImplementationFlow({ openDeviceView: true }) },
+      { label: 'Run Behavioral Simulation', sub: 'Compile & launch IEEE-1364 simulation + Waveform', cat: 'Flow', shortcut: 'F11', run: () => this.runSimulationFlow() },
+      { label: 'Run RTL Linter', sub: 'Elaboration & RTL rule checks', cat: 'Flow', run: () => this.runLinterFlow() },
+      { label: 'Open Elaborated Design (RTL Schematic)', sub: 'View interactive RTL schematic', cat: 'Flow', shortcut: 'Ctrl+E', run: () => this.openSchematicFlow('rtl') },
+      { label: 'Open Synthesized Design (XC7 Schematic)', sub: 'View Artix-7 LUT6 / FDRE primitive netlist', cat: 'Flow', run: () => this.openSchematicFlow('xc7') },
+      { label: 'Open Implemented Design (Device Floorplan)', sub: 'View Artix-7 xc7a35tcpg236-1 die placement & routing', cat: 'Flow', run: () => this.openDesignToolFlow('impl', 'device') },
+      { label: 'Generate Bitstream', sub: 'Run DRC & compile Virtual Basys 3 bitstream', cat: 'Flow', run: () => this.runGenerateBitstreamFlow() },
+      { label: 'Open Hardware Manager (Virtual Basys 3)', sub: 'Interact with switches, LEDs, 7-Seg, VGA, UART', cat: 'Flow', shortcut: 'F12', run: () => this.openHardwareManagerFlow() },
+      { label: 'Program Device (xc7a35t_0)', sub: 'Load .bit onto Virtual Basys 3 board', cat: 'Flow', run: () => this.programDeviceFlow() },
+      { label: 'Open Block Design (IP Integrator)', sub: 'Interactive Block Design Studio & HDL Wrapper', cat: 'Flow', run: () => this.activateWorkspacePanel('panel-block-design') },
+      { label: 'IP Catalog / Manage IP', sub: 'Customize Artix-7 Clocking, BRAM, FIFO, UART IPs', cat: 'Flow', run: () => this._openIpCatalog() },
+      { label: 'Language Templates', sub: 'Insert Verilog / SystemVerilog / XDC templates', cat: 'Flow', run: () => this._openTemplates() },
+      { label: 'I/O Pin Planner (cpg236 BGA)', sub: 'Edit Basys 3 package pin assignments', cat: 'Flow', run: () => this.activateWorkspacePanel('panel-io-planning') },
+      { label: 'Auto-Assign Basys 3 Package Pins', sub: 'Generate constraints/basys3.xdc automatically', cat: 'Flow', run: () => this._executeMenuCommand('auto-assign-pins') },
+      { label: 'Report Timing Summary (STA)', sub: 'Open Vivado Timing Summary dock', cat: 'Reports', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'timing') },
+      { label: 'Report Utilization (LUT/FF/BRAM/DSP)', sub: 'Inspect post-synthesis resource usage', cat: 'Reports', run: () => this._executeMenuCommand('report-utilization') },
+      { label: 'Report DRC (NSTD-1 / UCIO-1 / B3IO-1)', sub: 'Inspect design rule checks', cat: 'Reports', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'drc') },
+      { label: 'Report Power Estimate', sub: 'Dynamic & static Artix-7 power breakdown', cat: 'Reports', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'power') },
+      { label: 'Report Methodology', sub: 'UltraFast methodology checks', cat: 'Reports', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'methodology') },
+      { label: 'Report Clock Networks', sub: 'Inspect clock domains & trees', cat: 'Reports', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'clock-networks') },
+      { label: 'Constraints Wizard', sub: 'Interactive clock & I/O constraints wizard', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'constraints-wizard') },
+      { label: 'Edit Timing Constraints', sub: 'Edit create_clock & delay constraints', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'timing-constraints') },
+      { label: 'Open Dataflow Design', sub: 'Inspect module dataflow graph', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'dataflow') },
+      { label: 'Add / New Source File', sub: 'Create Verilog, Testbench, or XDC file', cat: 'Project', shortcut: 'Ctrl+N', run: () => this._openAddSourceModal('create') },
+      { label: 'Import Existing Local Files', sub: 'Import .v / .sv / .xdc from computer', cat: 'Project', shortcut: 'Ctrl+I', run: () => this._openAddSourceModal('import') },
+      { label: 'Save Project State', sub: 'Persist project to workspace storage', cat: 'Project', shortcut: 'Ctrl+S', run: () => this.saveProjectToStorage() },
+      { label: 'Export Vivado 2025.2 Tcl Bundle', sub: 'Download real Vivado build script', cat: 'Project', run: () => this.exportToRealVivadoFlow() },
+      { label: 'Close Project (Return to Start Page)', sub: 'Switch or create projects', cat: 'Project', run: () => this.closeCurrentProject() },
+
+      // Editor & Workbench
+      { label: 'Find in Source Editor', sub: 'Search inside active Verilog / XDC file', cat: 'Editor', shortcut: 'Ctrl+F', run: () => this._executeMenuCommand('editor-find') },
+      { label: 'Find & Replace in Source Editor', sub: 'Replace text in active source file', cat: 'Editor', shortcut: 'Ctrl+H', run: () => this._executeMenuCommand('editor-replace') },
+      { label: 'Fold All Code Blocks', sub: 'Collapse Verilog modules & begin/end blocks', cat: 'Editor', run: () => this._executeMenuCommand('editor-fold-all') },
+      { label: 'Unfold All Code Blocks', sub: 'Expand all folded code regions', cat: 'Editor', run: () => this._executeMenuCommand('editor-unfold-all') },
+      { label: 'Switch Sidebar to Netlist Tree', sub: 'Browse synthesized cells, nets & ports', cat: 'View', run: () => this.setLeftSidebarTab('netlist') },
+      { label: 'Switch Sidebar to Sources Tree', sub: 'Browse Design, Constraints & Simulation sources', cat: 'View', run: () => this.setLeftSidebarTab('sources') },
+      { label: 'Focus Tcl Console', sub: 'Open bottom Tcl Console dock', cat: 'View', shortcut: 'Ctrl+Shift+T', run: () => this.activateDockPanel('dock-tcl') },
+      { label: 'Toggle Light / Dark Theme', sub: 'Switch Vivado 2025.2 theme', cat: 'View', run: () => this._executeMenuCommand('toggle-theme') },
+      { label: 'Layout: Default Layout', sub: 'Reset workbench splitters & panes', cat: 'View', run: () => this.setLayoutPreset('default') },
+
+      // Settings Categories
+      { label: 'Settings: General', sub: 'Project name, target part, top modules, language', cat: 'Settings', run: () => this._openSettingsModal('general') },
+      { label: 'Settings: Simulation', sub: 'Simulator engine, runtime (ns), Auto-VCD', cat: 'Settings', run: () => this._openSettingsModal('simulation') },
+      { label: 'Settings: Elaboration', sub: '-flatten_hierarchy option', cat: 'Settings', run: () => this._openSettingsModal('elaboration') },
+      { label: 'Settings: Synthesis (8 VDS2025 Strategies & Generics)', sub: 'Synthesis strategy, FSM, retiming, top generics', cat: 'Settings', run: () => this._openSettingsModal('synthesis') },
+      { label: 'Settings: Implementation (33 VDI2025 Strategies)', sub: 'Performance, Congestion, Area, Power, Flow strategies', cat: 'Settings', run: () => this._openSettingsModal('implementation') },
+      { label: 'Settings: Bitstream', sub: 'Compression, .bin file, CONFIG_VOLTAGE, CFGBVS, SPI', cat: 'Settings', run: () => this._openSettingsModal('bitstream') },
+      { label: 'Settings: Text Editor', sub: 'Font size, tab width, word wrap, autocomplete', cat: 'Settings', run: () => this._openSettingsModal('text-editor') },
+      { label: 'Settings: Display & Theme', sub: 'Light / Dark theme and layout presets', cat: 'Settings', run: () => this._openSettingsModal('display') },
+    ];
+
+    // Open & Project files
+    if (this.project?.files) {
+      for (const f of this.project.files) {
+        const isOpen = this.openTabs.includes(f.path);
+        items.push({
+          label: f.path,
+          sub: isOpen ? 'Open file in editor' : `Project file (${getFileCategory(f).toUpperCase()})`,
+          cat: 'File',
+          run: () => this.openFileInEditor(f.path),
+        });
+      }
+    }
+
+    // Basys 3 Demo switchers
+    for (const demo of DEMO_PROJECTS) {
+      items.push({
+        label: `Demo: ${demo.title || demo.name}`,
+        sub: demo.description || demo.id,
+        cat: 'Demo',
+        run: () => {
+          this.loadProjectById(demo.id, { tryLocalStorage: true });
+          this.hideStartPage();
+        },
+      });
+    }
+
+    return items;
+  }
+
+  _openQuickAccess() {
+    const qa = $('quick-access-input');
+    if (!qa) return;
+    qa.focus();
+    qa.select();
+    this._renderQuickAccessDropdown(qa.value || '');
+  }
+
+  _closeQuickAccessDropdown() {
+    const dd = $('quick-access-dropdown');
+    const qa = $('quick-access-input');
+    if (dd) dd.hidden = true;
+    if (qa) qa.setAttribute('aria-expanded', 'false');
+    this._quickAccessItems = [];
+    this._quickAccessActiveIdx = 0;
+  }
+
+  _renderQuickAccessDropdown(rawQuery = '') {
+    const dd = $('quick-access-dropdown');
+    const qa = $('quick-access-input');
+    if (!dd) return;
+    const q = String(rawQuery || '').trim();
+    const catalog = this._getQuickAccessCatalog();
+
+    const scored = [];
+    for (const item of catalog) {
+      const s1 = this._fuzzyScore(q, item.label);
+      const s2 = this._fuzzyScore(q, `${item.cat} ${item.sub || ''}`) * 0.7;
+      const best = Math.max(s1, s2);
+      if (best > 0) scored.push({ item, score: best });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    const matches = scored.slice(0, 14).map((x) => x.item);
+
+    this._quickAccessItems = matches;
+    this._quickAccessActiveIdx = 0;
+
+    dd.hidden = false;
+    qa?.setAttribute('aria-expanded', 'true');
+
+    if (matches.length === 0) {
+      dd.innerHTML = `<div class="qa-empty">No matching command — press Enter to run <code>${escapeHtml(q)}</code> in Tcl Console.</div>`;
+      return;
+    }
+
+    dd.innerHTML = matches.map((item, idx) => `
+      <button type="button" class="qa-item${idx === 0 ? ' active' : ''}" role="option" aria-selected="${idx === 0 ? 'true' : 'false'}" data-qa-idx="${idx}">
+        <span class="qa-item-main">
+          <span class="qa-item-label">${escapeHtml(item.label)}</span>
+          ${item.sub ? `<span class="qa-item-sub">${escapeHtml(item.sub)}</span>` : ''}
+        </span>
+        <span class="qa-item-meta">
+          <span class="qa-item-cat">${escapeHtml(item.cat)}</span>
+          ${item.shortcut ? `<span class="qa-item-shortcut">${escapeHtml(item.shortcut)}</span>` : ''}
+        </span>
+      </button>
+    `).join('');
+
+    dd.querySelectorAll('.qa-item').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const idx = Number(btn.getAttribute('data-qa-idx'));
+        this._runQuickAccessItem(idx);
+      });
+    });
+  }
+
+  _highlightQuickAccessIndex(nextIdx) {
+    const dd = $('quick-access-dropdown');
+    if (!dd || !this._quickAccessItems.length) return;
+    const len = this._quickAccessItems.length;
+    this._quickAccessActiveIdx = ((nextIdx % len) + len) % len;
+    const rows = dd.querySelectorAll('.qa-item');
+    rows.forEach((row, i) => {
+      const on = i === this._quickAccessActiveIdx;
+      row.classList.toggle('active', on);
+      row.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) row.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  _runQuickAccessItem(idx) {
+    const item = this._quickAccessItems[idx];
+    const qa = $('quick-access-input');
+    this._closeQuickAccessDropdown();
+    if (qa) {
+      qa.value = '';
+      qa.blur();
+    }
+    if (item && typeof item.run === 'function') {
+      item.run();
+    }
+  }
+
+  _bindQuickAccess() {
+    const qa = $('quick-access-input');
+    const dd = $('quick-access-dropdown');
+    if (!qa) return;
+
+    qa.addEventListener('focus', () => {
+      this._renderQuickAccessDropdown(qa.value || '');
+    });
+    qa.addEventListener('input', () => {
+      this._renderQuickAccessDropdown(qa.value || '');
+    });
+    qa.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (dd?.hidden) this._renderQuickAccessDropdown(qa.value || '');
+        else this._highlightQuickAccessIndex(this._quickAccessActiveIdx + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (dd?.hidden) this._renderQuickAccessDropdown(qa.value || '');
+        else this._highlightQuickAccessIndex(this._quickAccessActiveIdx - 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this._closeQuickAccessDropdown();
+        qa.blur();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (this._quickAccessItems.length > 0) {
+          this._runQuickAccessItem(this._quickAccessActiveIdx);
+          return;
+        }
+        const raw = qa.value.trim();
+        this._closeQuickAccessDropdown();
+        qa.value = '';
+        qa.blur();
+        if (raw) {
+          this.activateDockPanel('dock-tcl');
+          this.tclConsole?.execute(raw);
+        }
+      }
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      const wrap = qa.closest('.quick-access-wrap');
+      if (wrap && e.target instanceof Node && wrap.contains(e.target)) return;
+      if (dd && !dd.hidden) this._closeQuickAccessDropdown();
     });
   }
 
@@ -5076,11 +5732,16 @@ class VivadoWebStudioApp {
         if (nav.contains(el)) el.classList.add('active', 'is-selected');
 
         switch (action) {
-          case 'settings': return this._openSettingsModal();
+          case 'settings': return this._openSettingsModal(el.getAttribute('data-settings-cat') || 'general');
           case 'add-sources': return this._openAddSourceModal();
           case 'language-templates': return this._openTemplates();
           case 'ip-catalog': return this._openIpCatalog();
-          case 'open-block-design': return this.activateWorkspacePanel('panel-block-design');
+          case 'open-block-design':
+            this.activateWorkspacePanel('panel-block-design');
+            if (sub === 'create') {
+              this.blockDesignStudio?.loadFromProject?.(this.project);
+            }
+            return;
           case 'run-simulation': return this.runSimulationFlow();
           case 'run-linter': return this.runLinterFlow();
           case 'open-elaborated':
@@ -5130,6 +5791,12 @@ class VivadoWebStudioApp {
   }
 
   _bindSourcesPane() {
+    document.querySelectorAll('#sources-pane [data-sidebar-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setLeftSidebarTab(btn.getAttribute('data-sidebar-tab') || 'sources');
+      });
+    });
+
     $('btn-add-source')?.addEventListener('click', () => this._openAddSourceModal('import'));
     $('btn-import-source')?.addEventListener('click', () => this._openAddSourceModal('import'));
     $('sources-search-input')?.addEventListener('input', () => this._renderSourcesTree());
@@ -5370,6 +6037,12 @@ class VivadoWebStudioApp {
       }
 
       if (e.key === 'Escape') {
+        const qaDd = $('quick-access-dropdown');
+        if (qaDd && !qaDd.hidden) {
+          e.preventDefault();
+          this._closeQuickAccessDropdown();
+          return;
+        }
         const hasModal = Boolean($('vivado-modal-root')?.children?.length);
         if (!hasModal && this.uiLayout.maximizedPane) {
           e.preventDefault();
@@ -5379,18 +6052,57 @@ class VivadoWebStudioApp {
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && key === 's') {
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && key === 's') {
         e.preventDefault();
         this.saveProjectToStorage();
-      } else if ((e.ctrlKey || e.metaKey) && key === 'k') {
+      } else if (mod && !e.shiftKey && key === 'k') {
         e.preventDefault();
-        $('quick-access-input')?.focus();
-      } else if ((e.ctrlKey || e.metaKey) && key === 'i') {
+        this._openQuickAccess();
+      } else if (mod && !e.shiftKey && key === 'i') {
         e.preventDefault();
         this._openAddSourceModal('import');
-      } else if (e.key === 'F11' && e.shiftKey) {
+      } else if (mod && !e.shiftKey && key === 'f') {
+        e.preventDefault();
+        this.activateWorkspacePanel('panel-editor');
+        this.codeEditor?.openFind?.({ replace: false });
+      } else if (mod && !e.shiftKey && key === 'h') {
+        e.preventDefault();
+        this.activateWorkspacePanel('panel-editor');
+        this.codeEditor?.openFind?.({ replace: true });
+      } else if (mod && !e.shiftKey && key === 'n') {
+        e.preventDefault();
+        this._openAddSourceModal('create');
+      } else if (mod && !e.shiftKey && key === 'e') {
+        e.preventDefault();
+        this.openSchematicFlow('rtl');
+      } else if (mod && e.shiftKey && key === 't') {
+        e.preventDefault();
+        if (this.uiLayout?.hiddenDock) this.togglePaneVisibility('dock');
+        this.activateDockPanel('dock-tcl');
+        $('tcl-console-mount')?.querySelector('input, textarea')?.focus();
+      } else if (e.key === 'F7') {
         e.preventDefault();
         this.runSynthesisFlow({ switchToSchematic: false });
+      } else if (e.key === 'F9') {
+        e.preventDefault();
+        this.runImplementationFlow({ openDeviceView: true });
+      } else if (e.key === 'F11') {
+        e.preventDefault();
+        this.runSimulationFlow();
+      } else if (e.key === 'F12') {
+        e.preventDefault();
+        const active = document.activeElement;
+        const inEditor = Boolean(
+          active && (active === this.editorTextarea || active.closest?.('#code-editor-mount'))
+        );
+        if (inEditor) {
+          const sym = this._getWordAtEditorCursor();
+          if (sym) this._goToSymbolDefinition(sym);
+        } else {
+          this.openHardwareManagerFlow();
+        }
       }
     });
   }

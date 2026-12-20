@@ -93,6 +93,47 @@ function snapHalf(n) {
 }
 
 /**
+ * Parses a Yosys `attributes.src` string (e.g. `"/src/top.v:42.5-42.18"` or
+ * `"src/a.v:12.1-12.9|src/b.v:4.1-4.8"`) into `{ srcFile, srcLine, raw }`.
+ * Strips leading `/` or `./` so paths match workspace project files cleanly.
+ */
+export function parseYosysSrc(srcAttr) {
+  if (!srcAttr || typeof srcAttr !== 'string') {
+    return { srcFile: '', srcLine: null, raw: '' };
+  }
+  const raw = srcAttr.trim();
+  if (!raw) return { srcFile: '', srcLine: null, raw: '' };
+
+  const segments = raw.split('|').map((s) => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    // Match `<path>:<line>(.<col>)?(-<endLine>(.<endCol>)?)?`
+    // Allow Windows drive letter like `C:/foo.v:10.1` by matching from the last `:<digits>`
+    const m = seg.match(/^(.+?):(\d+)(?:\.\d+)?(?:-\d+(?:\.\d+)?)?$/);
+    if (m) {
+      const cleanedFile = m[1].trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^\.\//, '');
+      const lineNum = parseInt(m[2], 10);
+      if (cleanedFile && Number.isFinite(lineNum) && lineNum > 0) {
+        return { srcFile: cleanedFile, srcLine: lineNum, raw };
+      }
+    }
+  }
+
+  // Fallback: file without line number
+  const first = segments[0]?.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^\.\//, '') || '';
+  return { srcFile: first, srcLine: null, raw };
+}
+
+function isBlackboxYosysModule(modObj) {
+  if (!modObj || typeof modObj !== 'object') return true;
+  const bb = modObj.attributes?.blackbox;
+  if (bb !== undefined && decodeYosysParam(bb).bigInt === 1n) {
+    const hasCells = modObj.cells && Object.keys(modObj.cells).length > 0;
+    if (!hasCells) return true;
+  }
+  return false;
+}
+
+/**
  * Decodes a Yosys JSON parameter value (binary string, Verilog literal, hex, or integer)
  * using BigInt so wide 64-bit LUT6 INIT masks remain 100% bit-accurate.
  */
@@ -1726,6 +1767,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       }
     }
 
+    const parsedPortSrc = parseYosysSrc(portObj.attributes?.src);
     const portNode = {
       id: nodeId,
       kind: 'port',
@@ -1736,6 +1778,8 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       busWidth: width,
       rangeStr,
       type: `${direction.toUpperCase()}_PORT`,
+      srcFile: parsedPortSrc.srcFile,
+      srcLine: parsedPortSrc.srcLine,
       parameters: {
         DIRECTION: direction,
         WIDTH: width,
@@ -1824,6 +1868,18 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       }
     }
 
+    const parsedCellSrc = parseYosysSrc(cellObj.attributes?.src);
+    const targetSubMod = parsed?.modules?.[cellType];
+    const isExpandableSubmodule = Boolean(
+      targetSubMod &&
+      cellType !== modName &&
+      !isBlackboxYosysModule(targetSubMod) &&
+      (Object.keys(targetSubMod.cells || {}).length > 0 || Object.keys(targetSubMod.ports || {}).length > 0)
+    );
+    if (isExpandableSubmodule) {
+      meta.isExpandableSubmodule = true;
+    }
+
     const cellNode = {
       id: nodeId,
       kind: 'cell',
@@ -1832,6 +1888,9 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       shortName,
       displayLabel: meta.badge,
       type: cellType,
+      srcFile: parsedCellSrc.srcFile,
+      srcLine: parsedCellSrc.srcLine,
+      isExpandableSubmodule,
       parameters: decodedParameters,
       rawParameters: params,
       attributes: cellObj.attributes || {},
@@ -2103,13 +2162,77 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
     }
   }
 
-  // Populate human-readable connection summaries on each node for `onSelectObject`
+  // Populate human-readable connection summaries & fanin/fanout/logic-level stats on each node
+  const inEdgesByNode = new Map();
+  const outEdgesByNode = new Map();
+  for (const edge of edges) {
+    if (!inEdgesByNode.has(edge.targetNodeId)) inEdgesByNode.set(edge.targetNodeId, []);
+    inEdgesByNode.get(edge.targetNodeId).push(edge);
+    if (!outEdgesByNode.has(edge.sourceNodeId)) outEdgesByNode.set(edge.sourceNodeId, []);
+    outEdgesByNode.get(edge.sourceNodeId).push(edge);
+  }
+
+  // Compute approximate combinational logic level per node (BFS from ports / sequential cells)
+  const logicLevelByNode = new Map();
+  const isSeqNode = (n) => {
+    const f = n?.meta?.family;
+    return f === 'fd_xc7' || f === 'dff_rtl' || f === 'reg_rtl' || f === 'bram';
+  };
+  const levelQueue = [];
+  for (const node of nodes) {
+    if (node.kind === 'port' || node.kind === 'const' || isSeqNode(node)) {
+      logicLevelByNode.set(node.id, 0);
+      levelQueue.push(node.id);
+    }
+  }
+  let qHead = 0;
+  const maxBfsSteps = Math.max(100, nodes.length * 6);
+  while (qHead < levelQueue.length && qHead < maxBfsSteps) {
+    const curId = levelQueue[qHead++];
+    const curLvl = logicLevelByNode.get(curId) || 0;
+    for (const e of outEdgesByNode.get(curId) || []) {
+      const dst = nodeById.get(e.targetNodeId);
+      if (!dst || dst.kind === 'port' || isSeqNode(dst)) continue;
+      const nextLvl = curLvl + 1;
+      const prevLvl = logicLevelByNode.get(dst.id);
+      if (prevLvl === undefined || (nextLvl > prevLvl && nextLvl <= 64)) {
+        logicLevelByNode.set(dst.id, nextLvl);
+        levelQueue.push(dst.id);
+      }
+    }
+  }
+
   for (const node of nodes) {
     const connMap = {};
     for (const pin of node.pins) {
       connMap[pin.name] = summarizePinConnection(pin.bits, bitInfo);
     }
     node.connections = connMap;
+
+    const inList = (inEdgesByNode.get(node.id) || []).filter((e) => !e.isConst);
+    const outList = outEdgesByNode.get(node.id) || [];
+    const logicLevel = logicLevelByNode.get(node.id) ?? 0;
+    const estDelayNs = node.kind === 'cell'
+      ? Number((node.meta?.family === 'lut' ? 0.124 : node.meta?.family === 'carry4' ? 0.114 : node.meta?.family === 'fd_xc7' ? 0.456 : node.meta?.family === 'buf_io' ? 0.92 : 0.18).toFixed(3))
+      : null;
+
+    node.stats = {
+      fanin: inList.length,
+      fanout: outList.length,
+      logicLevel,
+      estimatedDelayNs: estDelayNs
+    };
+
+    if (placementsByName && typeof placementsByName === 'object') {
+      const p = placementsByName[node.rawName] || placementsByName[node.name] || placementsByName[node.shortName] || null;
+      if (p) {
+        node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
+        node.stats.loc = p.loc || null;
+        node.stats.bel = p.bel || null;
+        node.stats.clockRegion = p.clockRegion || null;
+        node.stats.pin = p.pin || null;
+      }
+    }
   }
 
   // Count distinct non-constant logical nets
@@ -2671,6 +2794,30 @@ const EMBEDDED_SVG_RULES = `
     stroke-width: 2.5px !important;
     filter: drop-shadow(0 0 5px rgba(249, 115, 22, 0.45));
   }
+  .vsch-node.is-cone-root .vsch-shape-main {
+    stroke: #0ea5e9 !important;
+    stroke-width: 2.6px !important;
+    filter: drop-shadow(0 0 6px rgba(14, 165, 233, 0.55));
+  }
+  .vsch-mark-ring {
+    pointer-events: none;
+  }
+  .vsch-hier-badge {
+    cursor: pointer;
+  }
+  .vsch-hier-badge rect {
+    fill: rgba(255, 255, 255, 0.2);
+    stroke: rgba(255, 255, 255, 0.78);
+    stroke-width: 1px;
+  }
+  .vsch-hier-badge:hover rect {
+    fill: rgba(255, 255, 255, 0.38);
+  }
+  .vsch-hier-badge text {
+    fill: #ffffff;
+    font-size: 9.5px;
+    font-weight: 800;
+  }
   .vsch-pin-stub {
     stroke: var(--vsch-pin-stub, #334155);
     stroke-width: 1.4px;
@@ -3132,10 +3279,20 @@ function renderNodeSymbolSvg(node) {
     const innerFrame = isHier
       ? `<rect x="${x0 + 3}" y="23" width="${bw - 6}" height="${h - 28}" rx="2" fill="none" stroke="${boxStroke}" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.5"/>`
       : '';
+    const isExpandable = Boolean(node.isExpandableSubmodule || meta.isExpandableSubmodule);
+    const hierPlusBadge = isExpandable
+      ? `<g class="vsch-hier-badge" transform="translate(${(x1 - 16).toFixed(1)},5)">` +
+          `<title>Double-click to expand submodule ${escapeXml(node.type)}</title>` +
+          `<rect x="0" y="0" width="12" height="12" rx="2"/>` +
+          `<text x="6" y="9.2" text-anchor="middle">+</text>` +
+        `</g>`
+      : '';
+    const titleX = isExpandable ? (x0 + (bw - 14) / 2) : (x0 + bw / 2);
     bodySvg =
       `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.7"/>` +
       `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 21 L ${x0} 21 Z" fill="${hdrFill}"/>` +
-      `<text x="${(x0 + bw / 2).toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}</text>` +
+      `<text x="${titleX.toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}</text>` +
+      hierPlusBadge +
       innerFrame;
   }
 
@@ -3215,10 +3372,17 @@ function renderNodeSymbolSvg(node) {
   const hasNorthPins = (node.northPins || []).length > 0;
   const finalInstX = hasNorthPins ? x0 : instLabelX;
   const finalInstAnchor = hasNorthPins ? 'start' : 'middle';
+  const expandAttr = (node.isExpandableSubmodule || meta.isExpandableSubmodule)
+    ? ` data-expandable-module="${escapeXml(node.type)}"`
+    : '';
+  const markRingSvg = node.markColor
+    ? `<rect class="vsch-mark-ring" x="-4" y="-4" width="${(w + 8).toFixed(1)}" height="${(h + 8).toFixed(1)}" rx="6" fill="none" stroke="${escapeXml(node.markColor)}" stroke-width="2.6" stroke-dasharray="6 2.5"/>`
+    : '';
 
   return (
-    `<g class="vsch-node vsch-node-cell" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}">` +
+    `<g class="vsch-node vsch-node-cell${node.markColor ? ' is-marked' : ''}" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}"${expandAttr}>` +
       `<title>${escapeXml(titleTip)}</title>` +
+      markRingSvg +
       `<text class="vsch-inst-label" x="${finalInstX.toFixed(1)}" y="-3.5" text-anchor="${finalInstAnchor}">${escapeXml(node.shortName)}</text>` +
       bodySvg +
       pinEls.join('') +
@@ -3646,6 +3810,199 @@ function injectViewerStyles() {
       background: rgba(16, 185, 129, 0.1);
     }
 
+    /* Hierarchy Drill-Down Breadcrumb Bar */
+    .vsch-breadcrumb-bar {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      background: var(--vsch-toolbar-bg);
+      border-bottom: 1px solid var(--vsch-toolbar-border);
+      font-size: 11.5px;
+      z-index: 4;
+      flex-wrap: wrap;
+    }
+    .vsch-breadcrumb-bar.is-visible {
+      display: flex;
+    }
+    .vsch-bc-prefix {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      opacity: 0.65;
+      margin-right: 4px;
+    }
+    .vsch-bc-item {
+      border: 1px solid transparent;
+      background: transparent;
+      color: #0284c7;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .vsch-bc-item:hover {
+      background: var(--vsch-btn-hover);
+      border-color: var(--vsch-btn-border);
+    }
+    .vsch-bc-item.is-current {
+      color: var(--vsch-ui-fg);
+      cursor: default;
+      background: rgba(2, 132, 199, 0.12);
+      border-color: rgba(2, 132, 199, 0.28);
+    }
+    .vsch-bc-sep {
+      opacity: 0.5;
+      font-weight: 700;
+      user-select: none;
+    }
+    .vsch-bc-parent-btn {
+      margin-left: auto;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--vsch-btn-border);
+      border-radius: 4px;
+      background: var(--vsch-btn-bg);
+      color: var(--vsch-ui-fg);
+      cursor: pointer;
+    }
+    .vsch-bc-parent-btn:hover {
+      background: var(--vsch-btn-hover);
+    }
+
+    /* Fanin / Fanout Cone Floating Banner */
+    .vsch-cone-banner {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 10px 5px 12px;
+      border-radius: 999px;
+      background: var(--vsch-btn-bg);
+      color: var(--vsch-ui-fg);
+      border: 1.5px solid #0284c7;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+      font-size: 11.5px;
+      font-weight: 600;
+      z-index: 14;
+      white-space: nowrap;
+    }
+    .vsch-cone-banner.is-visible {
+      display: inline-flex;
+    }
+    .vsch-cone-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #0284c7;
+      flex-shrink: 0;
+    }
+    .vsch-cone-btn {
+      border: 1px solid var(--vsch-btn-border);
+      background: var(--vsch-toolbar-bg);
+      color: var(--vsch-ui-fg);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .vsch-cone-btn:hover {
+      background: #0284c7;
+      border-color: #0284c7;
+      color: #ffffff;
+    }
+
+    /* Schematic Node Context Menu */
+    .vsch-ctx-menu {
+      position: fixed;
+      z-index: 10050;
+      min-width: 215px;
+      max-width: 310px;
+      padding: 4px 0;
+      background: var(--viv-bg-dropdown, #ffffff);
+      color: var(--viv-text-primary, #181c23);
+      border: 1px solid var(--viv-border-strong, #b6beca);
+      border-radius: 4px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24), 0 2px 6px rgba(15, 23, 42, 0.12);
+      font-family: var(--viv-font-sans, "Segoe UI", -apple-system, Roboto, sans-serif);
+      font-size: 12px;
+      user-select: none;
+    }
+    [data-theme="dark"] .vsch-ctx-menu,
+    body.dark-theme .vsch-ctx-menu {
+      background: #1e242d;
+      color: #e2e8f0;
+      border-color: #334155;
+    }
+    .vsch-ctx-header {
+      padding: 4px 11px 5px;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #0284c7;
+      border-bottom: 1px solid var(--viv-border-subtle, #e4e7ec);
+      margin-bottom: 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .vsch-ctx-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 5px 12px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .vsch-ctx-item:hover:not(:disabled) {
+      background: var(--viv-bg-row-selected, #dbeafe);
+    }
+    [data-theme="dark"] .vsch-ctx-item:hover:not(:disabled),
+    body.dark-theme .vsch-ctx-item:hover:not(:disabled) {
+      background: #1e3a5f;
+    }
+    .vsch-ctx-item:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .vsch-ctx-hint {
+      margin-left: auto;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 10px;
+      opacity: 0.65;
+    }
+    .vsch-ctx-sep {
+      height: 1px;
+      margin: 4px 8px;
+      background: var(--viv-border-subtle, #e4e7ec);
+    }
+    [data-theme="dark"] .vsch-ctx-sep,
+    body.dark-theme .vsch-ctx-sep {
+      background: #334155;
+    }
+    .vsch-ctx-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      border: 1px solid rgba(0, 0, 0, 0.25);
+      flex-shrink: 0;
+    }
+
     ${EMBEDDED_SVG_RULES}
   `;
   document.head.appendChild(style);
@@ -3654,15 +4011,29 @@ function injectViewerStyles() {
 export class VivadoSchematicViewer {
   /**
    * @param {HTMLElement|null} containerEl
-   * @param {{ onSelectObject?: Function, onModeChange?: Function, onRequestImplPlacements?: Function }} [options]
+   * @param {{
+   *   onSelectObject?: Function,
+   *   onModeChange?: Function,
+   *   onRequestImplPlacements?: Function,
+   *   onGoToSource?: Function,
+   *   onHighlightInDevice?: Function
+   * }} [options]
    */
-  constructor(containerEl, { onSelectObject, onModeChange, onRequestImplPlacements } = {}) {
+  constructor(containerEl, {
+    onSelectObject,
+    onModeChange,
+    onRequestImplPlacements,
+    onGoToSource,
+    onHighlightInDevice
+  } = {}) {
     this.containerEl = containerEl || null;
     this.onSelectObject = typeof onSelectObject === 'function' ? onSelectObject : null;
     this.onModeChange = typeof onModeChange === 'function' ? onModeChange : null;
     this._onRequestImplPlacements =
       typeof onRequestImplPlacements === 'function' ? onRequestImplPlacements : null;
     this.onRequestImplPlacements = this._onRequestImplPlacements;
+    this.onGoToSource = typeof onGoToSource === 'function' ? onGoToSource : null;
+    this.onHighlightInDevice = typeof onHighlightInDevice === 'function' ? onHighlightInDevice : null;
 
     this.mode = 'rtl';
     this.topModule = '';
@@ -3671,6 +4042,13 @@ export class VivadoSchematicViewer {
     this.currentLayout = null;
     this.selectedId = null;
     this.selectedKind = null;
+
+    // Hierarchy drill-down stack, fanin/fanout cone filter, and cell mark colors
+    this.hierarchyStack = [];
+    this.markedCells = new Map(); // cellName -> colorHex
+    this.activeCone = null;       // { direction, rootCellName, rootNodeId, nodeIds, netIds }
+    this._ctxMenuEl = null;
+    this._boundCloseCtx = null;
 
     this.transform = { x: 24, y: 24, scale: 1 };
     this.searchMatches = [];
@@ -3683,6 +4061,14 @@ export class VivadoSchematicViewer {
       this._buildDom();
       this._bindInteractions();
     }
+  }
+
+  get rtlJson() {
+    return this.cachedNetlists.rtl;
+  }
+
+  get xc7Json() {
+    return this.cachedNetlists.xc7;
   }
 
   /**
@@ -3786,10 +4172,21 @@ export class VivadoSchematicViewer {
   /**
    * Renders a Yosys `write_json` netlist (`mode`: `'rtl' | 'xc7' | 'impl'`) with ELK orthogonal routing.
    */
-  async renderNetlist(yosysJson, { mode = 'rtl', topModule = '', rtlJson = null, xc7Json = null, implPlacements = undefined } = {}) {
+  async renderNetlist(
+    yosysJson,
+    {
+      mode = 'rtl',
+      topModule = '',
+      rtlJson = null,
+      xc7Json = null,
+      implPlacements = undefined,
+      _preserveHierarchy = false,
+      _targetModule = ''
+    } = {}
+  ) {
     const normalizedMode = mode === 'impl' ? 'impl' : (mode === 'xc7' ? 'xc7' : 'rtl');
     this.mode = normalizedMode;
-    if (topModule) this.topModule = topModule;
+    if (topModule && !_preserveHierarchy) this.topModule = topModule;
     if (rtlJson) this.cachedNetlists.rtl = rtlJson;
     if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
     if (implPlacements !== undefined && implPlacements !== null) {
@@ -3802,6 +4199,7 @@ export class VivadoSchematicViewer {
     }
 
     this._updateModeButtons();
+    this._closeContextMenu();
 
     const effectiveJson =
       yosysJson ||
@@ -3811,6 +4209,10 @@ export class VivadoSchematicViewer {
 
     if (!effectiveJson) {
       this.currentLayout = null;
+      this.activeCone = null;
+      if (!_preserveHierarchy) this.hierarchyStack = [];
+      this._renderBreadcrumbBar();
+      this._renderConeBanner();
       this._renderEmptyState(
         normalizedMode === 'impl'
           ? 'Implemented Post-Route netlist not loaded yet — click "Run Implementation" in Flow Navigator.'
@@ -3819,9 +4221,10 @@ export class VivadoSchematicViewer {
       return null;
     }
 
+    const renderModuleName = _targetModule || this.topModule;
     const graph = buildSchematicGraph(effectiveJson, {
       mode: normalizedMode,
-      topModule: this.topModule,
+      topModule: renderModuleName,
       placementsByName: normalizedMode === 'impl' ? this.implPlacements : null,
     });
     if (normalizedMode === 'impl' && this.implPlacements !== null && graph?.nodes) {
@@ -3843,6 +4246,7 @@ export class VivadoSchematicViewer {
         if (p) {
           const locStr = p.pin ? `${p.loc} (${p.pin})` : p.loc;
           node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
+          node.stats = { ...(node.stats || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
           if (node.kind === 'cell' && locStr) {
             node.shortName = `${node.shortName || node.name} [${locStr}]`;
           } else if (node.kind === 'port' && locStr) {
@@ -3851,11 +4255,28 @@ export class VivadoSchematicViewer {
         }
       }
     }
-    if (graph.topModule) this.topModule = graph.topModule;
+
+    // Apply any active mark colors onto graph nodes before SVG generation
+    if (this.markedCells.size > 0 && graph?.nodes) {
+      for (const node of graph.nodes) {
+        const c = this._getNodeMarkColor(node);
+        if (c) node.markColor = c;
+      }
+    }
+
+    if (!_preserveHierarchy) {
+      if (graph.topModule) this.topModule = graph.topModule;
+      this.hierarchyStack = graph.topModule
+        ? [{ moduleName: graph.topModule, instanceName: graph.topModule }]
+        : [];
+    }
 
     const laidOut = await runElkSchematicLayout(graph);
     this.currentLayout = laidOut;
+    this.activeCone = null;
     this.clearSelection();
+    this._renderBreadcrumbBar();
+    this._renderConeBanner();
 
     if (this.els) {
       this.els.statsPill.textContent =
@@ -3926,7 +4347,11 @@ export class VivadoSchematicViewer {
           <div class="vsch-stats-pill">Cells: 0 | Nets: 0 | Ports: 0</div>
         </div>
 
+        <div class="vsch-breadcrumb-bar" role="navigation" aria-label="Schematic Hierarchy Path"></div>
+
         <div class="vsch-viewport" tabindex="0">
+          <div class="vsch-cone-banner" role="status" aria-live="polite"></div>
+
           <svg class="vsch-canvas-svg" xmlns="http://www.w3.org/2000/svg">
             <g class="vsch-panzoom-root">
               <g class="vsch-scene"></g>
@@ -3947,6 +4372,8 @@ export class VivadoSchematicViewer {
     this.els = {
       root,
       toolbar: root.querySelector('.vsch-toolbar'),
+      breadcrumbBar: root.querySelector('.vsch-breadcrumb-bar'),
+      coneBanner: root.querySelector('.vsch-cone-banner'),
       modeBtns: [...root.querySelectorAll('[data-vsch-mode]')],
       searchInput: root.querySelector('.vsch-search-input'),
       searchCount: root.querySelector('.vsch-search-count'),
@@ -4077,12 +4504,85 @@ export class VivadoSchematicViewer {
     viewport.addEventListener('pointerup', finishPointer);
     viewport.addEventListener('pointercancel', finishPointer);
 
+    // Double-click hierarchical submodule cell to drill down
+    viewport.addEventListener('dblclick', (ev) => {
+      if (!this.currentLayout) return;
+      const nodeEl = ev.target?.closest?.('.vsch-node-cell');
+      if (!nodeEl) return;
+      const nodeId = nodeEl.getAttribute('data-node-id');
+      const node = this.currentLayout.nodeById.get(nodeId);
+      if (node && this._isExpandableSubmodule(node)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.drillIntoModule(node.type, node.shortName || node.name);
+      }
+    });
+
+    // Right-click Vivado context menu on schematic cells/ports
+    viewport.addEventListener('contextmenu', (ev) => {
+      if (!this.currentLayout) return;
+      const nodeEl = ev.target?.closest?.('.vsch-node');
+      if (!nodeEl) {
+        this._closeContextMenu();
+        return;
+      }
+      const nodeId = nodeEl.getAttribute('data-node-id');
+      const node = this.currentLayout.nodeById.get(nodeId);
+      if (!node) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.selectNode(nodeId);
+      this._openNodeContextMenu(node, ev.clientX, ev.clientY);
+    });
+
+    // Breadcrumb bar navigation
+    if (this.els.breadcrumbBar) {
+      this.els.breadcrumbBar.addEventListener('click', (ev) => {
+        const bcBtn = ev.target.closest('[data-bc-idx]');
+        if (bcBtn) {
+          const idx = parseInt(bcBtn.getAttribute('data-bc-idx'), 10);
+          if (Number.isFinite(idx)) this.navigateBreadcrumb(idx);
+          return;
+        }
+        if (ev.target.closest('[data-bc-parent]')) {
+          if (this.hierarchyStack.length > 1) {
+            this.navigateBreadcrumb(this.hierarchyStack.length - 2);
+          }
+        }
+      });
+    }
+
+    // Floating cone banner actions
+    if (this.els.coneBanner) {
+      this.els.coneBanner.addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-cone-clear]')) {
+          this.clearConeFilter();
+        } else if (ev.target.closest('[data-cone-fit]')) {
+          this._fitToActiveCone();
+        }
+      });
+    }
+
+    // Close schematic context menu on outside click
+    this._boundCloseCtx = (ev) => {
+      if (this._ctxMenuEl && !this._ctxMenuEl.contains(ev.target)) {
+        this._closeContextMenu();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('pointerdown', this._boundCloseCtx, true);
+    }
+
     // Keyboard shortcuts when schematic viewport has focus
     viewport.addEventListener('keydown', (ev) => {
       if (ev.key === 'f' || ev.key === 'F') this.fitToScreen();
       else if (ev.key === '+' || ev.key === '=') this.zoomIn();
       else if (ev.key === '-') this.zoomOut();
-      else if (ev.key === 'Escape') this.clearSelection();
+      else if (ev.key === 'Escape') {
+        if (this._ctxMenuEl) this._closeContextMenu();
+        else if (this.activeCone) this.clearConeFilter();
+        else this.clearSelection();
+      }
     });
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -4131,18 +4631,491 @@ export class VivadoSchematicViewer {
 
   focusCellByName(cellName) {
     if (!cellName || !this.currentLayout?.nodes?.length) return false;
-    const q = String(cellName).toLowerCase();
-    const match = this.currentLayout.nodes.find((n) =>
-      String(n.rawName || '').toLowerCase() === q ||
-      String(n.label || '').toLowerCase().includes(q) ||
-      String(n.meta?.rawName || '').toLowerCase() === q
-    );
+    const q = String(cellName).trim().toLowerCase();
+    const qClean = q.replace(/^\\/, '');
+    const match =
+      this.currentLayout.nodes.find((n) => {
+        const raw = String(n.rawName || '').toLowerCase();
+        const name = String(n.name || '').toLowerCase();
+        const shortN = String(n.shortName || '').toLowerCase();
+        const metaRaw = String(n.meta?.rawName || '').toLowerCase();
+        return raw === q || name === qClean || shortN === qClean || metaRaw === q;
+      }) ||
+      this.currentLayout.nodes.find((n) =>
+        String(n.name || '').toLowerCase().includes(qClean) ||
+        String(n.shortName || '').toLowerCase().includes(qClean) ||
+        String(n.displayLabel || '').toLowerCase().includes(qClean)
+      );
     if (!match) return false;
     if (typeof this._jumpToMatch === 'function') {
-      this._jumpToMatch({ kind: 'node', id: match.id, label: match.label, node: match });
+      this._jumpToMatch({ kind: match.kind || 'cell', id: match.id, label: match.shortName || match.name, node: match });
       return true;
     }
     return false;
+  }
+
+  /* ------------------------------------------------------------------------
+   * Hierarchy Expansion / Drill-Down & Breadcrumb Bar
+   * ------------------------------------------------------------------------ */
+
+  _getActiveNetlistJson() {
+    if (this.mode === 'impl') {
+      return this.cachedNetlists.impl || this.cachedNetlists.xc7 || this.cachedNetlists.rtl;
+    }
+    if (this.mode === 'xc7') {
+      return this.cachedNetlists.xc7 || this.cachedNetlists.rtl;
+    }
+    return this.cachedNetlists.rtl || this.cachedNetlists.xc7;
+  }
+
+  _findJsonWithModule(moduleName) {
+    if (!moduleName) return null;
+    const candidates = [
+      this._getActiveNetlistJson(),
+      this.cachedNetlists.rtl,
+      this.cachedNetlists.xc7,
+      this.cachedNetlists.impl
+    ].filter(Boolean);
+    for (const json of candidates) {
+      const mod = json?.modules?.[moduleName];
+      if (mod && !isBlackboxYosysModule(mod)) {
+        return json;
+      }
+    }
+    return null;
+  }
+
+  _isExpandableSubmodule(node) {
+    if (!node || node.kind !== 'cell') return false;
+    if (node.isExpandableSubmodule || node.meta?.isExpandableSubmodule) return true;
+    const json = this._findJsonWithModule(node.type);
+    return Boolean(json && node.type !== this.currentLayout?.topModule);
+  }
+
+  async drillIntoModule(moduleName, instanceName = '') {
+    if (!moduleName) return null;
+    const sourceJson = this._findJsonWithModule(moduleName);
+    if (!sourceJson) return null;
+
+    if (this.hierarchyStack.length === 0) {
+      const rootMod = this.currentLayout?.topModule || this.topModule || moduleName;
+      this.hierarchyStack = [{ moduleName: rootMod, instanceName: rootMod }];
+    }
+    this.hierarchyStack.push({
+      moduleName,
+      instanceName: instanceName || moduleName
+    });
+
+    return this.renderNetlist(sourceJson, {
+      mode: this.mode,
+      implPlacements: this.implPlacements,
+      _preserveHierarchy: true,
+      _targetModule: moduleName
+    });
+  }
+
+  async navigateBreadcrumb(idx) {
+    const i = Number(idx);
+    if (!Number.isInteger(i) || i < 0 || i >= this.hierarchyStack.length) return null;
+    this.hierarchyStack = this.hierarchyStack.slice(0, i + 1);
+    const entry = this.hierarchyStack[i];
+    const sourceJson = this._findJsonWithModule(entry.moduleName) || this._getActiveNetlistJson();
+    if (!sourceJson) return null;
+    return this.renderNetlist(sourceJson, {
+      mode: this.mode,
+      implPlacements: this.implPlacements,
+      _preserveHierarchy: true,
+      _targetModule: entry.moduleName
+    });
+  }
+
+  _renderBreadcrumbBar() {
+    if (!this.els?.breadcrumbBar) return;
+    if (!this.hierarchyStack || this.hierarchyStack.length <= 1) {
+      this.els.breadcrumbBar.classList.remove('is-visible');
+      this.els.breadcrumbBar.innerHTML = '';
+      return;
+    }
+
+    const crumbs = this.hierarchyStack.map((item, idx) => {
+      const isLast = idx === this.hierarchyStack.length - 1;
+      const label = idx === 0
+        ? item.moduleName
+        : (item.instanceName && item.instanceName !== item.moduleName
+          ? `${item.instanceName} (${item.moduleName})`
+          : item.moduleName);
+      const sep = idx > 0 ? '<span class="vsch-bc-sep">&rsaquo;</span>' : '';
+      return (
+        `${sep}<button type="button" class="vsch-bc-item${isLast ? ' is-current' : ''}" data-bc-idx="${idx}" ${isLast ? 'disabled' : ''}>` +
+          `${escapeXml(label)}` +
+        `</button>`
+      );
+    }).join('');
+
+    this.els.breadcrumbBar.innerHTML =
+      `<span class="vsch-bc-prefix">Hierarchy:</span>` +
+      crumbs +
+      `<button type="button" class="vsch-bc-parent-btn" data-bc-parent="true" title="Go up one hierarchy level">&uarr; Parent</button>`;
+    this.els.breadcrumbBar.classList.add('is-visible');
+  }
+
+  /* ------------------------------------------------------------------------
+   * Fanin / Fanout Cone Tracing
+   * ------------------------------------------------------------------------ */
+
+  _resolveNodeByCellName(cellName) {
+    if (!cellName || !this.currentLayout?.nodes?.length) return null;
+    if (this.currentLayout.nodeById.has(cellName)) {
+      return this.currentLayout.nodeById.get(cellName);
+    }
+    const q = String(cellName).trim().toLowerCase();
+    const qClean = q.replace(/^\\/, '');
+    return (
+      this.currentLayout.nodes.find((n) =>
+        String(n.rawName || '').toLowerCase() === q ||
+        String(n.name || '').toLowerCase() === qClean ||
+        String(n.shortName || '').toLowerCase() === qClean
+      ) ||
+      this.currentLayout.nodes.find((n) =>
+        String(n.name || '').toLowerCase().includes(qClean) ||
+        String(n.shortName || '').toLowerCase().includes(qClean)
+      ) ||
+      null
+    );
+  }
+
+  expandFaninCone(cellName) {
+    return this._applyConeTrace(cellName, 'fanin');
+  }
+
+  expandFanoutCone(cellName) {
+    return this._applyConeTrace(cellName, 'fanout');
+  }
+
+  _applyConeTrace(cellName, direction) {
+    if (!this.currentLayout) return { ok: false, count: 0, nodeIds: [] };
+    const rootNode = this._resolveNodeByCellName(cellName);
+    if (!rootNode) return { ok: false, count: 0, nodeIds: [] };
+
+    const visitedNodes = new Set([rootNode.id]);
+    const visitedNets = new Set();
+    const queue = [rootNode.id];
+
+    // Build adjacency map for fast BFS
+    const adj = new Map();
+    for (const edge of this.currentLayout.edges) {
+      const from = direction === 'fanin' ? edge.targetNodeId : edge.sourceNodeId;
+      const to = direction === 'fanin' ? edge.sourceNodeId : edge.targetNodeId;
+      if (!adj.has(from)) adj.set(from, []);
+      adj.get(from).push({ nextId: to, netId: edge.netId });
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      for (const link of adj.get(cur) || []) {
+        if (link.netId) visitedNets.add(link.netId);
+        if (!visitedNodes.has(link.nextId)) {
+          visitedNodes.add(link.nextId);
+          queue.push(link.nextId);
+        }
+      }
+    }
+
+    let cellCount = 0;
+    for (const nid of visitedNodes) {
+      const n = this.currentLayout.nodeById.get(nid);
+      if (n && n.kind === 'cell') cellCount++;
+    }
+
+    this.activeCone = {
+      direction,
+      rootCellName: rootNode.shortName || rootNode.name,
+      rootNodeId: rootNode.id,
+      nodeIds: visitedNodes,
+      netIds: visitedNets,
+      cellCount
+    };
+
+    if (this.els) {
+      this.els.sceneGroup.querySelectorAll('.vsch-node').forEach((el) => {
+        const nid = el.getAttribute('data-node-id');
+        const inCone = visitedNodes.has(nid);
+        el.classList.toggle('is-dimmed', !inCone);
+        el.classList.toggle('is-cone-root', nid === rootNode.id);
+      });
+      this.els.sceneGroup.querySelectorAll('.vsch-net-group').forEach((el) => {
+        const netId = el.getAttribute('data-net-id');
+        el.classList.toggle('is-dimmed', !visitedNets.has(netId));
+      });
+      this._renderConeBanner();
+      this._fitToActiveCone();
+    }
+
+    return { ok: true, count: cellCount, nodeIds: [...visitedNodes] };
+  }
+
+  clearConeFilter() {
+    this.activeCone = null;
+    if (!this.els) return;
+    this.els.sceneGroup.querySelectorAll('.vsch-node').forEach((el) => {
+      el.classList.remove('is-dimmed', 'is-cone-root');
+    });
+    this.els.sceneGroup.querySelectorAll('.vsch-net-group').forEach((el) => {
+      el.classList.remove('is-dimmed');
+    });
+    this._renderConeBanner();
+    if (this.els.searchInput?.value.trim()) {
+      this._applySearchQuery(this.els.searchInput.value.trim(), { jump: false });
+    }
+  }
+
+  _renderConeBanner() {
+    if (!this.els?.coneBanner) return;
+    if (!this.activeCone) {
+      this.els.coneBanner.classList.remove('is-visible');
+      this.els.coneBanner.innerHTML = '';
+      return;
+    }
+    const dirLabel = this.activeCone.direction === 'fanin' ? 'Fanin Cone' : 'Fanout Cone';
+    const cnt = this.activeCone.cellCount;
+    this.els.coneBanner.innerHTML =
+      `<span class="vsch-cone-dot"></span>` +
+      `<span>${dirLabel} of <code>${escapeXml(this.activeCone.rootCellName)}</code> (${cnt} ${cnt === 1 ? 'cell' : 'cells'})</span>` +
+      `<button type="button" class="vsch-cone-btn" data-cone-fit="true">Fit Cone</button>` +
+      `<button type="button" class="vsch-cone-btn" data-cone-clear="true">Show Full Schematic</button>`;
+    this.els.coneBanner.classList.add('is-visible');
+  }
+
+  _fitToActiveCone() {
+    if (!this.els || !this.currentLayout || !this.activeCone) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const nid of this.activeCone.nodeIds) {
+      const n = this.currentLayout.nodeById.get(nid);
+      if (!n) continue;
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+      maxY = Math.max(maxY, n.y + n.height);
+    }
+    if (!Number.isFinite(minX) || maxX <= minX) return;
+    const rect = this.els.viewport.getBoundingClientRect();
+    const vw = rect.width || 800;
+    const vh = rect.height || 500;
+    const pad = 54;
+    const bw = Math.max(80, maxX - minX);
+    const bh = Math.max(80, maxY - minY);
+    const scale = Math.max(0.2, Math.min(1.6, Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh)));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    this.transform.scale = scale;
+    this.transform.x = vw / 2 - cx * scale;
+    this.transform.y = vh / 2 - cy * scale;
+    this.transform.autoFitPending = false;
+    this._applyTransform();
+  }
+
+  /* ------------------------------------------------------------------------
+   * Mark / Highlight Colors & Right-Click Context Menu
+   * ------------------------------------------------------------------------ */
+
+  _getNodeMarkColor(node) {
+    if (!node || this.markedCells.size === 0) return null;
+    const keys = [node.name, node.rawName, node.shortName].filter(Boolean);
+    for (const k of keys) {
+      if (this.markedCells.has(k)) return this.markedCells.get(k);
+    }
+    return null;
+  }
+
+  markCellColor(cellName, colorHex) {
+    if (!cellName) return;
+    const node = this._resolveNodeByCellName(cellName);
+    const canonicalKey = node ? node.name : String(cellName).replace(/^\\/, '');
+    if (!colorHex) {
+      this.markedCells.delete(canonicalKey);
+      if (node?.rawName) this.markedCells.delete(node.rawName);
+      if (node?.shortName) this.markedCells.delete(node.shortName);
+      if (node) node.markColor = null;
+    } else {
+      this.markedCells.set(canonicalKey, colorHex);
+      if (node) node.markColor = colorHex;
+    }
+    this._applyMarksToDom();
+  }
+
+  clearAllMarks() {
+    this.markedCells.clear();
+    if (this.currentLayout?.nodes) {
+      for (const n of this.currentLayout.nodes) {
+        n.markColor = null;
+      }
+    }
+    this._applyMarksToDom();
+  }
+
+  _applyMarksToDom() {
+    if (!this.els || !this.currentLayout) return;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    for (const node of this.currentLayout.nodes) {
+      const domNode = this.els.sceneGroup.querySelector(`[data-node-id="${CSS.escape(node.id)}"]`);
+      if (!domNode) continue;
+      const color = this._getNodeMarkColor(node);
+      node.markColor = color;
+      const existingRing = domNode.querySelector('.vsch-mark-ring');
+      if (!color) {
+        domNode.classList.remove('is-marked');
+        if (existingRing) existingRing.remove();
+      } else {
+        domNode.classList.add('is-marked');
+        let ring = existingRing;
+        if (!ring) {
+          ring = document.createElementNS(SVG_NS, 'rect');
+          ring.setAttribute('class', 'vsch-mark-ring');
+          ring.setAttribute('x', '-4');
+          ring.setAttribute('y', '-4');
+          ring.setAttribute('width', (node.width + 8).toFixed(1));
+          ring.setAttribute('height', (node.height + 8).toFixed(1));
+          ring.setAttribute('rx', '6');
+          ring.setAttribute('fill', 'none');
+          ring.setAttribute('stroke-width', '2.6');
+          ring.setAttribute('stroke-dasharray', '6 2.5');
+          domNode.insertBefore(ring, domNode.firstChild);
+        }
+        ring.setAttribute('stroke', color);
+      }
+    }
+  }
+
+  _closeContextMenu() {
+    if (this._ctxMenuEl) {
+      this._ctxMenuEl.remove();
+      this._ctxMenuEl = null;
+    }
+  }
+
+  _openNodeContextMenu(node, clientX, clientY) {
+    if (typeof document === 'undefined' || !node) return;
+    this._closeContextMenu();
+
+    const menu = document.createElement('div');
+    menu.className = 'vsch-ctx-menu';
+    menu.setAttribute('role', 'menu');
+
+    const header = document.createElement('div');
+    header.className = 'vsch-ctx-header';
+    header.textContent = `${node.shortName || node.name} (${node.type})`;
+    menu.appendChild(header);
+
+    const addItem = ({ label, hint = '', swatch = '', disabled = false, onClick }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vsch-ctx-item';
+      btn.setAttribute('role', 'menuitem');
+      if (disabled) btn.disabled = true;
+      if (swatch) {
+        const dot = document.createElement('span');
+        dot.className = 'vsch-ctx-swatch';
+        dot.style.background = swatch;
+        btn.appendChild(dot);
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+      btn.appendChild(lbl);
+      if (hint) {
+        const h = document.createElement('span');
+        h.className = 'vsch-ctx-hint';
+        h.textContent = hint;
+        btn.appendChild(h);
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._closeContextMenu();
+        if (!disabled && typeof onClick === 'function') onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    const addSep = () => {
+      const sep = document.createElement('div');
+      sep.className = 'vsch-ctx-sep';
+      menu.appendChild(sep);
+    };
+
+    let hasTopSection = false;
+    if (node.srcFile) {
+      hasTopSection = true;
+      addItem({
+        label: 'Go to Source',
+        hint: `${node.srcFile.split('/').pop()}${node.srcLine ? `:${node.srcLine}` : ''}`,
+        disabled: !this.onGoToSource,
+        onClick: () => this.onGoToSource?.({ file: node.srcFile, line: node.srcLine || 1, symbol: node.name })
+      });
+    }
+
+    if (this.mode === 'impl' || this.onHighlightInDevice) {
+      hasTopSection = true;
+      addItem({
+        label: 'Highlight in Device',
+        hint: node.meta?.loc || '',
+        disabled: !this.onHighlightInDevice,
+        onClick: () => this.onHighlightInDevice?.(node.rawName || node.name)
+      });
+    }
+
+    if (this._isExpandableSubmodule(node)) {
+      hasTopSection = true;
+      addItem({
+        label: 'Expand Submodule',
+        hint: node.type,
+        onClick: () => this.drillIntoModule(node.type, node.shortName || node.name)
+      });
+    }
+
+    if (hasTopSection) addSep();
+
+    addItem({
+      label: 'Trace Fanin Cone',
+      onClick: () => this.expandFaninCone(node.id)
+    });
+    addItem({
+      label: 'Trace Fanout Cone',
+      onClick: () => this.expandFanoutCone(node.id)
+    });
+    if (this.activeCone) {
+      addItem({
+        label: 'Show Full Schematic',
+        onClick: () => this.clearConeFilter()
+      });
+    }
+
+    addSep();
+
+    addItem({ label: 'Mark Yellow', swatch: '#eab308', onClick: () => this.markCellColor(node.id, '#eab308') });
+    addItem({ label: 'Mark Cyan', swatch: '#06b6d4', onClick: () => this.markCellColor(node.id, '#06b6d4') });
+    addItem({ label: 'Mark Magenta', swatch: '#d946ef', onClick: () => this.markCellColor(node.id, '#d946ef') });
+    addItem({ label: 'Mark Green', swatch: '#22c55e', onClick: () => this.markCellColor(node.id, '#22c55e') });
+
+    if (this._getNodeMarkColor(node)) {
+      addItem({ label: 'Clear Mark', onClick: () => this.markCellColor(node.id, null) });
+    }
+    if (this.markedCells.size > 0) {
+      addItem({ label: 'Clear All Marks', onClick: () => this.clearAllMarks() });
+    }
+
+    document.body.appendChild(menu);
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const mw = menu.offsetWidth || 220;
+    const mh = menu.offsetHeight || 260;
+    const left = Math.max(6, Math.min(clientX, vw - mw - 8));
+    const top = Math.max(6, Math.min(clientY, vh - mh - 8));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    this._ctxMenuEl = menu;
   }
 
   _updateModeButtons() {
@@ -4222,14 +5195,57 @@ export class VivadoSchematicViewer {
 
     if (this.onSelectObject) {
       const kind = node.kind === 'port' ? 'port' : 'cell';
-      this.onSelectObject({
+      const pinsList = (node.pins || []).map((p) => ({
+        name: p.name,
+        dir: p.direction || 'input',
+        width: Array.isArray(p.bits) ? p.bits.length : 1,
+        net: node.connections?.[p.name] || 'unconnected'
+      }));
+      const statsObj = {
+        fanin: node.stats?.fanin ?? 0,
+        fanout: node.stats?.fanout ?? 0,
+        logicLevel: node.stats?.logicLevel ?? 0,
+        loc: node.meta?.loc || node.stats?.loc || null,
+        bel: node.meta?.bel || node.stats?.bel || null,
+        clockRegion: node.meta?.clockRegion || node.stats?.clockRegion || null,
+        pin: node.meta?.pin || node.stats?.pin || null,
+        estimatedDelayNs: node.stats?.estimatedDelayNs ?? null
+      };
+      const richMeta = {
         kind,
-        name: node.name,
+        cellName: node.rawName || node.name,
         shortName: node.shortName,
         type: node.type,
         mode: this.mode,
+        pins: pinsList,
+        initHex: node.lutInfo?.initLiteral || null,
+        truthTable: node.lutInfo || null,
+        srcFile: node.srcFile || null,
+        srcLine: node.srcLine || null,
+        loc: statsObj.loc,
+        bel: statsObj.bel,
+        clockRegion: statsObj.clockRegion,
+        pin: statsObj.pin,
+        isExpandableSubmodule: Boolean(node.isExpandableSubmodule),
+        stats: statsObj
+      };
+      this.onSelectObject({
+        kind,
+        name: node.name,
+        rawName: node.rawName || node.name,
+        shortName: node.shortName,
+        type: node.type,
+        mode: this.mode,
+        srcFile: node.srcFile || null,
+        srcLine: node.srcLine || null,
+        loc: statsObj.loc,
+        pins: pinsList,
+        stats: statsObj,
         parameters: {
           ...node.parameters,
+          ...(node.srcFile ? { SOURCE: `${node.srcFile}${node.srcLine ? `:${node.srcLine}` : ''}` } : {}),
+          ...(statsObj.loc ? { LOC: statsObj.loc } : {}),
+          ...(statsObj.bel ? { BEL: statsObj.bel } : {}),
           ...(node.lutInfo
             ? {
                 FUNCTION: node.lutInfo.classification,
@@ -4238,7 +5254,8 @@ export class VivadoSchematicViewer {
             : {})
         },
         connections: node.connections || {},
-        lutInfo: node.lutInfo || null
+        lutInfo: node.lutInfo || null,
+        meta: richMeta
       });
     }
   }
@@ -4280,6 +5297,16 @@ export class VivadoSchematicViewer {
 
     if (this.onSelectObject) {
       const width = Math.max(1, netMeta?.bits?.size || (netGeo?.isBus ? 2 : 1));
+      const fanout = netMeta?.loads?.length || 0;
+      const statsObj = {
+        fanin: netMeta?.driverLabel ? 1 : 0,
+        fanout,
+        logicLevel: null,
+        loc: null,
+        bel: null,
+        clockRegion: null,
+        estimatedDelayNs: null
+      };
       this.onSelectObject({
         kind: 'net',
         name: netMeta?.name || netId,
@@ -4288,10 +5315,19 @@ export class VivadoSchematicViewer {
         parameters: {
           WIDTH: width,
           DRIVER: netMeta?.driverLabel || 'n/a',
-          FANOUT: netMeta?.loads?.length || 0,
+          FANOUT: fanout,
           JUNCTIONS: netGeo?.junctions?.length || 0
         },
-        connections: attachedEndpoints
+        connections: attachedEndpoints,
+        stats: statsObj,
+        meta: {
+          kind: 'net',
+          netName: netMeta?.name || netId,
+          width,
+          driver: netMeta?.driverLabel || 'n/a',
+          loads: netMeta?.loads || [],
+          stats: statsObj
+        }
       });
     }
   }
@@ -4587,6 +5623,11 @@ export class VivadoSchematicViewer {
 
   destroy() {
     this._destroyed = true;
+    this._closeContextMenu();
+    if (this._boundCloseCtx && typeof document !== 'undefined') {
+      document.removeEventListener('pointerdown', this._boundCloseCtx, true);
+      this._boundCloseCtx = null;
+    }
     if (this._boundResize) {
       this._boundResize.disconnect();
       this._boundResize = null;

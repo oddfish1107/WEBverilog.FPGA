@@ -1874,12 +1874,13 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   min-height: 0;
   width: 100%;
   position: relative;
-  overflow: auto;
+  overflow: hidden;
   background: var(--viv-bg-code);
   display: flex;
+  flex-direction: column;
 }
 
-#code-editor-mount textarea {
+#code-editor-mount textarea:not([class]) {
   width: 100%;
   height: 100%;
   border: 0;
@@ -3167,8 +3168,8 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   color: #94a3b8;
 }
 
-:root[data-theme="dark"] #code-editor-mount textarea,
-#vivado-app[data-theme="dark"] #code-editor-mount textarea {
+:root[data-theme="dark"] #code-editor-mount textarea:not([class]),
+#vivado-app[data-theme="dark"] #code-editor-mount textarea:not([class]) {
   background-color: #11161f !important;
   color: #eef4fb !important;
   caret-color: #60a5fa;
@@ -3214,4 +3215,266 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
 #analysis-view-mount,
 .vivado-modal-body {
   user-select: text;
+}
+
+/* ============================================================================
+ * 15. Patch v2025.4.0 — Sources | Netlist Tabs, Quick Access Fuzzy Dropdown,
+ *     and Editor Find / Fold Subtoolbar Buttons
+ * ============================================================================ */
+
+/* Sources | Netlist Header Tabs inside #sources-pane */
+.vivado-pane-header-tabbed {
+  padding-left: 0;
+  gap: 6px;
+}
+
+.pane-header-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  gap: 0;
+}
+
+.pane-header-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 11px;
+  border: 0;
+  border-right: 1px solid var(--viv-border);
+  border-top: 2px solid transparent;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.pane-header-tab:hover {
+  background: var(--viv-bg-tab-hover);
+  color: var(--viv-text-primary);
+}
+
+.pane-header-tab.active {
+  background: var(--viv-bg-panel);
+  color: var(--viv-text-primary);
+  font-weight: 700;
+  border-top-color: var(--viv-accent);
+}
+
+.sidebar-tab-view {
+  display: none;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sidebar-tab-view.active {
+  display: flex;
+}
+
+.sidebar-tab-view[hidden] {
+  display: none !important;
+}
+
+#netlist-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  background: var(--viv-bg-panel);
+}
+
+/* Quick Access Fuzzy Search Dropdown (#quick-access-dropdown) */
+.quick-access-dropdown {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  width: 390px;
+  max-width: 82vw;
+  max-height: 360px;
+  overflow-y: auto;
+  background: var(--viv-bg-dropdown);
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 3px;
+  box-shadow: var(--viv-shadow-dropdown);
+  padding: 4px 0;
+  z-index: 1500;
+}
+
+.quick-access-dropdown[hidden] {
+  display: none !important;
+}
+
+.qa-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--viv-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.qa-item:hover,
+.qa-item.active {
+  background: var(--viv-bg-row-selected);
+  border-left-color: var(--viv-accent);
+}
+
+.qa-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.qa-item-label {
+  font-weight: 500;
+  color: var(--viv-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qa-item.active .qa-item-label {
+  color: var(--viv-link);
+  font-weight: 600;
+}
+
+.qa-item-sub {
+  font-size: 10.5px;
+  color: var(--viv-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qa-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.qa-item-cat {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--viv-bg-badge);
+  color: var(--viv-text-secondary);
+  border: 1px solid var(--viv-border-subtle);
+}
+
+.qa-item-shortcut {
+  font-family: var(--viv-font-mono);
+  font-size: 10.5px;
+  color: var(--viv-text-muted);
+  padding: 1px 4px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background: var(--viv-bg-panel-alt);
+}
+
+.qa-empty {
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--viv-text-muted);
+  font-style: italic;
+}
+
+/* Source Editor Subtoolbar Find / Replace / Fold Buttons */
+.editor-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid var(--viv-border);
+  border-radius: 2px;
+  background: var(--viv-bg-panel);
+  color: var(--viv-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+
+.editor-tool-btn:hover {
+  background: var(--viv-bg-flow-hover);
+  border-color: var(--viv-accent);
+  color: var(--viv-text-primary);
+}
+
+.editor-tool-btn:active {
+  background: var(--viv-accent-soft);
+}
+
+.editor-tool-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--viv-border-strong);
+  margin: 0 2px;
+}
+
+/* Dark Theme Overrides for Patch v2025.4.0 Elements */
+:root[data-theme="dark"] .pane-header-tab.active,
+#vivado-app[data-theme="dark"] .pane-header-tab.active {
+  background: var(--viv-bg-panel);
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .quick-access-dropdown,
+#vivado-app[data-theme="dark"] .quick-access-dropdown {
+  background: #1f252e;
+  border-color: var(--viv-border-strong);
+}
+
+:root[data-theme="dark"] .qa-item.active,
+#vivado-app[data-theme="dark"] .qa-item.active {
+  background: #1e3a5f;
+}
+
+:root[data-theme="dark"] .qa-item-cat,
+#vivado-app[data-theme="dark"] .qa-item-cat {
+  background: #28313e;
+  border-color: #394456;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .qa-item-shortcut,
+#vivado-app[data-theme="dark"] .qa-item-shortcut {
+  background: #14181f;
+  border-color: #394456;
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] .editor-tool-btn,
+#vivado-app[data-theme="dark"] .editor-tool-btn {
+  background: #222833;
+  border-color: var(--viv-border-strong);
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .editor-tool-btn:hover,
+#vivado-app[data-theme="dark"] .editor-tool-btn:hover {
+  background: #2a3547;
+  border-color: var(--viv-accent);
+  color: #ffffff;
 }

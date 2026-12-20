@@ -78,7 +78,7 @@
               </button>
               <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="export-vivado">
-                <span>Export Vivado 2025.2 Tcl Bundle...</span><span class="menu-cmd-shortcut">Ctrl+E</span>
+                <span>Export Vivado 2025.2 Tcl Bundle...</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="export-project-zip">
                 <span>Export Current Project (.xpr + .zip)</span>
@@ -95,11 +95,31 @@
           <li class="menu-root" data-ide-only="true" role="none">
             <button type="button" class="menu-trigger" role="menuitem"><u>E</u>dit</button>
             <div class="menu-dropdown" role="menu">
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-undo">
+                <span>Undo</span><span class="menu-cmd-shortcut">Ctrl+Z</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-redo">
+                <span>Redo</span><span class="menu-cmd-shortcut">Ctrl+Y</span>
+              </button>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-find">
+                <span>Find...</span><span class="menu-cmd-shortcut">Ctrl+F</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-replace">
+                <span>Replace...</span><span class="menu-cmd-shortcut">Ctrl+H</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-fold-all">
+                <span>Fold All</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="editor-unfold-all">
+                <span>Unfold All</span>
+              </button>
+              <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="open-editor">
                 <span>Open Active HDL Source</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="language-templates">
-                <span>Insert Language Template...</span><span class="menu-cmd-shortcut">Ctrl+Shift+T</span>
+                <span>Insert Language Template...</span>
               </button>
               <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="auto-assign-pins">
@@ -108,6 +128,10 @@
               <button type="button" class="menu-cmd" data-menu-cmd="quick-access">
                 <span>Find Command / Quick Access</span><span class="menu-cmd-shortcut">Ctrl+K</span>
               </button>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-cmd" data-menu-cmd="settings">
+                <span>Settings...</span>
+              </button>
             </div>
           </li>
 
@@ -115,24 +139,24 @@
             <button type="button" class="menu-trigger" role="menuitem"><u>F</u>low</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="run-linter">
-                <span>Run RTL Linter</span><span class="menu-cmd-shortcut">F7</span>
+                <span>Run RTL Linter</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="run-simulation">
-                <span>Run Behavioral Simulation</span><span class="menu-cmd-shortcut">F9</span>
+                <span>Run Behavioral Simulation</span><span class="menu-cmd-shortcut">F11</span>
               </button>
               <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="run-synthesis">
-                <span>Run Synthesis (XC7 Artix-7)</span><span class="menu-cmd-shortcut">F11</span>
+                <span>Run Synthesis (XC7 Artix-7)</span><span class="menu-cmd-shortcut">F7</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="run-implementation">
-                <span>Run Implementation &amp; DRC</span>
+                <span>Run Implementation &amp; DRC</span><span class="menu-cmd-shortcut">F9</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="generate-bitstream">
-                <span>Generate Bitstream &amp; Program Basys 3</span><span class="menu-cmd-shortcut">F12</span>
+                <span>Generate Bitstream &amp; Program Basys 3</span>
               </button>
               <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="open-hw-manager">
-                <span>Open Hardware Manager</span>
+                <span>Open Hardware Manager</span><span class="menu-cmd-shortcut">F12</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="program-device">
                 <span>Program Device (Virtual Basys 3)</span>
@@ -157,7 +181,7 @@
                 <span>I/O Pin Planner (cpg236 BGA)</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="focus-tcl">
-                <span>Focus Tcl Console</span>
+                <span>Focus Tcl Console</span><span class="menu-cmd-shortcut">Ctrl+Shift+T</span>
               </button>
             </div>
           </li>
@@ -185,7 +209,7 @@
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="show-summary"><span>Project Summary</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-editor"><span>HDL Source Editor</span></button>
-              <button type="button" class="menu-cmd" data-menu-cmd="show-schematic"><span>Schematic Viewer</span></button>
+              <button type="button" class="menu-cmd" data-menu-cmd="show-schematic"><span>Schematic Viewer</span><span class="menu-cmd-shortcut">Ctrl+E</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-device"><span>Device (Artix-7 Floorplan)</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-analysis"><span>Dataflow &amp; Design Analysis</span></button>
               <button type="button" class="menu-cmd" data-menu-cmd="show-waveform"><span>Simulation Waveform</span></button>
@@ -258,8 +282,12 @@
             type="search"
             placeholder="Quick Access (Ctrl+K)"
             aria-label="Quick Access Command Search (Ctrl+K)"
+            aria-autocomplete="list"
+            aria-controls="quick-access-dropdown"
+            aria-expanded="false"
             autocomplete="off"
           >
+          <div id="quick-access-dropdown" class="quick-access-dropdown" hidden role="listbox"></div>
         </div>
       </div>
 
@@ -696,10 +724,27 @@
           <!-- Center-Left Column: Sources (top) + Properties (bottom) -->
           <div class="vivado-left-column">
 
-            <!-- SOURCES PANE (#sources-pane) -->
-            <section id="sources-pane" class="vivado-pane" aria-label="Sources">
-              <div class="vivado-pane-header">
-                <span>Sources</span>
+            <!-- SOURCES / NETLIST PANE (#sources-pane) -->
+            <section id="sources-pane" class="vivado-pane" aria-label="Sources and Netlist">
+              <div class="vivado-pane-header vivado-pane-header-tabbed">
+                <div class="pane-header-tabs" role="tablist" aria-label="Sources or Netlist View">
+                  <button
+                    type="button"
+                    id="sidebar-tab-sources"
+                    class="pane-header-tab active"
+                    data-sidebar-tab="sources"
+                    role="tab"
+                    aria-selected="true"
+                  >Sources</button>
+                  <button
+                    type="button"
+                    id="sidebar-tab-netlist"
+                    class="pane-header-tab"
+                    data-sidebar-tab="netlist"
+                    role="tab"
+                    aria-selected="false"
+                  >Netlist</button>
+                </div>
                 <div class="pane-window-controls">
                   <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="swap" title="Swap Sources / Properties Left or Right">&#8646;</button>
                   <button type="button" class="pane-ctrl-btn" data-pane-target="sources" data-pane-action="minimize" title="Minimize / Hide Sources">&minus;</button>
@@ -708,78 +753,82 @@
                 </div>
               </div>
 
-              <div class="vivado-pane-toolbar">
-                <div class="pane-tool-group">
-                  <input
-                    id="sources-search-input"
-                    class="mini-search-input"
-                    type="search"
-                    placeholder="Search sources..."
-                    aria-label="Filter sources tree"
-                  >
-                  <button type="button" id="btn-sources-expand" class="mini-icon-btn" title="Expand All">&#8615;</button>
-                  <button type="button" id="btn-sources-collapse" class="mini-icon-btn" title="Collapse All">&#8613;</button>
-                  <button type="button" id="btn-add-source" class="mini-icon-btn plus-accent" title="Add Sources (+)">+</button>
-                  <button type="button" id="btn-import-source" class="mini-icon-btn" title="Import Existing Local Files (.v / .sv / .xdc)">&#128194;</button>
+              <div id="sources-view-wrap" class="sidebar-tab-view active">
+                <div class="vivado-pane-toolbar">
+                  <div class="pane-tool-group">
+                    <input
+                      id="sources-search-input"
+                      class="mini-search-input"
+                      type="search"
+                      placeholder="Search sources..."
+                      aria-label="Filter sources tree"
+                    >
+                    <button type="button" id="btn-sources-expand" class="mini-icon-btn" title="Expand All">&#8615;</button>
+                    <button type="button" id="btn-sources-collapse" class="mini-icon-btn" title="Collapse All">&#8613;</button>
+                    <button type="button" id="btn-add-source" class="mini-icon-btn plus-accent" title="Add Sources (+)">+</button>
+                    <button type="button" id="btn-import-source" class="mini-icon-btn" title="Import Existing Local Files (.v / .sv / .xdc)">&#128194;</button>
+                  </div>
+                  <div class="pane-tool-group">
+                    <span style="font-size:11px;color:var(--viv-text-muted);">Ready</span>
+                  </div>
                 </div>
-                <div class="pane-tool-group">
-                  <span style="font-size:11px;color:var(--viv-text-muted);">Ready</span>
+
+                <div id="sources-tree" role="tree" aria-label="Project Sources Hierarchy">
+                  <div class="tree-node">
+                    <span>&#9662;</span><span>&#128193; Design Sources (1)</span>
+                  </div>
+                  <div class="tree-children">
+                    <div class="tree-node active">
+                      <span>&#128196;</span><span>top.v</span><span class="tree-badge-top">TOP</span>
+                    </div>
+                  </div>
+                  <div class="tree-node">
+                    <span>&#9662;</span><span>&#128193; Constraints (1)</span>
+                  </div>
+                  <div class="tree-children">
+                    <div class="tree-node">
+                      <span>&#128204;</span><span>basys3.xdc (constrs_1)</span>
+                    </div>
+                  </div>
+                  <div class="tree-node">
+                    <span>&#9662;</span><span>&#128193; Simulation Sources (1)</span>
+                  </div>
+                  <div class="tree-children">
+                    <div class="tree-node">
+                      <span>&#128200;</span><span>tb_top.v (sim_1)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="sources-bottom-tabs" role="tablist" aria-label="Sources View Mode">
+                  <button
+                    type="button"
+                    id="sources-tab-hierarchy"
+                    class="sources-subtab active"
+                    data-sources-view="hierarchy"
+                    role="tab"
+                    aria-selected="true"
+                  >Hierarchy</button>
+                  <button
+                    type="button"
+                    id="sources-tab-libraries"
+                    class="sources-subtab"
+                    data-sources-view="libraries"
+                    role="tab"
+                    aria-selected="false"
+                  >Libraries</button>
+                  <button
+                    type="button"
+                    id="sources-tab-compile-order"
+                    class="sources-subtab"
+                    data-sources-view="compile-order"
+                    role="tab"
+                    aria-selected="false"
+                  >Compile Order</button>
                 </div>
               </div>
 
-              <div id="sources-tree" role="tree" aria-label="Project Sources Hierarchy">
-                <div class="tree-node">
-                  <span>&#9662;</span><span>&#128193; Design Sources (1)</span>
-                </div>
-                <div class="tree-children">
-                  <div class="tree-node active">
-                    <span>&#128196;</span><span>top.v</span><span class="tree-badge-top">TOP</span>
-                  </div>
-                </div>
-                <div class="tree-node">
-                  <span>&#9662;</span><span>&#128193; Constraints (1)</span>
-                </div>
-                <div class="tree-children">
-                  <div class="tree-node">
-                    <span>&#128204;</span><span>basys3.xdc (constrs_1)</span>
-                  </div>
-                </div>
-                <div class="tree-node">
-                  <span>&#9662;</span><span>&#128193; Simulation Sources (1)</span>
-                </div>
-                <div class="tree-children">
-                  <div class="tree-node">
-                    <span>&#128200;</span><span>tb_top.v (sim_1)</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="sources-bottom-tabs" role="tablist" aria-label="Sources View Mode">
-                <button
-                  type="button"
-                  id="sources-tab-hierarchy"
-                  class="sources-subtab active"
-                  data-sources-view="hierarchy"
-                  role="tab"
-                  aria-selected="true"
-                >Hierarchy</button>
-                <button
-                  type="button"
-                  id="sources-tab-libraries"
-                  class="sources-subtab"
-                  data-sources-view="libraries"
-                  role="tab"
-                  aria-selected="false"
-                >Libraries</button>
-                <button
-                  type="button"
-                  id="sources-tab-compile-order"
-                  class="sources-subtab"
-                  data-sources-view="compile-order"
-                  role="tab"
-                  aria-selected="false"
-                >Compile Order</button>
-              </div>
+              <div id="netlist-mount" class="sidebar-tab-view" hidden></div>
             </section>
 
             <!-- Horizontal Splitter: Sources | Properties -->
@@ -807,10 +856,10 @@
                 <span id="properties-object-title" style="font-size:11px;font-weight:600;color:var(--viv-text-secondary);">
                   Target Part: xc7a35tcpg236-1
                 </span>
-                <div class="pane-tool-group" aria-hidden="true">
-                  <button type="button" class="mini-icon-btn" title="Previous Object">&larr;</button>
-                  <button type="button" class="mini-icon-btn" title="Next Object">&rarr;</button>
-                  <button type="button" class="mini-icon-btn" title="Property Options">&#9881;</button>
+                <div class="pane-tool-group">
+                  <button type="button" id="btn-prop-back" class="mini-icon-btn" title="Previous Object">&larr;</button>
+                  <button type="button" id="btn-prop-forward" class="mini-icon-btn" title="Next Object">&rarr;</button>
+                  <button type="button" id="btn-prop-options" class="mini-icon-btn" title="Property Options">&#9881;</button>
                 </div>
               </div>
 
@@ -1044,7 +1093,7 @@
                             </tr>
                             <tr>
                               <td>Target language:</td>
-                              <td><span class="summary-kv-val-link">Verilog</span></td>
+                              <td><span id="summary-target-language" class="summary-kv-val-link" data-flow-action="settings" data-settings-cat="general">Verilog</span></td>
                             </tr>
                             <tr>
                               <td>Simulator:</td>
@@ -1078,11 +1127,11 @@
                             </tr>
                             <tr>
                               <td>Strategy:</td>
-                              <td><span class="summary-kv-val-link">Vivado Synthesis Defaults (Yosys XC7)</span></td>
+                              <td><span id="summary-synth-strategy" class="summary-kv-val-link" data-flow-action="settings" data-settings-cat="synthesis">Vivado Synthesis Defaults</span></td>
                             </tr>
                             <tr>
                               <td>Report Strategy:</td>
-                              <td><span class="summary-kv-val-link">Vivado Synthesis Default Reports</span></td>
+                              <td><span id="summary-synth-report-strategy" class="summary-kv-val-link" data-flow-action="settings" data-settings-cat="synthesis">Vivado Synthesis Default Reports</span></td>
                             </tr>
                           </tbody>
                         </table>
@@ -1112,7 +1161,11 @@
                             </tr>
                             <tr>
                               <td>Strategy:</td>
-                              <td><span class="summary-kv-val-link">Vivado Implementation Defaults</span></td>
+                              <td><span id="summary-impl-strategy" class="summary-kv-val-link" data-flow-action="settings" data-settings-cat="implementation">Vivado Implementation Defaults</span></td>
+                            </tr>
+                            <tr>
+                              <td>Report Strategy:</td>
+                              <td><span id="summary-impl-report-strategy" class="summary-kv-val-link" data-flow-action="settings" data-settings-cat="implementation">Vivado Implementation Default Reports</span></td>
                             </tr>
                             <tr>
                               <td>Constraints Set:</td>
@@ -1271,12 +1324,21 @@
                 <div class="editor-subtoolbar">
                   <span id="editor-active-filename" class="mono">src/top.v</span>
                   <div class="editor-actions">
+                    <button type="button" id="btn-editor-find" class="editor-tool-btn" title="Find (Ctrl+F)">Find</button>
+                    <button type="button" id="btn-editor-replace" class="editor-tool-btn" title="Find &amp; Replace (Ctrl+H)">Replace</button>
+                    <span class="editor-tool-sep" aria-hidden="true"></span>
+                    <button type="button" id="btn-editor-fold" class="editor-tool-btn" title="Fold All Code Blocks">Fold All</button>
+                    <button type="button" id="btn-editor-unfold" class="editor-tool-btn" title="Unfold All Code Blocks">Unfold All</button>
+                    <span class="editor-tool-sep" aria-hidden="true"></span>
                     <label for="editor-font-size">Font:</label>
                     <select id="editor-font-size" aria-label="Editor Font Size">
                       <option value="12">12 px</option>
                       <option value="13" selected>13 px</option>
                       <option value="14">14 px</option>
+                      <option value="15">15 px</option>
                       <option value="16">16 px</option>
+                      <option value="17">17 px</option>
+                      <option value="18">18 px</option>
                     </select>
                   </div>
                 </div>
@@ -1347,45 +1409,7 @@
 
               <!-- 7. IP INTEGRATOR BLOCK DESIGN PANEL (#panel-block-design) -->
               <div id="panel-block-design" class="workspace-panel" role="tabpanel" aria-labelledby="tab-btn-block-design">
-                <div id="block-design-mount">
-                  <div class="bd-canvas-wrap">
-                    <div class="bd-toolbar">
-                      <strong>design_1.bd — Artix-7 Basys 3 System Diagram (xc7a35tcpg236-1)</strong>
-                      <div class="pane-tool-group">
-                        <button type="button" class="vivado-btn" data-flow-action="ip-catalog">+ Add IP</button>
-                        <button type="button" class="vivado-btn" data-flow-action="open-synthesized">Open RTL Netlist</button>
-                      </div>
-                    </div>
-                    <div class="bd-diagram-stage">
-                      <svg width="640" height="230" viewBox="0 0 640 230" aria-label="Basys 3 Top-Level Block Diagram">
-                        <rect x="20" y="55" width="145" height="115" rx="4" fill="#dbeafe" stroke="#1d6fd8" stroke-width="1.6"/>
-                        <text x="92" y="82" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">Basys 3 Inputs</text>
-                        <text x="92" y="104" text-anchor="middle" font-size="11" fill="#1e293b">CLK 100MHz (W5)</text>
-                        <text x="92" y="122" text-anchor="middle" font-size="11" fill="#1e293b">SW[15:0] • BTN[4:0]</text>
-                        <text x="92" y="140" text-anchor="middle" font-size="11" fill="#1e293b">UART RsRx (B18)</text>
-
-                        <rect x="230" y="35" width="180" height="155" rx="4" fill="#ffffff" stroke="#1d6fd8" stroke-width="2"/>
-                        <rect x="230" y="35" width="180" height="28" rx="3" fill="#1d6fd8"/>
-                        <text x="320" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">Top RTL Module (XC7)</text>
-                        <text x="320" y="88" text-anchor="middle" font-size="11" fill="#334155">Artix-7 LUT6 + FDRE Fabric</text>
-                        <text x="320" y="110" text-anchor="middle" font-size="11" fill="#334155">Clocking / Reset / FSM</text>
-                        <text x="320" y="132" text-anchor="middle" font-size="11" fill="#334155">Datapath &amp; Peripherals</text>
-                        <text x="320" y="164" text-anchor="middle" font-size="10.5" fill="#1f9d3a" font-weight="700">xc7a35tcpg236-1</text>
-
-                        <rect x="475" y="55" width="145" height="115" rx="4" fill="#e7f7ec" stroke="#1f9d3a" stroke-width="1.6"/>
-                        <text x="547" y="82" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">Basys 3 Outputs</text>
-                        <text x="547" y="104" text-anchor="middle" font-size="11" fill="#1e293b">LED[15:0] • 7-Seg[3:0]</text>
-                        <text x="547" y="122" text-anchor="middle" font-size="11" fill="#1e293b">VGA 12-bit RGB 640x480</text>
-                        <text x="547" y="140" text-anchor="middle" font-size="11" fill="#1e293b">UART RsTx (A18) • PMOD</text>
-
-                        <path d="M165 112 H230" stroke="#1d6fd8" stroke-width="2.2"/>
-                        <polygon points="224,108 232,112 224,116" fill="#1d6fd8"/>
-                        <path d="M410 112 H475" stroke="#1f9d3a" stroke-width="2.2"/>
-                        <polygon points="469,108 477,112 469,116" fill="#1f9d3a"/>
-                      </svg>
-                    </div>
-                  </div>
-                </div>
+                <div id="block-design-mount"></div>
               </div>
 
             </div>
@@ -1594,6 +1618,7 @@
                       <th>Name</th>
                       <th>Constraints</th>
                       <th>Status</th>
+                      <th>Strategy</th>
                       <th class="num">WNS</th>
                       <th class="num">TNS</th>
                       <th class="num">WHS</th>
@@ -1611,6 +1636,7 @@
                       <td>&#9662; <span class="run-check">&#10003;</span><strong>synth_1</strong></td>
                       <td>constrs_1</td>
                       <td>Ready to run</td>
+                      <td>Vivado Synthesis Defaults</td>
                       <td class="num">&mdash;</td>
                       <td class="num">&mdash;</td>
                       <td class="num">&mdash;</td>
@@ -1626,6 +1652,7 @@
                       <td class="run-child-indent">&#9656; impl_1</td>
                       <td>constrs_1</td>
                       <td>Not started</td>
+                      <td>Vivado Implementation Defaults</td>
                       <td class="num">&mdash;</td>
                       <td class="num">&mdash;</td>
                       <td class="num">&mdash;</td>
