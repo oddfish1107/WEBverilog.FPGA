@@ -4364,6 +4364,1863 @@ endmodule
 `
       }
     ]
+  },
+
+  // ===========================================================================
+  // 11. vivado_wave_gen_basys3 (Vivado Classic nonIPI/wave_gen Port)
+  // ===========================================================================
+  {
+    id: 'vivado_wave_gen_basys3',
+    name: 'vivado_wave_gen_basys3',
+    title: '11. Vivado Classic wave_gen: UART Command + Sample RAM + SPI DAC',
+    category: 'Vivado Classic',
+    description:
+      'Pure synthesizable Verilog-2001 Basys 3 port inspired by AMD Vivado\'s classic nonIPI/wave_gen example with true 3-level hierarchy (wave_gen -> u_uart_rx -> u_baud_rx, plus u_cmd_parse, u_samp_gen, u_dac_spi, u_uart_tx): UART 115200 8N1 command parser (S=Start, P=Pause, W+byte=Write Sample RAM, R=Status ack \'K\'), 16-entry Sine/Ramp Sample RAM, and SPI DAC serializer on Pmod JA[3:0].',
+    topModule: 'wave_gen',
+    simTop: 'tb_wave_gen',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/wave_gen.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado Classic wave_gen — Basys 3 (xc7a35tcpg236-1) Top-Level Module
+// ============================================================================
+// 3-Level Instantiation Hierarchy:
+//   wave_gen
+//    |-- u_uart_rx   (uart_rx_wg)
+//    |    \\-- u_baud_rx (uart_baud_gen_wg)   [Level 3]
+//    |-- u_cmd_parse (cmd_parse_wg)
+//    |-- u_samp_gen  (samp_gen_wg)
+//    |-- u_dac_spi   (dac_spi_wg)
+//    \\-- u_uart_tx   (uart_tx_wg)
+//
+// Controls & I/O:
+//   btnC      : Synchronous active-high reset
+//   sw[0]     : Hardware run override (1 = run waveform even without 'S' cmd)
+//   sw[1]     : Waveform preset (0 = 16-entry Sine/Custom RAM, 1 = Ramp)
+//   RsRx/RsTx : 115200 8N1 UART ('S'=Start, 'P'=Pause, 'W'+byte=Write RAM, 'R'=Ack 'K')
+//   JA[3:0]   : SPI DAC {JA[3]=ldac_n, JA[2]=cs_n, JA[1]=mosi, JA[0]=sck}
+//   led[15:0] : [7:0]=DAC sample, [11:8]=last cmd nibble, [12]=run, [13]=preset,
+//               [14]=SPI active, [15]=UART TX active
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module wave_gen #(
+    parameter integer CLKS_PER_BIT = 868
+)(
+    input  wire        clk,
+    input  wire        btnC,
+    input  wire [1:0]  sw,
+    input  wire        RsRx,
+    output wire        RsTx,
+    output wire [15:0] led,
+    output wire [3:0]  JA
+);
+    localparam integer SAMPLE_DIV = (CLKS_PER_BIT < 32) ? 16 : 256;
+    localparam integer SPI_DIV    = (CLKS_PER_BIT < 32) ? 1  : 4;
+
+    wire [7:0] rx_data;
+    wire       rx_valid;
+
+    wire       cmd_run_en;
+    wire       ram_we;
+    wire [3:0] ram_waddr;
+    wire [7:0] ram_wdata;
+    wire [7:0] last_cmd;
+    wire [7:0] tx_data;
+    wire       tx_start;
+    wire       tx_busy;
+
+    wire [7:0] samp_data;
+    wire       samp_valid;
+
+    wire       dac_busy;
+    wire       spi_sck;
+    wire       spi_mosi;
+    wire       spi_cs_n;
+    wire       spi_ldac_n;
+
+    wire       run_active = cmd_run_en | sw[0];
+
+    // Level 2 -> Level 3: UART Receiver with dedicated Baud Generator submodule
+    uart_rx_wg #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_uart_rx (
+        .clk      (clk),
+        .rst      (btnC),
+        .rx_in    (RsRx),
+        .rx_data  (rx_data),
+        .rx_valid (rx_valid)
+    );
+
+    // Command Parser ('S'=Start, 'P'=Pause, 'W'+byte=Write RAM, 'R'=Ack 'K')
+    cmd_parse_wg u_cmd_parse (
+        .clk       (clk),
+        .rst       (btnC),
+        .rx_data   (rx_data),
+        .rx_valid  (rx_valid),
+        .run_en    (cmd_run_en),
+        .ram_we    (ram_we),
+        .ram_waddr (ram_waddr),
+        .ram_wdata (ram_wdata),
+        .last_cmd  (last_cmd),
+        .tx_data   (tx_data),
+        .tx_start  (tx_start)
+    );
+
+    // 16-Entry Sample RAM + Waveform Playback Pointer
+    samp_gen_wg #(
+        .SAMPLE_DIV (SAMPLE_DIV)
+    ) u_samp_gen (
+        .clk        (clk),
+        .rst        (btnC),
+        .enable     (run_active),
+        .wave_sel   (sw[1]),
+        .dac_busy   (dac_busy),
+        .ram_we     (ram_we),
+        .ram_waddr  (ram_waddr),
+        .ram_wdata  (ram_wdata),
+        .samp_data  (samp_data),
+        .samp_valid (samp_valid)
+    );
+
+    // SPI DAC Serializer -> Pmod JA[3:0]
+    dac_spi_wg #(
+        .SPI_DIV (SPI_DIV)
+    ) u_dac_spi (
+        .clk        (clk),
+        .rst        (btnC),
+        .samp_data  (samp_data),
+        .samp_valid (samp_valid),
+        .busy       (dac_busy),
+        .spi_sck    (spi_sck),
+        .spi_mosi   (spi_mosi),
+        .spi_cs_n   (spi_cs_n),
+        .spi_ldac_n (spi_ldac_n)
+    );
+
+    // UART Acknowledgement Transmitter ('K')
+    uart_tx_wg #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_uart_tx (
+        .clk      (clk),
+        .rst      (btnC),
+        .tx_data  (tx_data),
+        .tx_start (tx_start),
+        .tx_busy  (tx_busy),
+        .tx_out   (RsTx)
+    );
+
+    // Pmod JA[0]=sck, JA[1]=mosi, JA[2]=cs_n, JA[3]=ldac_n
+    assign JA  = {spi_ldac_n, spi_cs_n, spi_mosi, spi_sck};
+    assign led = {~RsTx, ~spi_cs_n, sw[1], run_active, last_cmd[3:0], samp_data};
+endmodule
+`
+      },
+      {
+        path: 'src/uart_baud_gen_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Level-3 Submodule: UART RX Baud-Rate Tick Generator
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module uart_baud_gen_wg #(
+    parameter integer CLKS_PER_BIT = 868
+)(
+    input  wire clk,
+    input  wire rst,
+    input  wire sync_start,
+    input  wire enable,
+    output reg  baud_tick
+);
+    localparam integer FULL_CNT = (CLKS_PER_BIT > 1) ? (CLKS_PER_BIT - 1) : 1;
+    localparam integer HALF_CNT = (CLKS_PER_BIT >= 4) ? ((CLKS_PER_BIT / 2) - 2) : 0;
+
+    reg [15:0] cnt;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            cnt       <= 16'd0;
+            baud_tick <= 1'b0;
+        end else if (sync_start) begin
+            cnt       <= HALF_CNT[15:0];
+            baud_tick <= 1'b0;
+        end else if (!enable) begin
+            cnt       <= 16'd0;
+            baud_tick <= 1'b0;
+        end else if (cnt == 16'd0) begin
+            cnt       <= FULL_CNT[15:0];
+            baud_tick <= 1'b1;
+        end else begin
+            cnt       <= cnt - 16'd1;
+            baud_tick <= 1'b0;
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/uart_rx_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Level-2 Submodule: 8N1 UART Receiver (instantiates u_baud_rx)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module uart_rx_wg #(
+    parameter integer CLKS_PER_BIT = 868
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire       rx_in,
+    output reg  [7:0] rx_data,
+    output reg        rx_valid
+);
+    localparam [1:0] S_IDLE  = 2'd0;
+    localparam [1:0] S_START = 2'd1;
+    localparam [1:0] S_DATA  = 2'd2;
+    localparam [1:0] S_STOP  = 2'd3;
+
+    reg        rx_s1;
+    reg        rx_s2;
+    reg  [1:0] state;
+    reg  [2:0] bit_idx;
+    reg  [7:0] shift_reg;
+
+    wire       sync_start = (state == S_IDLE) && (rx_s2 == 1'b0);
+    wire       baud_en    = (state != S_IDLE);
+    wire       baud_tick;
+
+    uart_baud_gen_wg #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_baud_rx (
+        .clk        (clk),
+        .rst        (rst),
+        .sync_start (sync_start),
+        .enable     (baud_en),
+        .baud_tick  (baud_tick)
+    );
+
+    always @(posedge clk) begin
+        if (rst) begin
+            rx_s1     <= 1'b1;
+            rx_s2     <= 1'b1;
+            state     <= S_IDLE;
+            bit_idx   <= 3'd0;
+            shift_reg <= 8'h00;
+            rx_data   <= 8'h00;
+            rx_valid  <= 1'b0;
+        end else begin
+            rx_s1    <= rx_in;
+            rx_s2    <= rx_s1;
+            rx_valid <= 1'b0;
+
+            case (state)
+                S_IDLE: begin
+                    if (rx_s2 == 1'b0) begin
+                        state   <= S_START;
+                        bit_idx <= 3'd0;
+                    end
+                end
+
+                S_START: begin
+                    if (baud_tick) begin
+                        if (rx_s2 == 1'b0) begin
+                            state   <= S_DATA;
+                            bit_idx <= 3'd0;
+                        end else begin
+                            state <= S_IDLE;
+                        end
+                    end
+                end
+
+                S_DATA: begin
+                    if (baud_tick) begin
+                        shift_reg <= {rx_s2, shift_reg[7:1]};
+                        if (bit_idx == 3'd7) begin
+                            state <= S_STOP;
+                        end else begin
+                            bit_idx <= bit_idx + 3'd1;
+                        end
+                    end
+                end
+
+                S_STOP: begin
+                    if (baud_tick) begin
+                        if (rx_s2 == 1'b1) begin
+                            rx_data  <= shift_reg;
+                            rx_valid <= 1'b1;
+                        end
+                        state <= S_IDLE;
+                    end
+                end
+
+                default: begin
+                    state <= S_IDLE;
+                end
+            endcase
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/cmd_parse_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Submodule: UART Single-Char Command Parser
+// Commands:
+//   'S' / 's' : Start waveform generator -> replies 'K'
+//   'P' / 'p' : Pause waveform generator -> replies 'K'
+//   'W' / 'w' : Next byte writes Sample RAM[wr_ptr++] -> replies 'K'
+//   'R' / 'r' : Status/Read ping -> replies 'K'
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module cmd_parse_wg (
+    input  wire       clk,
+    input  wire       rst,
+    input  wire [7:0] rx_data,
+    input  wire       rx_valid,
+    output reg        run_en,
+    output reg        ram_we,
+    output reg  [3:0] ram_waddr,
+    output reg  [7:0] ram_wdata,
+    output reg  [7:0] last_cmd,
+    output reg  [7:0] tx_data,
+    output reg        tx_start
+);
+    localparam [7:0] CHAR_ACK = 8'h4B; // 'K'
+
+    reg       wait_wr_data;
+    reg [3:0] wr_ptr;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            run_en       <= 1'b0;
+            ram_we       <= 1'b0;
+            ram_waddr    <= 4'd0;
+            ram_wdata    <= 8'h00;
+            last_cmd     <= 8'h00;
+            tx_data      <= CHAR_ACK;
+            tx_start     <= 1'b0;
+            wait_wr_data <= 1'b0;
+            wr_ptr       <= 4'd0;
+        end else begin
+            ram_we   <= 1'b0;
+            tx_start <= 1'b0;
+
+            if (rx_valid) begin
+                if (wait_wr_data) begin
+                    ram_we       <= 1'b1;
+                    ram_waddr    <= wr_ptr;
+                    ram_wdata    <= rx_data;
+                    wr_ptr       <= wr_ptr + 4'd1;
+                    wait_wr_data <= 1'b0;
+                    tx_data      <= CHAR_ACK;
+                    tx_start     <= 1'b1;
+                end else begin
+                    last_cmd <= rx_data;
+                    case (rx_data)
+                        8'h53, 8'h73: begin // 'S' / 's' = Start
+                            run_en   <= 1'b1;
+                            tx_data  <= CHAR_ACK;
+                            tx_start <= 1'b1;
+                        end
+                        8'h50, 8'h70: begin // 'P' / 'p' = Pause
+                            run_en   <= 1'b0;
+                            tx_data  <= CHAR_ACK;
+                            tx_start <= 1'b1;
+                        end
+                        8'h57, 8'h77: begin // 'W' / 'w' = Write Sample RAM
+                            wait_wr_data <= 1'b1;
+                        end
+                        8'h52, 8'h72: begin // 'R' / 'r' = Read / Echo Status 'K'
+                            tx_data  <= CHAR_ACK;
+                            tx_start <= 1'b1;
+                        end
+                        default: begin
+                            tx_data  <= 8'h3F; // '?' unknown command
+                            tx_start <= 1'b1;
+                        end
+                    endcase
+                end
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/samp_gen_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Submodule: 16-Entry Sample RAM & Waveform Playback Engine
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module samp_gen_wg #(
+    parameter integer SAMPLE_DIV = 256
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire       enable,
+    input  wire       wave_sel,
+    input  wire       dac_busy,
+    input  wire       ram_we,
+    input  wire [3:0] ram_waddr,
+    input  wire [7:0] ram_wdata,
+    output reg  [7:0] samp_data,
+    output reg        samp_valid
+);
+    localparam integer DIV_MAX = (SAMPLE_DIV > 1) ? (SAMPLE_DIV - 1) : 1;
+
+    reg [7:0]  samp_ram [0:15];
+    reg [3:0]  rd_ptr;
+    reg [15:0] div_cnt;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            // Preload 16-point unsigned Sine table into Sample RAM
+            samp_ram[0]  <= 8'h80;
+            samp_ram[1]  <= 8'hB0;
+            samp_ram[2]  <= 8'hDA;
+            samp_ram[3]  <= 8'hF5;
+            samp_ram[4]  <= 8'hFF;
+            samp_ram[5]  <= 8'hF5;
+            samp_ram[6]  <= 8'hDA;
+            samp_ram[7]  <= 8'hB0;
+            samp_ram[8]  <= 8'h80;
+            samp_ram[9]  <= 8'h4F;
+            samp_ram[10] <= 8'h25;
+            samp_ram[11] <= 8'h0A;
+            samp_ram[12] <= 8'h00;
+            samp_ram[13] <= 8'h0A;
+            samp_ram[14] <= 8'h25;
+            samp_ram[15] <= 8'h4F;
+            rd_ptr       <= 4'd0;
+            div_cnt      <= 16'd0;
+            samp_data    <= 8'h80;
+            samp_valid   <= 1'b0;
+        end else begin
+            samp_valid <= 1'b0;
+
+            if (ram_we) begin
+                samp_ram[ram_waddr] <= ram_wdata;
+            end
+
+            if (enable) begin
+                if (div_cnt >= DIV_MAX[15:0]) begin
+                    if (!dac_busy) begin
+                        div_cnt    <= 16'd0;
+                        samp_data  <= wave_sel ? {rd_ptr, rd_ptr} : samp_ram[rd_ptr];
+                        samp_valid <= 1'b1;
+                        rd_ptr     <= rd_ptr + 4'd1;
+                    end
+                end else begin
+                    div_cnt <= div_cnt + 16'd1;
+                end
+            end else begin
+                div_cnt <= 16'd0;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/dac_spi_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Submodule: 8-Bit SPI DAC Serializer (Pmod JA[3:0])
+//   spi_sck    -> JA[0]
+//   spi_mosi   -> JA[1]
+//   spi_cs_n   -> JA[2]
+//   spi_ldac_n -> JA[3]
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module dac_spi_wg #(
+    parameter integer SPI_DIV = 4
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire [7:0] samp_data,
+    input  wire       samp_valid,
+    output wire       busy,
+    output reg        spi_sck,
+    output reg        spi_mosi,
+    output reg        spi_cs_n,
+    output reg        spi_ldac_n
+);
+    localparam [1:0] S_IDLE = 2'd0;
+    localparam [1:0] S_LOW  = 2'd1;
+    localparam [1:0] S_HIGH = 2'd2;
+    localparam [1:0] S_LDAC = 2'd3;
+
+    localparam integer DIV_MAX = (SPI_DIV > 1) ? (SPI_DIV - 1) : 0;
+
+    reg [1:0] state;
+    reg [7:0] shift_reg;
+    reg [2:0] bit_cnt;
+    reg [7:0] div_cnt;
+
+    assign busy = (state != S_IDLE);
+
+    always @(posedge clk) begin
+        if (rst) begin
+            state      <= S_IDLE;
+            shift_reg  <= 8'h00;
+            bit_cnt    <= 3'd0;
+            div_cnt    <= 8'd0;
+            spi_sck    <= 1'b0;
+            spi_mosi   <= 1'b0;
+            spi_cs_n   <= 1'b1;
+            spi_ldac_n <= 1'b1;
+        end else begin
+            case (state)
+                S_IDLE: begin
+                    spi_sck    <= 1'b0;
+                    spi_cs_n   <= 1'b1;
+                    spi_ldac_n <= 1'b1;
+                    if (samp_valid) begin
+                        shift_reg <= samp_data;
+                        spi_mosi  <= samp_data[7];
+                        spi_cs_n  <= 1'b0;
+                        bit_cnt   <= 3'd7;
+                        div_cnt   <= 8'd0;
+                        state     <= S_LOW;
+                    end
+                end
+
+                S_LOW: begin
+                    spi_sck <= 1'b0;
+                    if (div_cnt >= DIV_MAX[7:0]) begin
+                        div_cnt <= 8'd0;
+                        spi_sck <= 1'b1;
+                        state   <= S_HIGH;
+                    end else begin
+                        div_cnt <= div_cnt + 8'd1;
+                    end
+                end
+
+                S_HIGH: begin
+                    spi_sck <= 1'b1;
+                    if (div_cnt >= DIV_MAX[7:0]) begin
+                        div_cnt <= 8'd0;
+                        spi_sck <= 1'b0;
+                        if (bit_cnt == 3'd0) begin
+                            spi_cs_n   <= 1'b1;
+                            spi_ldac_n <= 1'b0;
+                            state      <= S_LDAC;
+                        end else begin
+                            bit_cnt   <= bit_cnt - 3'd1;
+                            shift_reg <= {shift_reg[6:0], 1'b0};
+                            spi_mosi  <= shift_reg[6];
+                            state     <= S_LOW;
+                        end
+                    end else begin
+                        div_cnt <= div_cnt + 8'd1;
+                    end
+                end
+
+                S_LDAC: begin
+                    spi_sck  <= 1'b0;
+                    spi_cs_n <= 1'b1;
+                    if (div_cnt >= DIV_MAX[7:0]) begin
+                        div_cnt    <= 8'd0;
+                        spi_ldac_n <= 1'b1;
+                        state      <= S_IDLE;
+                    end else begin
+                        div_cnt <= div_cnt + 8'd1;
+                    end
+                end
+
+                default: begin
+                    state <= S_IDLE;
+                end
+            endcase
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/uart_tx_wg.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Vivado wave_gen Submodule: 8N1 UART Acknowledgement Transmitter
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module uart_tx_wg #(
+    parameter integer CLKS_PER_BIT = 868
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire [7:0] tx_data,
+    input  wire       tx_start,
+    output reg        tx_busy,
+    output reg        tx_out
+);
+    localparam integer BIT_MAX = (CLKS_PER_BIT > 1) ? (CLKS_PER_BIT - 1) : 1;
+
+    reg [9:0]  shift_reg;
+    reg [3:0]  bit_cnt;
+    reg [15:0] clk_cnt;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            tx_busy   <= 1'b0;
+            tx_out    <= 1'b1;
+            shift_reg <= 10'h3FF;
+            bit_cnt   <= 4'd0;
+            clk_cnt   <= 16'd0;
+        end else if (!tx_busy) begin
+            tx_out <= 1'b1;
+            if (tx_start) begin
+                tx_busy   <= 1'b1;
+                shift_reg <= {1'b1, tx_data, 1'b0};
+                tx_out    <= 1'b0;
+                bit_cnt   <= 4'd0;
+                clk_cnt   <= 16'd0;
+            end
+        end else begin
+            if (clk_cnt >= BIT_MAX[15:0]) begin
+                clk_cnt <= 16'd0;
+                if (bit_cnt == 4'd9) begin
+                    tx_busy <= 1'b0;
+                    tx_out  <= 1'b1;
+                end else begin
+                    bit_cnt   <= bit_cnt + 4'd1;
+                    shift_reg <= {1'b1, shift_reg[9:1]};
+                    tx_out    <= shift_reg[1];
+                end
+            end else begin
+                clk_cnt <= clk_cnt + 16'd1;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'constraints/basys3_wave_gen.xdc',
+        type: 'xdc',
+        content: `## ============================================================================
+## Digilent Basys 3 (xc7a35tcpg236-1) Constraints — Vivado Classic wave_gen
+## ============================================================================
+
+## 100 MHz System Clock
+set_property -dict { PACKAGE_PIN W5   IOSTANDARD LVCMOS33 } [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+## Reset Pushbutton (BTNC)
+set_property -dict { PACKAGE_PIN U18  IOSTANDARD LVCMOS33 } [get_ports btnC]
+
+## Mode Switches: sw[0]=HW Run Enable, sw[1]=Waveform Preset (Sine/Ramp)
+set_property -dict { PACKAGE_PIN V17  IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
+set_property -dict { PACKAGE_PIN V16  IOSTANDARD LVCMOS33 } [get_ports {sw[1]}]
+
+## USB-RS232 UART Interface (115200 8N1)
+set_property -dict { PACKAGE_PIN B18  IOSTANDARD LVCMOS33 } [get_ports RsRx]
+set_property -dict { PACKAGE_PIN A18  IOSTANDARD LVCMOS33 } [get_ports RsTx]
+
+## 16 Status & Sample LEDs
+set_property -dict { PACKAGE_PIN U16  IOSTANDARD LVCMOS33 } [get_ports {led[0]}]
+set_property -dict { PACKAGE_PIN E19  IOSTANDARD LVCMOS33 } [get_ports {led[1]}]
+set_property -dict { PACKAGE_PIN U19  IOSTANDARD LVCMOS33 } [get_ports {led[2]}]
+set_property -dict { PACKAGE_PIN V19  IOSTANDARD LVCMOS33 } [get_ports {led[3]}]
+set_property -dict { PACKAGE_PIN W18  IOSTANDARD LVCMOS33 } [get_ports {led[4]}]
+set_property -dict { PACKAGE_PIN U15  IOSTANDARD LVCMOS33 } [get_ports {led[5]}]
+set_property -dict { PACKAGE_PIN U14  IOSTANDARD LVCMOS33 } [get_ports {led[6]}]
+set_property -dict { PACKAGE_PIN V14  IOSTANDARD LVCMOS33 } [get_ports {led[7]}]
+set_property -dict { PACKAGE_PIN V13  IOSTANDARD LVCMOS33 } [get_ports {led[8]}]
+set_property -dict { PACKAGE_PIN V3   IOSTANDARD LVCMOS33 } [get_ports {led[9]}]
+set_property -dict { PACKAGE_PIN W3   IOSTANDARD LVCMOS33 } [get_ports {led[10]}]
+set_property -dict { PACKAGE_PIN U3   IOSTANDARD LVCMOS33 } [get_ports {led[11]}]
+set_property -dict { PACKAGE_PIN P3   IOSTANDARD LVCMOS33 } [get_ports {led[12]}]
+set_property -dict { PACKAGE_PIN N3   IOSTANDARD LVCMOS33 } [get_ports {led[13]}]
+set_property -dict { PACKAGE_PIN P1   IOSTANDARD LVCMOS33 } [get_ports {led[14]}]
+set_property -dict { PACKAGE_PIN L1   IOSTANDARD LVCMOS33 } [get_ports {led[15]}]
+
+## Pmod JA[3:0] — SPI DAC {JA[0]=sck, JA[1]=mosi, JA[2]=cs_n, JA[3]=ldac_n}
+set_property -dict { PACKAGE_PIN J1   IOSTANDARD LVCMOS33 } [get_ports {JA[0]}]
+set_property -dict { PACKAGE_PIN L2   IOSTANDARD LVCMOS33 } [get_ports {JA[1]}]
+set_property -dict { PACKAGE_PIN J2   IOSTANDARD LVCMOS33 } [get_ports {JA[2]}]
+set_property -dict { PACKAGE_PIN G2   IOSTANDARD LVCMOS33 } [get_ports {JA[3]}]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_wave_gen.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench for Vivado Classic wave_gen (Basys 3 Port)
+// Verifies UART RX ('S', 'W'+byte, 'R', 'P'), 'K' Ack on RsTx, and SPI DAC JA!
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_wave_gen;
+    localparam integer SIM_CLKS_PER_BIT = 8;
+    localparam integer BIT_NS           = SIM_CLKS_PER_BIT * 10;
+
+    reg         clk;
+    reg         btnC;
+    reg  [1:0]  sw;
+    reg         RsRx;
+    wire        RsTx;
+    wire [15:0] led;
+    wire [3:0]  JA;
+
+    reg  [7:0]  rx_ack;
+    integer     bit_i;
+    integer     wait_c;
+    integer     cyc;
+    integer     sck_edges;
+    integer     cs_low_cnt;
+    integer     mosi_hi_cnt;
+    integer     ldac_low_cnt;
+    reg         prev_sck;
+    integer     err_cnt;
+
+    wave_gen #(
+        .CLKS_PER_BIT (SIM_CLKS_PER_BIT)
+    ) dut (
+        .clk  (clk),
+        .btnC (btnC),
+        .sw   (sw),
+        .RsRx (RsRx),
+        .RsTx (RsTx),
+        .led  (led),
+        .JA   (JA)
+    );
+
+    always #5 clk = ~clk;
+
+    // Sends 1 UART 8N1 byte and returns early inside stop bit so capture_ack catches RsTx start
+    task send_uart_cmd;
+        input [7:0] data;
+        begin
+            RsRx = 1'b0;
+            #(BIT_NS);
+            for (bit_i = 0; bit_i < 8; bit_i = bit_i + 1) begin
+                RsRx = data[bit_i];
+                #(BIT_NS);
+            end
+            RsRx = 1'b1;
+            #(BIT_NS / 4);
+        end
+    endtask
+
+    task capture_uart_ack;
+        output [7:0] byte_out;
+        begin
+            byte_out = 8'h00;
+            wait_c   = 0;
+            while (RsTx === 1'b1 && wait_c < 400) begin
+                @(posedge clk);
+                wait_c = wait_c + 1;
+            end
+            #(BIT_NS / 2);
+            for (bit_i = 0; bit_i < 8; bit_i = bit_i + 1) begin
+                #(BIT_NS);
+                byte_out[bit_i] = RsTx;
+            end
+            #(BIT_NS);
+        end
+    endtask
+
+    initial begin
+        $dumpfile("tb_wave_gen.vcd");
+        $dumpvars(0, tb_wave_gen);
+
+        clk          = 1'b0;
+        btnC         = 1'b1;
+        sw           = 2'b00;
+        RsRx         = 1'b1;
+        rx_ack       = 8'h00;
+        sck_edges    = 0;
+        cs_low_cnt   = 0;
+        mosi_hi_cnt  = 0;
+        ldac_low_cnt = 0;
+        prev_sck     = 1'b0;
+        err_cnt      = 0;
+
+        #40;
+        btnC = 1'b0;
+        #40;
+
+        // 1. Send 'S' (0x53) Start command and verify 'K' (0x4B) ack on RsTx
+        send_uart_cmd(8'h53);
+        capture_uart_ack(rx_ack);
+        if (rx_ack !== 8'h4B) begin
+            $display("FAIL [CMD 'S' ACK]: expected 'K' (0x4B), got 0x%02h", rx_ack);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CMD 'S' ACK]: Received 'K' (0x%02h) on RsTx, run_active=%b.", rx_ack, led[12]);
+        end
+
+        if (led[12] !== 1'b1) begin
+            $display("FAIL [RUN ENABLE]: expected led[12]=1 after 'S', got %b", led[12]);
+            err_cnt = err_cnt + 1;
+        end
+
+        // 2. Observe SPI DAC activity on JA[0]=sck, JA[1]=mosi, JA[2]=cs_n, JA[3]=ldac_n
+        prev_sck = JA[0];
+        for (cyc = 0; cyc < 160; cyc = cyc + 1) begin
+            @(posedge clk);
+            if (JA[0] !== prev_sck) begin
+                sck_edges = sck_edges + 1;
+                prev_sck  = JA[0];
+            end
+            if (JA[2] === 1'b0) cs_low_cnt   = cs_low_cnt + 1;
+            if (JA[1] === 1'b1) mosi_hi_cnt  = mosi_hi_cnt + 1;
+            if (JA[3] === 1'b0) ldac_low_cnt = ldac_low_cnt + 1;
+        end
+
+        if (sck_edges < 16 || cs_low_cnt < 8 || mosi_hi_cnt < 1 || ldac_low_cnt < 1) begin
+            $display("FAIL [SPI DAC JA]: sck_edges=%0d cs_low=%0d mosi_hi=%0d ldac_low=%0d",
+                     sck_edges, cs_low_cnt, mosi_hi_cnt, ldac_low_cnt);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [SPI DAC JA]: Verified SPI DAC frames (sck_edges=%0d, cs_low=%0d, mosi_hi=%0d, ldac_low=%0d, sample=0x%02h).",
+                     sck_edges, cs_low_cnt, mosi_hi_cnt, ldac_low_cnt, led[7:0]);
+        end
+
+        // 3. Send 'W' + 0xA5 Sample RAM write and verify 'K' ack
+        send_uart_cmd(8'h57);
+        #(BIT_NS);
+        send_uart_cmd(8'hA5);
+        capture_uart_ack(rx_ack);
+        if (rx_ack !== 8'h4B) begin
+            $display("FAIL [CMD 'W' RAM]: expected 'K' (0x4B), got 0x%02h", rx_ack);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CMD 'W' RAM]: Wrote 0xA5 to Sample RAM and verified 'K' ack.");
+        end
+
+        // 4. Send 'R' (0x52) Read/Status command and verify 'K' (0x4B) ack
+        send_uart_cmd(8'h52);
+        capture_uart_ack(rx_ack);
+        if (rx_ack !== 8'h4B) begin
+            $display("FAIL [CMD 'R' ACK]: expected 'K' (0x4B), got 0x%02h", rx_ack);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CMD 'R' ACK]: Status echo returned 'K' (0x%02h) on RsTx.", rx_ack);
+        end
+
+        // 5. Send 'P' (0x50) Pause command and verify run_active clears
+        send_uart_cmd(8'h50);
+        capture_uart_ack(rx_ack);
+        if (rx_ack !== 8'h4B || led[12] !== 1'b0) begin
+            $display("FAIL [CMD 'P' PAUSE]: ack=0x%02h run_active=%b", rx_ack, led[12]);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [CMD 'P' PAUSE]: Paused waveform generator and verified 'K' ack.");
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL VIVADO WAVE_GEN TESTS PASSED ===");
+        end else begin
+            $display("=== VIVADO WAVE_GEN TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #40;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
+  },
+
+  // ===========================================================================
+  // 12. voicebridge_v1_starter (VoiceBridge Chip Challenge 2026 Starter Kit)
+  // ===========================================================================
+  {
+    id: 'voicebridge_v1_starter',
+    name: 'voicebridge_v1_starter',
+    title: '12. VoiceBridge 2026 Starter: INMP441 I2S + VAD + UART + LCD1602 I2C',
+    category: 'VoiceBridge 2026',
+    description:
+      'Complete synthesizable Round-1 starter kit for the VoiceBridge Chip Challenge 2026 on Digilent Basys 3 (xc7a35tcpg236-1): INMP441 I2S microphone receiver on Pmod JA, DC-blocking Voice Activity Detector & 8-LED VU meter (led[15:8]), UART PCM audio streamer with 0xFE end-of-speech marker (RsTx), UART translated ASCII receiver (RsRx), and PCF8574 4-bit HD44780 I2C master (JB1=SCL, JB2=SDA) compatible with both the Virtual Pmod LCD1602 and physical lab hardware.',
+    topModule: 'voicebridge_top',
+    simTop: 'tb_voicebridge_top',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/voicebridge_top.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge Chip Challenge 2026 — Round-1 Starter Kit Top Module (Basys 3)
+// ============================================================================
+// Modular Hierarchy:
+//   voicebridge_top
+//    |-- u_i2s_rx  (vb_i2s_rx)      : INMP441 I2S master clock + 16-bit PCM RX
+//    |-- u_vad     (vb_vad_filter)  : DC-block filter + envelope VAD + 8-LED VU
+//    |-- u_uart_tx (vb_uart_tx)     : PCM audio stream + 0xFE end-of-speech TX
+//    |-- u_uart_rx (vb_uart_rx)     : Translated ASCII text receiver from Python
+//    \\-- u_lcd_i2c (vb_lcd1602_i2c) : PCF8574 @ 0x27 4-bit HD44780 I2C master
+//
+// Controls & Competition Pinout:
+//   btnU       : Synchronous system reset (T18)
+//   btnC       : Push-to-Talk manual audio stream override (U18)
+//   sw[0]      : Auto-VAD speech streaming enable (V17)
+//   sw[1]      : LCD1602 self-test message trigger ("VB2026") (V16)
+//   JA[0..2]   : INMP441 I2S Mic (J1=SCK, L2=WS, J2=SD)
+//   JB[0..1]   : LCD1602 I2C (A14=SCL, A16=SDA)
+//   RsRx/RsTx  : USB-UART bridge to Python ASR/Translation host (B18/A18)
+//   led[15:0]  : [15:8]=VU meter, [7]=VAD active, [6]=stream active,
+//                [5]=LCD I2C busy, [4]=UART TX active, [3:0]=last RX char nibble
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module voicebridge_top #(
+    parameter integer CLKS_PER_BIT = 108,
+    parameter integer I2C_DIV      = 250,
+    parameter [15:0]  VAD_THRESH   = 16'd1024
+)(
+    input  wire        clk,
+    input  wire        btnU,
+    input  wire        btnC,
+    input  wire [1:0]  sw,
+    input  wire        JA_i2s_sd,
+    output wire        JA_i2s_sck,
+    output wire        JA_i2s_ws,
+    input  wire        RsRx,
+    output wire        RsTx,
+    output wire        JB_scl,
+    output wire        JB_sda,
+    output wire [15:0] led
+);
+    localparam integer I2S_SCK_DIV = (CLKS_PER_BIT < 16) ? 2 : 16;
+
+    // 1. INMP441 I2S Microphone Receiver
+    wire [15:0] pcm_sample;
+    wire        pcm_valid;
+
+    vb_i2s_rx #(
+        .SCK_DIV (I2S_SCK_DIV)
+    ) u_i2s_rx (
+        .clk        (clk),
+        .rst        (btnU),
+        .i2s_sd     (JA_i2s_sd),
+        .i2s_sck    (JA_i2s_sck),
+        .i2s_ws     (JA_i2s_ws),
+        .pcm_sample (pcm_sample),
+        .pcm_valid  (pcm_valid)
+    );
+
+    // 2. DC-Blocking Filter + Voice Activity Detector + 8-LED VU Meter
+    wire [15:0] pcm_dc_free;
+    wire [15:0] env_level;
+    wire        voice_active;
+    wire [7:0]  vu_level;
+
+    vb_vad_filter #(
+        .VAD_THRESH (VAD_THRESH)
+    ) u_vad (
+        .clk          (clk),
+        .rst          (btnU),
+        .pcm_in       (pcm_sample),
+        .pcm_valid    (pcm_valid),
+        .pcm_dc_free  (pcm_dc_free),
+        .env_level    (env_level),
+        .voice_active (voice_active),
+        .vu_level     (vu_level)
+    );
+
+    // 3. UART PCM Audio Streamer + 0xFE End-Of-Speech Framing
+    wire       stream_active = btnC | (sw[0] & voice_active);
+    reg        prev_stream_active;
+    reg        eos_pending;
+    reg        lo_byte_pending;
+    reg  [7:0] pcm_lo_latched;
+    reg  [7:0] uart_tx_data;
+    reg        uart_tx_start;
+    wire       uart_tx_busy;
+
+    always @(posedge clk) begin
+        if (btnU) begin
+            prev_stream_active <= 1'b0;
+            eos_pending        <= 1'b0;
+            lo_byte_pending    <= 1'b0;
+            pcm_lo_latched     <= 8'h00;
+            uart_tx_data       <= 8'h00;
+            uart_tx_start      <= 1'b0;
+        end else begin
+            prev_stream_active <= stream_active;
+            uart_tx_start      <= 1'b0;
+
+            if (prev_stream_active && !stream_active) begin
+                eos_pending <= 1'b1;
+            end
+
+            if (pcm_valid && stream_active) begin
+                if (!uart_tx_busy && !uart_tx_start) begin
+                    uart_tx_data    <= pcm_dc_free[15:8];
+                    uart_tx_start   <= 1'b1;
+                    pcm_lo_latched  <= pcm_dc_free[7:0];
+                    lo_byte_pending <= 1'b1;
+                end
+            end else if (lo_byte_pending && !uart_tx_busy && !uart_tx_start) begin
+                uart_tx_data    <= pcm_lo_latched;
+                uart_tx_start   <= 1'b1;
+                lo_byte_pending <= 1'b0;
+            end else if (eos_pending && !uart_tx_busy && !uart_tx_start) begin
+                uart_tx_data  <= 8'hFE; // End-of-speech marker for Python host
+                uart_tx_start <= 1'b1;
+                eos_pending   <= 1'b0;
+            end
+        end
+    end
+
+    vb_uart_tx #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_uart_tx (
+        .clk      (clk),
+        .rst      (btnU),
+        .tx_data  (uart_tx_data),
+        .tx_start (uart_tx_start),
+        .tx_busy  (uart_tx_busy),
+        .tx_out   (RsTx)
+    );
+
+    // 4. UART Translated ASCII Receiver (from Python Host)
+    wire [7:0] uart_rx_data;
+    wire       uart_rx_valid;
+
+    vb_uart_rx #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_uart_rx (
+        .clk      (clk),
+        .rst      (btnU),
+        .rx_in    (RsRx),
+        .rx_data  (uart_rx_data),
+        .rx_valid (uart_rx_valid)
+    );
+
+    // 5. LCD1602 I2C Master Arbiter (UART RX chars + sw[1] self-test message)
+    reg        sw1_prev;
+    reg        test_active;
+    reg  [2:0] test_idx;
+    reg  [7:0] last_rx_char;
+    reg        lcd_start;
+    reg        lcd_rs;
+    reg  [7:0] lcd_byte;
+    reg        pend_valid;
+    reg        pend_rs;
+    reg  [7:0] pend_byte;
+    wire       lcd_busy;
+    wire       lcd_done;
+
+    reg  [7:0] test_char;
+    reg        test_rs;
+
+    always @(*) begin
+        test_rs   = 1'b1;
+        test_char = 8'h20;
+        case (test_idx)
+            3'd0: begin test_rs = 1'b0; test_char = 8'h01; end // Clear LCD
+            3'd1: begin test_rs = 1'b1; test_char = 8'h56; end // 'V'
+            3'd2: begin test_rs = 1'b1; test_char = 8'h42; end // 'B'
+            3'd3: begin test_rs = 1'b1; test_char = 8'h32; end // '2'
+            3'd4: begin test_rs = 1'b1; test_char = 8'h30; end // '0'
+            3'd5: begin test_rs = 1'b1; test_char = 8'h32; end // '2'
+            3'd6: begin test_rs = 1'b1; test_char = 8'h36; end // '6'
+            default: begin test_rs = 1'b1; test_char = 8'h20; end
+        endcase
+    end
+
+    always @(posedge clk) begin
+        if (btnU) begin
+            sw1_prev     <= 1'b0;
+            test_active  <= 1'b0;
+            test_idx     <= 3'd0;
+            last_rx_char <= 8'h00;
+            lcd_start    <= 1'b0;
+            lcd_rs       <= 1'b1;
+            lcd_byte     <= 8'h20;
+            pend_valid   <= 1'b0;
+            pend_rs      <= 1'b1;
+            pend_byte    <= 8'h20;
+        end else begin
+            sw1_prev  <= sw[1];
+            lcd_start <= 1'b0;
+
+            // Rising edge on sw[1] starts "VB2026" LCD1602 self-test banner
+            if (sw[1] && !sw1_prev) begin
+                test_active <= 1'b1;
+                test_idx    <= 3'd0;
+            end
+
+            // Capture incoming translated ASCII byte from Python over UART RX
+            if (uart_rx_valid) begin
+                last_rx_char <= uart_rx_data;
+                if (uart_rx_data == 8'h0C || uart_rx_data == 8'h1B) begin
+                    pend_valid <= 1'b1;
+                    pend_rs    <= 1'b0;
+                    pend_byte  <= 8'h01; // HD44780 Clear Display
+                end else if (uart_rx_data == 8'h0A) begin
+                    pend_valid <= 1'b1;
+                    pend_rs    <= 1'b0;
+                    pend_byte  <= 8'hC0; // HD44780 Row 1 Col 0
+                end else if (uart_rx_data >= 8'h20 && uart_rx_data <= 8'h7E) begin
+                    pend_valid <= 1'b1;
+                    pend_rs    <= 1'b1;
+                    pend_byte  <= uart_rx_data;
+                end
+            end
+
+            // Feed LCD1602 I2C master whenever idle
+            if (!lcd_busy && !lcd_start) begin
+                if (pend_valid) begin
+                    lcd_start  <= 1'b1;
+                    lcd_rs     <= pend_rs;
+                    lcd_byte   <= pend_byte;
+                    pend_valid <= 1'b0;
+                end else if (test_active) begin
+                    lcd_start <= 1'b1;
+                    lcd_rs    <= test_rs;
+                    lcd_byte  <= test_char;
+                    if (test_idx == 3'd6) begin
+                        test_active <= 1'b0;
+                    end else begin
+                        test_idx <= test_idx + 3'd1;
+                    end
+                end
+            end
+        end
+    end
+
+    vb_lcd1602_i2c #(
+        .I2C_DIV (I2C_DIV)
+    ) u_lcd_i2c (
+        .clk       (clk),
+        .rst       (btnU),
+        .start     (lcd_start),
+        .rs_mode   (lcd_rs),
+        .data_byte (lcd_byte),
+        .busy      (lcd_busy),
+        .done      (lcd_done),
+        .i2c_scl   (JB_scl),
+        .i2c_sda   (JB_sda)
+    );
+
+    assign led = {vu_level, voice_active, stream_active, lcd_busy, ~RsTx, last_rx_char[3:0]};
+endmodule
+`
+      },
+      {
+        path: 'src/vb_i2s_rx.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge 2026 Submodule: INMP441 I2S Master Clock + 16-Bit PCM Receiver
+//   Generates SCK & WS and latches MSB-first 16-bit Left-channel PCM samples.
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vb_i2s_rx #(
+    parameter integer SCK_DIV = 16
+)(
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        i2s_sd,
+    output reg         i2s_sck,
+    output reg         i2s_ws,
+    output reg  [15:0] pcm_sample,
+    output reg         pcm_valid
+);
+    localparam integer DIV_MAX = (SCK_DIV > 1) ? (SCK_DIV - 1) : 1;
+
+    reg [7:0]  div_cnt;
+    reg [3:0]  bit_cnt;
+    reg [15:0] shift_reg;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            div_cnt    <= 8'd0;
+            i2s_sck    <= 1'b0;
+            i2s_ws     <= 1'b0;
+            bit_cnt    <= 4'd0;
+            shift_reg  <= 16'd0;
+            pcm_sample <= 16'd0;
+            pcm_valid  <= 1'b0;
+        end else begin
+            pcm_valid <= 1'b0;
+
+            if (div_cnt >= DIV_MAX[7:0]) begin
+                div_cnt <= 8'd0;
+                i2s_sck <= ~i2s_sck;
+
+                if (i2s_sck == 1'b0) begin
+                    // Rising edge of SCK: sample INMP441 SD (MSB-first)
+                    shift_reg <= {shift_reg[14:0], i2s_sd};
+                    if (bit_cnt == 4'd15 && i2s_ws == 1'b0) begin
+                        pcm_sample <= {shift_reg[14:0], i2s_sd};
+                        pcm_valid  <= 1'b1;
+                    end
+                end else begin
+                    // Falling edge of SCK: advance bit counter & toggle WS every 16 bits
+                    if (bit_cnt == 4'd15) begin
+                        bit_cnt <= 4'd0;
+                        i2s_ws  <= ~i2s_ws;
+                    end else begin
+                        bit_cnt <= bit_cnt + 4'd1;
+                    end
+                end
+            end else begin
+                div_cnt <= div_cnt + 8'd1;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/vb_vad_filter.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge 2026 Submodule: DC-Blocking Filter + Envelope VAD + 8-LED VU
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vb_vad_filter #(
+    parameter [15:0] VAD_THRESH = 16'd1024
+)(
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [15:0] pcm_in,
+    input  wire        pcm_valid,
+    output reg  [15:0] pcm_dc_free,
+    output reg  [15:0] env_level,
+    output reg         voice_active,
+    output reg  [7:0]  vu_level
+);
+    reg [15:0] dc_est;
+    reg [3:0]  hang_cnt;
+
+    wire [15:0] diff_w    = pcm_in - dc_est;
+    wire [15:0] abs_val_w = diff_w[15] ? (~diff_w + 16'd1) : diff_w;
+    wire [15:0] env_up_w  = env_level + {1'b0, (abs_val_w - env_level) >> 1};
+    wire [15:0] env_dn_w  = env_level - {2'b00, env_level[15:2]};
+    wire [15:0] env_nxt_w = (abs_val_w > env_level) ? env_up_w : env_dn_w;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            dc_est       <= 16'd0;
+            pcm_dc_free  <= 16'd0;
+            env_level    <= 16'd0;
+            voice_active <= 1'b0;
+            vu_level     <= 8'h00;
+            hang_cnt     <= 4'd0;
+        end else if (pcm_valid) begin
+            // 1st-order IIR DC-offset tracker (alpha = 1/16)
+            dc_est      <= dc_est + {{4{diff_w[15]}}, diff_w[15:4]};
+            pcm_dc_free <= diff_w;
+            env_level   <= env_nxt_w;
+
+            // Voice Activity Detection with hangover smoothing
+            if (env_nxt_w >= VAD_THRESH) begin
+                voice_active <= 1'b1;
+                hang_cnt     <= 4'd4;
+            end else if (hang_cnt > 4'd0) begin
+                hang_cnt     <= hang_cnt - 4'd1;
+                voice_active <= 1'b1;
+            end else begin
+                voice_active <= 1'b0;
+            end
+
+            // 8-LED Logarithmic Thermometer VU Meter (driven to led[15:8])
+            vu_level[0] <= (env_nxt_w >= 16'd128);
+            vu_level[1] <= (env_nxt_w >= 16'd256);
+            vu_level[2] <= (env_nxt_w >= 16'd512);
+            vu_level[3] <= (env_nxt_w >= 16'd1024);
+            vu_level[4] <= (env_nxt_w >= 16'd2048);
+            vu_level[5] <= (env_nxt_w >= 16'd4096);
+            vu_level[6] <= (env_nxt_w >= 16'd8192);
+            vu_level[7] <= (env_nxt_w >= 16'd16384);
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/vb_uart_tx.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge 2026 Submodule: High-Speed 8N1 UART PCM Audio Transmitter
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vb_uart_tx #(
+    parameter integer CLKS_PER_BIT = 108
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire [7:0] tx_data,
+    input  wire       tx_start,
+    output reg        tx_busy,
+    output reg        tx_out
+);
+    localparam integer BIT_MAX = (CLKS_PER_BIT > 1) ? (CLKS_PER_BIT - 1) : 1;
+
+    reg [9:0]  shift_reg;
+    reg [3:0]  bit_cnt;
+    reg [15:0] clk_cnt;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            tx_busy   <= 1'b0;
+            tx_out    <= 1'b1;
+            shift_reg <= 10'h3FF;
+            bit_cnt   <= 4'd0;
+            clk_cnt   <= 16'd0;
+        end else if (!tx_busy) begin
+            tx_out <= 1'b1;
+            if (tx_start) begin
+                tx_busy   <= 1'b1;
+                shift_reg <= {1'b1, tx_data, 1'b0};
+                tx_out    <= 1'b0;
+                bit_cnt   <= 4'd0;
+                clk_cnt   <= 16'd0;
+            end
+        end else begin
+            if (clk_cnt >= BIT_MAX[15:0]) begin
+                clk_cnt <= 16'd0;
+                if (bit_cnt == 4'd9) begin
+                    tx_busy <= 1'b0;
+                    tx_out  <= 1'b1;
+                end else begin
+                    bit_cnt   <= bit_cnt + 4'd1;
+                    shift_reg <= {1'b1, shift_reg[9:1]};
+                    tx_out    <= shift_reg[1];
+                end
+            end else begin
+                clk_cnt <= clk_cnt + 16'd1;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/vb_uart_rx.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge 2026 Submodule: 8N1 UART Translated ASCII Receiver (from Python)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vb_uart_rx #(
+    parameter integer CLKS_PER_BIT = 108
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire       rx_in,
+    output reg  [7:0] rx_data,
+    output reg        rx_valid
+);
+    localparam [1:0] S_IDLE  = 2'd0;
+    localparam [1:0] S_START = 2'd1;
+    localparam [1:0] S_DATA  = 2'd2;
+    localparam [1:0] S_STOP  = 2'd3;
+
+    localparam integer FULL_CNT = (CLKS_PER_BIT > 1) ? (CLKS_PER_BIT - 1) : 1;
+    localparam integer HALF_CNT = (CLKS_PER_BIT >= 4) ? ((CLKS_PER_BIT / 2) - 2) : 0;
+
+    reg        rx_s1;
+    reg        rx_s2;
+    reg  [1:0] state;
+    reg  [2:0] bit_idx;
+    reg  [7:0] shift_reg;
+    reg [15:0] clk_cnt;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            rx_s1     <= 1'b1;
+            rx_s2     <= 1'b1;
+            state     <= S_IDLE;
+            bit_idx   <= 3'd0;
+            shift_reg <= 8'h00;
+            clk_cnt   <= 16'd0;
+            rx_data   <= 8'h00;
+            rx_valid  <= 1'b0;
+        end else begin
+            rx_s1    <= rx_in;
+            rx_s2    <= rx_s1;
+            rx_valid <= 1'b0;
+
+            case (state)
+                S_IDLE: begin
+                    if (rx_s2 == 1'b0) begin
+                        state   <= S_START;
+                        clk_cnt <= HALF_CNT[15:0];
+                        bit_idx <= 3'd0;
+                    end
+                end
+
+                S_START: begin
+                    if (clk_cnt == 16'd0) begin
+                        if (rx_s2 == 1'b0) begin
+                            state   <= S_DATA;
+                            clk_cnt <= FULL_CNT[15:0];
+                            bit_idx <= 3'd0;
+                        end else begin
+                            state <= S_IDLE;
+                        end
+                    end else begin
+                        clk_cnt <= clk_cnt - 16'd1;
+                    end
+                end
+
+                S_DATA: begin
+                    if (clk_cnt == 16'd0) begin
+                        clk_cnt   <= FULL_CNT[15:0];
+                        shift_reg <= {rx_s2, shift_reg[7:1]};
+                        if (bit_idx == 3'd7) begin
+                            state <= S_STOP;
+                        end else begin
+                            bit_idx <= bit_idx + 3'd1;
+                        end
+                    end else begin
+                        clk_cnt <= clk_cnt - 16'd1;
+                    end
+                end
+
+                S_STOP: begin
+                    if (clk_cnt == 16'd0) begin
+                        if (rx_s2 == 1'b1) begin
+                            rx_data  <= shift_reg;
+                            rx_valid <= 1'b1;
+                        end
+                        state <= S_IDLE;
+                    end else begin
+                        clk_cnt <= clk_cnt - 16'd1;
+                    end
+                end
+
+                default: begin
+                    state <= S_IDLE;
+                end
+            endcase
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/vb_lcd1602_i2c.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// VoiceBridge 2026 Submodule: Real I2C Master for PCF8574 LCD1602 (0x27)
+//   Sends START -> 0x4E (0x27<<1) -> 4 PCF8574 4-bit HD44780 strobe bytes -> STOP
+//   PCF8574 bit map: [7:4]=D7..D4, [3]=Backlight(1), [2]=E, [1]=RW(0), [0]=RS
+//   Plugs directly into Virtual Pmod LCD1602 & real Basys 3 JB1=SCL / JB2=SDA!
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vb_lcd1602_i2c #(
+    parameter integer I2C_DIV = 250
+)(
+    input  wire       clk,
+    input  wire       rst,
+    input  wire       start,
+    input  wire       rs_mode,
+    input  wire [7:0] data_byte,
+    output wire       busy,
+    output reg        done,
+    output reg        i2c_scl,
+    output reg        i2c_sda
+);
+    localparam [7:0] PCF8574_ADDR_W = 8'h4E; // 7-bit 0x27 + Write bit (0)
+    localparam integer DIV_MAX      = (I2C_DIV > 1) ? (I2C_DIV - 1) : 1;
+
+    localparam [2:0] S_IDLE      = 3'd0;
+    localparam [2:0] S_START     = 3'd1;
+    localparam [2:0] S_SEND_BIT  = 3'd2;
+    localparam [2:0] S_ACK_BIT   = 3'd3;
+    localparam [2:0] S_STOP      = 3'd4;
+
+    reg  [2:0] state;
+    reg  [1:0] phase;
+    reg  [2:0] byte_idx; // 0=Addr(0x4E), 1=Hi(E=1), 2=Hi(E=0), 3=Lo(E=1), 4=Lo(E=0)
+    reg  [2:0] bit_idx;
+    reg  [7:0] shift_byte;
+    reg  [7:0] latched_data;
+    reg        latched_rs;
+    reg [15:0] div_cnt;
+
+    wire [7:0] next_pcf_byte =
+        (byte_idx == 3'd0) ? {latched_data[7:4], 1'b1, 1'b1, 1'b0, latched_rs} :
+        (byte_idx == 3'd1) ? {latched_data[7:4], 1'b1, 1'b0, 1'b0, latched_rs} :
+        (byte_idx == 3'd2) ? {latched_data[3:0], 1'b1, 1'b1, 1'b0, latched_rs} :
+                             {latched_data[3:0], 1'b1, 1'b0, 1'b0, latched_rs};
+
+    assign busy = (state != S_IDLE);
+
+    always @(posedge clk) begin
+        if (rst) begin
+            state        <= S_IDLE;
+            phase        <= 2'd0;
+            byte_idx     <= 3'd0;
+            bit_idx      <= 3'd0;
+            shift_byte   <= 8'h00;
+            latched_data <= 8'h00;
+            latched_rs   <= 1'b0;
+            div_cnt      <= 16'd0;
+            done         <= 1'b0;
+            i2c_scl      <= 1'b1;
+            i2c_sda      <= 1'b1;
+        end else begin
+            done <= 1'b0;
+
+            if (state == S_IDLE) begin
+                i2c_scl <= 1'b1;
+                i2c_sda <= 1'b1;
+                div_cnt <= 16'd0;
+                if (start) begin
+                    latched_data <= data_byte;
+                    latched_rs   <= rs_mode;
+                    shift_byte   <= PCF8574_ADDR_W;
+                    byte_idx     <= 3'd0;
+                    bit_idx      <= 3'd7;
+                    phase        <= 2'd0;
+                    state        <= S_START;
+                end
+            end else if (div_cnt < DIV_MAX[15:0]) begin
+                div_cnt <= div_cnt + 16'd1;
+            end else begin
+                div_cnt <= 16'd0;
+
+                case (state)
+                    S_START: begin
+                        if (phase == 2'd0) begin
+                            // Idle high setup
+                            i2c_scl <= 1'b1;
+                            i2c_sda <= 1'b1;
+                            phase   <= 2'd1;
+                        end else if (phase == 2'd1) begin
+                            // I2C START: SDA falls while SCL is HIGH
+                            i2c_scl <= 1'b1;
+                            i2c_sda <= 1'b0;
+                            phase   <= 2'd2;
+                        end else begin
+                            // Pull SCL low to start bit 7
+                            i2c_scl <= 1'b0;
+                            i2c_sda <= 1'b0;
+                            phase   <= 2'd0;
+                            state   <= S_SEND_BIT;
+                        end
+                    end
+
+                    S_SEND_BIT: begin
+                        if (phase == 2'd0) begin
+                            i2c_scl <= 1'b0;
+                            i2c_sda <= shift_byte[7];
+                            phase   <= 2'd1;
+                        end else if (phase == 2'd1) begin
+                            i2c_scl <= 1'b1;
+                            phase   <= 2'd2;
+                        end else if (phase == 2'd2) begin
+                            i2c_scl <= 1'b1;
+                            phase   <= 2'd3;
+                        end else begin
+                            i2c_scl    <= 1'b0;
+                            phase      <= 2'd0;
+                            shift_byte <= {shift_byte[6:0], 1'b0};
+                            if (bit_idx == 3'd0) begin
+                                state <= S_ACK_BIT;
+                            end else begin
+                                bit_idx <= bit_idx - 3'd1;
+                            end
+                        end
+                    end
+
+                    S_ACK_BIT: begin
+                        if (phase == 2'd0) begin
+                            i2c_scl <= 1'b0;
+                            i2c_sda <= 1'b1; // Release SDA for slave ACK
+                            phase   <= 2'd1;
+                        end else if (phase == 2'd1) begin
+                            i2c_scl <= 1'b1; // 9th ACK clock pulse
+                            phase   <= 2'd2;
+                        end else if (phase == 2'd2) begin
+                            i2c_scl <= 1'b1;
+                            phase   <= 2'd3;
+                        end else begin
+                            i2c_scl <= 1'b0;
+                            phase   <= 2'd0;
+                            if (byte_idx == 3'd4) begin
+                                state <= S_STOP;
+                            end else begin
+                                shift_byte <= next_pcf_byte;
+                                byte_idx   <= byte_idx + 3'd1;
+                                bit_idx    <= 3'd7;
+                                state      <= S_SEND_BIT;
+                            end
+                        end
+                    end
+
+                    S_STOP: begin
+                        if (phase == 2'd0) begin
+                            i2c_scl <= 1'b0;
+                            i2c_sda <= 1'b0;
+                            phase   <= 2'd1;
+                        end else if (phase == 2'd1) begin
+                            i2c_scl <= 1'b1;
+                            i2c_sda <= 1'b0;
+                            phase   <= 2'd2;
+                        end else begin
+                            // I2C STOP: SDA rises while SCL is HIGH
+                            i2c_scl <= 1'b1;
+                            i2c_sda <= 1'b1;
+                            phase   <= 2'd0;
+                            done    <= 1'b1;
+                            state   <= S_IDLE;
+                        end
+                    end
+
+                    default: begin
+                        state <= S_IDLE;
+                    end
+                endcase
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'constraints/basys3_voicebridge.xdc',
+        type: 'xdc',
+        content: `## ============================================================================
+## Digilent Basys 3 (xc7a35tcpg236-1) Constraints — VoiceBridge 2026 Starter
+## ============================================================================
+
+## 100 MHz System Clock
+set_property -dict { PACKAGE_PIN W5   IOSTANDARD LVCMOS33 } [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+## Pushbuttons: btnU=Reset, btnC=Push-to-Talk
+set_property -dict { PACKAGE_PIN T18  IOSTANDARD LVCMOS33 } [get_ports btnU]
+set_property -dict { PACKAGE_PIN U18  IOSTANDARD LVCMOS33 } [get_ports btnC]
+
+## Mode Switches: sw[0]=VAD Auto Mode, sw[1]=LCD1602 Test Trigger
+set_property -dict { PACKAGE_PIN V17  IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
+set_property -dict { PACKAGE_PIN V16  IOSTANDARD LVCMOS33 } [get_ports {sw[1]}]
+
+## Pmod JA — INMP441 I2S Microphone (JA1=SCK, JA2=WS, JA3=SD)
+set_property -dict { PACKAGE_PIN J1   IOSTANDARD LVCMOS33 } [get_ports JA_i2s_sck]
+set_property -dict { PACKAGE_PIN L2   IOSTANDARD LVCMOS33 } [get_ports JA_i2s_ws]
+set_property -dict { PACKAGE_PIN J2   IOSTANDARD LVCMOS33 } [get_ports JA_i2s_sd]
+
+## Pmod JB — LCD1602 3.3V I2C (JB1=SCL, JB2=SDA)
+set_property -dict { PACKAGE_PIN A14  IOSTANDARD LVCMOS33 } [get_ports JB_scl]
+set_property -dict { PACKAGE_PIN A16  IOSTANDARD LVCMOS33 } [get_ports JB_sda]
+
+## USB-RS232 UART Interface (Basys 3 <-> Python Host)
+set_property -dict { PACKAGE_PIN B18  IOSTANDARD LVCMOS33 } [get_ports RsRx]
+set_property -dict { PACKAGE_PIN A18  IOSTANDARD LVCMOS33 } [get_ports RsTx]
+
+## 16 VU Meter & Status LEDs
+set_property -dict { PACKAGE_PIN U16  IOSTANDARD LVCMOS33 } [get_ports {led[0]}]
+set_property -dict { PACKAGE_PIN E19  IOSTANDARD LVCMOS33 } [get_ports {led[1]}]
+set_property -dict { PACKAGE_PIN U19  IOSTANDARD LVCMOS33 } [get_ports {led[2]}]
+set_property -dict { PACKAGE_PIN V19  IOSTANDARD LVCMOS33 } [get_ports {led[3]}]
+set_property -dict { PACKAGE_PIN W18  IOSTANDARD LVCMOS33 } [get_ports {led[4]}]
+set_property -dict { PACKAGE_PIN U15  IOSTANDARD LVCMOS33 } [get_ports {led[5]}]
+set_property -dict { PACKAGE_PIN U14  IOSTANDARD LVCMOS33 } [get_ports {led[6]}]
+set_property -dict { PACKAGE_PIN V14  IOSTANDARD LVCMOS33 } [get_ports {led[7]}]
+set_property -dict { PACKAGE_PIN V13  IOSTANDARD LVCMOS33 } [get_ports {led[8]}]
+set_property -dict { PACKAGE_PIN V3   IOSTANDARD LVCMOS33 } [get_ports {led[9]}]
+set_property -dict { PACKAGE_PIN W3   IOSTANDARD LVCMOS33 } [get_ports {led[10]}]
+set_property -dict { PACKAGE_PIN U3   IOSTANDARD LVCMOS33 } [get_ports {led[11]}]
+set_property -dict { PACKAGE_PIN P3   IOSTANDARD LVCMOS33 } [get_ports {led[12]}]
+set_property -dict { PACKAGE_PIN N3   IOSTANDARD LVCMOS33 } [get_ports {led[13]}]
+set_property -dict { PACKAGE_PIN P1   IOSTANDARD LVCMOS33 } [get_ports {led[14]}]
+set_property -dict { PACKAGE_PIN L1   IOSTANDARD LVCMOS33 } [get_ports {led[15]}]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_voicebridge_top.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench for VoiceBridge 2026 Starter Kit (voicebridge_top)
+// Verifies INMP441 I2S RX -> VAD/VU LEDs -> UART TX -> UART RX 'A' -> I2C LCD!
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_voicebridge_top;
+    localparam integer SIM_CLKS_PER_BIT = 4;
+    localparam integer BIT_NS           = SIM_CLKS_PER_BIT * 10;
+
+    reg         clk;
+    reg         btnU;
+    reg         btnC;
+    reg  [1:0]  sw;
+    reg         JA_i2s_sd;
+    wire        JA_i2s_sck;
+    wire        JA_i2s_ws;
+    reg         RsRx;
+    wire        RsTx;
+    wire        JB_scl;
+    wire        JB_sda;
+    wire [15:0] led;
+
+    reg  [15:0] mic_word;
+    reg  [3:0]  mic_bit_pos;
+    integer     bit_i;
+    integer     cyc;
+    integer     tx_low_cnt;
+    integer     i2c_starts;
+    integer     i2c_stops;
+    integer     i2c_scl_rises;
+    reg         prev_scl;
+    reg         prev_sda;
+    integer     err_cnt;
+
+    voicebridge_top #(
+        .CLKS_PER_BIT (SIM_CLKS_PER_BIT),
+        .I2C_DIV      (2),
+        .VAD_THRESH   (16'd500)
+    ) dut (
+        .clk        (clk),
+        .btnU       (btnU),
+        .btnC       (btnC),
+        .sw         (sw),
+        .JA_i2s_sd  (JA_i2s_sd),
+        .JA_i2s_sck (JA_i2s_sck),
+        .JA_i2s_ws  (JA_i2s_ws),
+        .RsRx       (RsRx),
+        .RsTx       (RsTx),
+        .JB_scl     (JB_scl),
+        .JB_sda     (JB_sda),
+        .led        (led)
+    );
+
+    always #5 clk = ~clk;
+
+    // Simulated INMP441 I2S Microphone: updates SD on SCK falling edge (MSB-first)
+    always @(negedge JA_i2s_sck) begin
+        JA_i2s_sd   <= mic_word[mic_bit_pos];
+        mic_bit_pos <= mic_bit_pos - 4'd1;
+    end
+
+    task send_uart_rx;
+        input [7:0] data;
+        begin
+            RsRx = 1'b0;
+            #(BIT_NS);
+            for (bit_i = 0; bit_i < 8; bit_i = bit_i + 1) begin
+                RsRx = data[bit_i];
+                #(BIT_NS);
+            end
+            RsRx = 1'b1;
+            #(BIT_NS);
+        end
+    endtask
+
+    initial begin
+        $dumpfile("tb_voicebridge_top.vcd");
+        $dumpvars(0, tb_voicebridge_top);
+
+        clk           = 1'b0;
+        btnU          = 1'b1;
+        btnC          = 1'b0;
+        sw            = 2'b01; // Auto-VAD streaming ON, LCD self-test OFF
+        mic_word      = 16'h2000;
+        mic_bit_pos   = 4'd14;
+        JA_i2s_sd     = mic_word[15];
+        RsRx          = 1'b1;
+        tx_low_cnt    = 0;
+        i2c_starts    = 0;
+        i2c_stops     = 0;
+        i2c_scl_rises = 0;
+        prev_scl      = 1'b1;
+        prev_sda      = 1'b1;
+        err_cnt       = 0;
+
+        #40;
+        btnU = 1'b0;
+
+        // 1. Feed simulated INMP441 I2S speech frames (0x2000) & verify VAD + UART TX
+        for (cyc = 0; cyc < 350; cyc = cyc + 1) begin
+            @(posedge clk);
+            if (RsTx === 1'b0) tx_low_cnt = tx_low_cnt + 1;
+        end
+
+        if (led[7] !== 1'b1 || led[15:8] == 8'h00) begin
+            $display("FAIL [I2S + VAD]: expected voice_active=1 & vu_level!=0, got led=0x%04h", led);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [I2S + VAD]: Captured 0x2000 I2S speech -> voice_active=%b, VU=0x%02h.", led[7], led[15:8]);
+        end
+
+        if (tx_low_cnt < 10) begin
+            $display("FAIL [UART TX PCM]: expected active PCM frames on RsTx, tx_low_cnt=%0d", tx_low_cnt);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [UART TX PCM]: Streamed PCM audio frames over RsTx (low_cycles=%0d).", tx_low_cnt);
+        end
+
+        // 2. Send translated ASCII 'A' (0x41) over RsRx & verify I2C START + PCF8574 burst + STOP
+        send_uart_rx(8'h41);
+
+        prev_scl = JB_scl;
+        prev_sda = JB_sda;
+        for (cyc = 0; cyc < 500; cyc = cyc + 1) begin
+            @(posedge clk);
+            if (prev_scl === 1'b1 && JB_scl === 1'b1 && prev_sda === 1'b1 && JB_sda === 1'b0) begin
+                i2c_starts = i2c_starts + 1;
+            end
+            if (prev_scl === 1'b1 && JB_scl === 1'b1 && prev_sda === 1'b0 && JB_sda === 1'b1) begin
+                i2c_stops = i2c_stops + 1;
+            end
+            if (prev_scl === 1'b0 && JB_scl === 1'b1) begin
+                i2c_scl_rises = i2c_scl_rises + 1;
+            end
+            prev_scl = JB_scl;
+            prev_sda = JB_sda;
+        end
+
+        if (led[3:0] !== 4'h1) begin
+            $display("FAIL [UART RX 'A']: expected led[3:0]=4'h1 for 'A' (0x41), got 0x%01h", led[3:0]);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [UART RX 'A']: Received 'A' (0x41) on RsRx (led[3:0]=0x%01h).", led[3:0]);
+        end
+
+        if (i2c_starts < 1 || i2c_stops < 1 || i2c_scl_rises < 45) begin
+            $display("FAIL [LCD1602 I2C]: starts=%0d stops=%0d scl_rises=%0d (need >=45 for addr+4 PCF8574 bytes)",
+                     i2c_starts, i2c_stops, i2c_scl_rises);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [LCD1602 I2C]: Verified I2C START=%0d, PCF8574 SCL clocks=%0d, STOP=%0d on JB_scl/JB_sda.",
+                     i2c_starts, i2c_scl_rises, i2c_stops);
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL VOICEBRIDGE 2026 STARTER TESTS PASSED ===");
+        end else begin
+            $display("=== VOICEBRIDGE 2026 TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #40;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
   }
 ];
 

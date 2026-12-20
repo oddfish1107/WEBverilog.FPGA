@@ -11,6 +11,111 @@ export const DEFAULT_FPGA_PART = 'xc7a35tcpg236-1';
 export const DEFAULT_WORKSPACE_SCHEMA_VERSION = '2025.2';
 export const PROJECT_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
+export const ARTIX7_TARGET_CATALOG = [
+  {
+    id: 'basys3',
+    boardName: 'Digilent Basys 3',
+    boardPart: 'digilentinc.com:basys3:part0:1.2',
+    part: 'xc7a35tcpg236-1',
+    family: 'Artix-7',
+    package: 'cpg236',
+    speed: '-1',
+    luts: 20800,
+    ffs: 41600,
+    brams: 50,
+    dsps: 90,
+    ios: 106,
+    clockMhz: 100,
+    virtualBoardSupported: true,
+    recommended: true,
+    description: 'Default target with photorealistic Virtual Basys 3 PCB, BGA cpg236 Pin Planner, and VoiceBridge Pmods.'
+  },
+  {
+    id: 'arty_a7_35t',
+    boardName: 'Digilent Arty A7-35T',
+    boardPart: 'digilentinc.com:arty-a7-35:part0:1.1',
+    part: 'xc7a35ticsg324-1L',
+    family: 'Artix-7L',
+    package: 'csg324',
+    speed: '-1L',
+    luts: 20800,
+    ffs: 41600,
+    brams: 50,
+    dsps: 90,
+    ios: 210,
+    clockMhz: 100,
+    virtualBoardSupported: false,
+    recommended: false,
+    description: 'Low-power Artix-7 35T development board with DDR3L, Ethernet, Arduino/Pmod headers.'
+  },
+  {
+    id: 'arty_a7_100t',
+    boardName: 'Digilent Arty A7-100T',
+    boardPart: 'digilentinc.com:arty-a7-100:part0:1.1',
+    part: 'xc7a100tcsg324-1',
+    family: 'Artix-7',
+    package: 'csg324',
+    speed: '-1',
+    luts: 63400,
+    ffs: 126800,
+    brams: 135,
+    dsps: 240,
+    ios: 210,
+    clockMhz: 100,
+    virtualBoardSupported: false,
+    recommended: false,
+    description: 'High-capacity Artix-7 100T board for RISC-V SoCs, DSP pipelines, and soft-CPU projects.'
+  },
+  {
+    id: 'nexys_a7_100t',
+    boardName: 'Digilent Nexys A7-100T',
+    boardPart: 'digilentinc.com:nexys-a7-100t:part0:1.3',
+    part: 'xc7a100tcsg324-1',
+    family: 'Artix-7',
+    package: 'csg324',
+    speed: '-1',
+    luts: 63400,
+    ffs: 126800,
+    brams: 135,
+    dsps: 240,
+    ios: 210,
+    clockMhz: 100,
+    virtualBoardSupported: false,
+    recommended: false,
+    description: 'University flagship Artix-7 100T board with 8-digit 7-Seg, PDM Mic, Audio Out, VGA, Ethernet.'
+  },
+  {
+    id: 'ac701',
+    boardName: 'AMD/Xilinx AC701 Evaluation Kit',
+    boardPart: 'xilinx.com:ac701:part0:1.4',
+    part: 'xc7a200tfbg676-2',
+    family: 'Artix-7',
+    package: 'fbg676',
+    speed: '-2',
+    luts: 134600,
+    ffs: 269200,
+    brams: 365,
+    dsps: 740,
+    ios: 400,
+    clockMhz: 200,
+    virtualBoardSupported: false,
+    recommended: false,
+    description: 'Flagship Artix-7 200T evaluation kit matching Vivado MicroBlaze-V project_2 preset.'
+  }
+];
+
+export function getTargetBoardById(idOrPart) {
+  const key = String(idOrPart || '').trim().toLowerCase();
+  if (!key) return ARTIX7_TARGET_CATALOG[0];
+  return (
+    ARTIX7_TARGET_CATALOG.find((b) => b.id.toLowerCase() === key) ||
+    ARTIX7_TARGET_CATALOG.find((b) => b.boardPart.toLowerCase() === key) ||
+    ARTIX7_TARGET_CATALOG.find((b) => b.part.toLowerCase() === key) ||
+    ARTIX7_TARGET_CATALOG.find((b) => b.boardName.toLowerCase() === key) ||
+    ARTIX7_TARGET_CATALOG[0]
+  );
+}
+
 const WINDOWS_RESERVED_NAMES = new Set([
   'con', 'prn', 'aux', 'nul',
   'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
@@ -274,12 +379,46 @@ function ensureOrganizedZipPath(filePath, fileType) {
   return `src/${clean}`;
 }
 
+function normalizeProjectType(rawType) {
+  const key = stripBom(String(rawType || '')).trim().toLowerCase();
+  if (key === 'post-synth' || key === 'post_synth' || key === 'post-synthesis' || key === 'post_synthesis' || key === 'gatelvl') {
+    return 'post-synth';
+  }
+  if (key === 'io-planning' || key === 'io_planning' || key === 'io' || key === 'pinplanning') {
+    return 'io-planning';
+  }
+  return 'rtl';
+}
+
+function projectTypeToXprDesignMode(projectType) {
+  const norm = normalizeProjectType(projectType);
+  if (norm === 'post-synth') return 'GateLvl';
+  if (norm === 'io-planning') return 'PinPlanning';
+  return 'RTL';
+}
+
 export function normalizeProjectRecord(raw = {}, fallbackId = null) {
   const id = sanitizeProjectId(raw.id || fallbackId || raw.name || raw.title || 'basys3_project');
   const name = sanitizeProjectName(raw.name || raw.id || id, id);
   const title = stripBom(String(raw.title || raw.name || name)).trim() || name;
   const description = stripBom(String(raw.description || '')).trim();
-  const part = stripBom(String(raw.part || DEFAULT_FPGA_PART)).trim() || DEFAULT_FPGA_PART;
+
+  const rawPart = stripBom(String(raw.part || '')).trim();
+  const rawBoardPart = stripBom(String(raw.boardPart || '')).trim();
+  const rawBoardName = stripBom(String(raw.boardName || raw.board || '')).trim();
+  const rawBoardId = stripBom(String(raw.boardId || '')).trim();
+
+  const matchedBoard =
+    (rawBoardId && ARTIX7_TARGET_CATALOG.find((b) => b.id.toLowerCase() === rawBoardId.toLowerCase())) ||
+    (rawBoardPart && ARTIX7_TARGET_CATALOG.find((b) => b.boardPart.toLowerCase() === rawBoardPart.toLowerCase())) ||
+    (rawBoardName && ARTIX7_TARGET_CATALOG.find((b) => b.boardName.toLowerCase() === rawBoardName.toLowerCase())) ||
+    (rawPart && ARTIX7_TARGET_CATALOG.find((b) => b.part.toLowerCase() === rawPart.toLowerCase())) ||
+    (!rawPart && !rawBoardPart && !rawBoardName ? ARTIX7_TARGET_CATALOG[0] : null);
+
+  const part = rawPart || matchedBoard?.part || DEFAULT_FPGA_PART;
+  const boardName = rawBoardName || matchedBoard?.boardName || (part.toLowerCase() === DEFAULT_FPGA_PART ? ARTIX7_TARGET_CATALOG[0].boardName : '');
+  const boardPart = rawBoardPart || matchedBoard?.boardPart || (part.toLowerCase() === DEFAULT_FPGA_PART ? ARTIX7_TARGET_CATALOG[0].boardPart : '');
+  const projectType = normalizeProjectType(raw.projectType);
 
   const seenPaths = new Set();
   const normalizedFiles = [];
@@ -323,6 +462,9 @@ export function normalizeProjectRecord(raw = {}, fallbackId = null) {
     topModule,
     simTop,
     part,
+    boardName,
+    boardPart,
+    projectType,
     createdAt,
     updatedAt,
     fileCount: normalizedFiles.length,
@@ -338,6 +480,10 @@ export function normalizeProjectRecord(raw = {}, fallbackId = null) {
 }
 
 export function buildProjectMetadataSummary(project) {
+  const part = project.part || DEFAULT_FPGA_PART;
+  const matched =
+    (project.boardPart && ARTIX7_TARGET_CATALOG.find((b) => b.boardPart.toLowerCase() === String(project.boardPart).toLowerCase())) ||
+    (part.toLowerCase() === DEFAULT_FPGA_PART ? ARTIX7_TARGET_CATALOG[0] : null);
   return {
     id: project.id,
     name: project.name,
@@ -345,7 +491,10 @@ export function buildProjectMetadataSummary(project) {
     description: project.description,
     topModule: project.topModule,
     simTop: project.simTop,
-    part: project.part || DEFAULT_FPGA_PART,
+    part,
+    boardName: project.boardName || matched?.boardName || '',
+    boardPart: project.boardPart || matched?.boardPart || '',
+    projectType: normalizeProjectType(project.projectType),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
     fileCount: Array.isArray(project.files) ? project.files.length : (Number(project.fileCount) || 0),
@@ -360,6 +509,10 @@ export function buildProjectMetadataSummary(project) {
 export function generateVivadoXprXml(projectInput = {}) {
   const project = normalizeProjectRecord(projectInput);
   const part = project.part || DEFAULT_FPGA_PART;
+  const boardName = project.boardName || '';
+  const boardPart = project.boardPart || '';
+  const projectType = normalizeProjectType(project.projectType);
+  const designMode = projectTypeToXprDesignMode(projectType);
   const topModule = project.topModule || 'top';
   const simTop = project.simTop || `tb_${topModule}`;
   const xprPath = `$PPRDIR/${project.name}.xpr`;
@@ -417,7 +570,7 @@ export function generateVivadoXprXml(projectInput = {}) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<!-- Product Version: Vivado v2025.2 (WEBverilog.FPGA Studio) -->`,
-    `<!-- Project: ${escapeXml(project.title || project.name)} -->`,
+    `<!-- Project: ${escapeXml(project.title || project.name)}${boardName ? ` | Board: ${escapeXml(boardName)}` : ''} | Type: ${escapeXml(projectType)} -->`,
     `<Project Product="Vivado" Version="7" Minor="71" Path="${escapeXml(xprPath)}">`,
     '  <DefaultLaunch Dir="$PRUNDIR"/>',
     '  <Configuration>',
@@ -427,7 +580,8 @@ export function generateVivadoXprXml(projectInput = {}) {
     '    <Option Name="TargetLanguage" Val="Verilog"/>',
     '    <Option Name="SimulatorLanguage" Val="Mixed"/>',
     '    <Option Name="DefaultLib" Val="xil_defaultlib"/>',
-    '    <Option Name="BoardPart" Val=""/>',
+    `    <Option Name="BoardPart" Val="${escapeXml(boardPart)}"/>`,
+    `    <Option Name="ProjectType" Val="${escapeXml(projectType)}"/>`,
     '    <Option Name="ActiveSimSet" Val="sim_1"/>',
     '    <Option Name="EnableCoreContainer" Val="FALSE"/>',
     '    <Option Name="WTXSimLaunchSim" Val="0"/>',
@@ -437,7 +591,7 @@ export function generateVivadoXprXml(projectInput = {}) {
     '      <Filter Type="Srcs"/>',
     sourcesXml,
     '      <Config>',
-    '        <Option Name="DesignMode" Val="RTL"/>',
+    `        <Option Name="DesignMode" Val="${escapeXml(designMode)}"/>`,
     `        <Option Name="TopModule" Val="${escapeXml(topModule)}"/>`,
     '        <Option Name="TopAutoSet" Val="TRUE"/>',
     '      </Config>',
@@ -837,6 +991,14 @@ function parseXprMetadata(xprText = '') {
   const xml = stripBom(String(xprText));
   const partMatch = xml.match(/<Option\s+[^>]*Name=["']Part["'][^>]*Val=["']([^"']+)["']/i);
   const part = partMatch ? unescapeXml(partMatch[1]).trim() : DEFAULT_FPGA_PART;
+  const boardPartMatch = xml.match(/<Option\s+[^>]*Name=["']BoardPart["'][^>]*Val=["']([^"']*)["']/i);
+  const boardPart = boardPartMatch ? unescapeXml(boardPartMatch[1]).trim() : '';
+  const projectTypeMatch = xml.match(/<Option\s+[^>]*Name=["']ProjectType["'][^>]*Val=["']([^"']+)["']/i);
+  const designModeMatch = xml.match(/<Option\s+[^>]*Name=["']DesignMode["'][^>]*Val=["']([^"']+)["']/i);
+  const projectType = normalizeProjectType(
+    (projectTypeMatch ? unescapeXml(projectTypeMatch[1]).trim() : '') ||
+    (designModeMatch ? unescapeXml(designModeMatch[1]).trim() : '')
+  );
 
   let topModule = '';
   let simTop = '';
@@ -886,7 +1048,7 @@ function parseXprMetadata(xprText = '') {
     }
   }
 
-  return { part, topModule, simTop, filesetMap };
+  return { part, boardPart, projectType, topModule, simTop, filesetMap };
 }
 
 function mapVivadoNativeRelPath(relPath, fallbackType = '') {
@@ -1120,6 +1282,8 @@ export function parseVivadoProjectTree(fileEntries = []) {
             title: projName,
             description: `Imported from Vivado project ${xprBase}`,
             part: xprMeta.part || DEFAULT_FPGA_PART,
+            boardPart: xprMeta.boardPart || '',
+            projectType: xprMeta.projectType || 'rtl',
             topModule: xprMeta.topModule || '',
             simTop: xprMeta.simTop || '',
             files: collectedFiles
@@ -1544,13 +1708,21 @@ export class ProjectWorkspaceStore {
     const nowIso = new Date().toISOString();
     const safeName = sanitizeProjectName(spec.name || uniqueId, uniqueId);
 
+    const resolvedBoard =
+      !spec.part && (spec.boardId || spec.boardPart || spec.boardName || spec.board)
+        ? getTargetBoardById(spec.boardId || spec.boardPart || spec.boardName || spec.board)
+        : null;
+
     const project = normalizeProjectRecord(
       {
         ...spec,
         id: uniqueId,
         name: safeName,
         title: spec.title || safeName,
-        part: spec.part || DEFAULT_FPGA_PART,
+        part: spec.part || resolvedBoard?.part || DEFAULT_FPGA_PART,
+        boardName: spec.boardName || spec.board || resolvedBoard?.boardName || '',
+        boardPart: spec.boardPart || resolvedBoard?.boardPart || '',
+        projectType: normalizeProjectType(spec.projectType),
         createdAt: spec.createdAt || nowIso,
         updatedAt: spec.updatedAt || nowIso,
         locationPath: `projects/${uniqueId}/${safeName}.xpr`

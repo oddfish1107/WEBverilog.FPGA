@@ -4,6 +4,23 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.7.0 - 2026-12-21 (Dot 4 Grand Finale: Bo Thong Dich Tcl Day Du, Cay Sources Phan Cap Instance Da Tang That, Mau Vivado wave_gen & VoiceBridge 2026 Starter, Bo Chon 5 Board Artix-7)
+
+### Tinh nang & Nang cap lon
+- **Bo thong dich Tcl Vivado day du (`public/js/core/tcl-interpreter.js`, `public/js/ui/pin-planner-tcl.js`, `public/index.html`, `public/js/ui/app-main.js`):**
+  - Xay dung trinh thong dich Tcl thuan JS an toan (khong dung `eval()`/`new Function()`), ho tro kich ban nhieu dong, bien `set`/`unset`/`incr`, bieu thuc `expr`, re nhanh `if/elseif/else`, vong lap `for`/`foreach`/`while` (co watchdog chong treo 5000 vong), ham `proc`/`return`, danh sach `list`/`llength`/`lindex`/`lappend`, chuoi `string`/`format`, thay the lenh long nhau `[get_ports *]` va nap script `source <file.tcl>`.
+  - Ho tro hon **50 lenh Vivado EDA** (`synth_design`, `opt_design`, `place_design`, `phys_opt_design`, `route_design`, `open_run`, `report_methodology`, `report_clock_interaction`, `get_pins`, `get_clocks`, `all_inputs`, `all_outputs`, `all_registers`, `create_clock`, `set_false_path`, `set_input_delay`, `set_output_delay`, `run_hw_ila`, `refresh_hw_device`, `current_design`, `current_project`, `get_files`...).
+  - Bo sung nut **`Run .tcl`** ngay tren thanh Tcl Console va muc **`Tools -> Run Tcl Script...`** de chay file `.tcl` truc tiep tu may.
+- **Cay Sources phan cap da tang theo ten Instance that (`public/js/ui/app-main.js`, `public/styles/vivado-theme.css`):**
+  - Nang cap tab `Hierarchy` trong `Sources` thanh cay de quy nhieu tang dung ten instance (`u_uart_rx : uart_rx_wg (uart_rx_wg.v)` -> `u_baud_rx : uart_baud_gen_wg (uart_baud_gen_wg.v)`), co nut dong/mo tung nhanh, tu dong nhay toi dong khai bao module khi click, va giu danh sach file doc lap ben duoi.
+- **Bo sung 2 du an mau da tang dinh cao — tong 12 du an mau (`public/js/examples/demo-projects.js`):**
+  - **#11 `vivado_wave_gen_basys3`**: Ban port sach Verilog-2001 chuan Basys 3 tu mau kinh dien `nonIPI/wave_gen` cua Vivado goc (phan cap 3 tang that: `wave_gen` -> `u_uart_rx` -> `u_baud_rx` + `cmd_parse` + `samp_gen` + `dac_spi` + `uart_tx`), 0 loi DRC, PASS ca Icarus WASM lan Built-in JS.
+  - **#12 `voicebridge_v1_starter`**: Bo khung khoi dong hoan chinh cho Vong 1 **VoiceBridge Chip Challenge 2026** (5 module con: `vb_i2s_rx` INMP441 + `vb_vad_filter` loc DC & VAD + `vb_uart_tx`/`rx` + `vb_lcd1602_i2c` xuat I2C truc tiep ra man hinh **Pmod LCD1602 ao** tren `JB1/JB2`), 0 loi DRC, PASS ca mo phong lan chay truc tiep tren Virtual Basys 3.
+- **Bo chon 5 Board / Chip Artix-7 trong New Project Wizard (`public/js/core/project-store.js`, `public/js/ui/start-page.js`):**
+  - Ho tro chon **5 nen tang AMD Artix-7 that** (`Digilent Basys 3 xc7a35tcpg236-1`, `Arty A7-35T`, `Arty A7-100T`, `Nexys A7-100T`, `AMD/Xilinx AC701 xc7a200tfbg676-2`) cung loai du an (`RTL`, `I/O Planning`, `Post-Synthesis`), luu chuan `Part`/`BoardPart` vao `.xpr` va dong bo hien thi tren toan bo IDE.
+
+---
+
 ## v2025.6.0 - 2026-12-21 (Dot 3 Hardware Manager Pro, VoiceBridge Virtual Pmods, Cau Noi Python/PuTTY Serial Bridge & Vivado CLI Sinh Bitstream That)
 
 ### Tinh nang & Nang cap lon

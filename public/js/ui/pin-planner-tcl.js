@@ -22,6 +22,11 @@ import {
   autoAssignBasys3Pins,
   runVivadoDrc,
 } from '../core/basys3-db.js';
+import {
+  VivadoTclInterpreter,
+  parseTclList,
+  tclGlobToRegExp,
+} from '../core/tcl-interpreter.js';
 
 /* ============================================================================
  * Shared Helpers & Scoped Vivado 2025.2 Styles
@@ -846,6 +851,17 @@ function ensurePinTclStyles() {
       background: var(--vpp-bg-hover);
       color: var(--vpp-text);
       border-color: var(--vpp-info);
+    }
+    .vtcl-qbtn-accent {
+      background: var(--vpp-ok-bg);
+      color: var(--vpp-ok);
+      border-color: var(--vpp-ok-border);
+    }
+    .vtcl-qbtn-accent:hover {
+      background: var(--vpp-ok-bg);
+      color: var(--vpp-ok);
+      border-color: var(--vpp-ok);
+      filter: brightness(0.95);
     }
     .vtcl-log {
       flex: 1;
@@ -2118,28 +2134,54 @@ function extractReportMetrics(synthesisResult = null, fallbackPorts = [], fallba
  * 2. VivadoTclConsole — Authentic Interactive Vivado% Tcl Console
  * ============================================================================ */
 
-const TCL_AUTOCOMPLETE_COMMANDS = [
-  'help',
+const TCL_AUTOCOMPLETE_TEMPLATES = [
   'synth_design -top top -part xc7a35tcpg236-1',
+  'opt_design',
+  'place_design',
+  'phys_opt_design',
+  'route_design',
   'launch_runs synth_1',
   'launch_runs impl_1',
   'launch_runs impl_1 -to_step write_bitstream',
+  'wait_on_run synth_1',
+  'open_run synth_1',
+  'reset_run synth_1',
+  'write_bitstream',
   'launch_simulation',
   'run all',
+  'restart',
+  'add_force {/top/sw} -radix hex {0001}',
   'open_hw_manager',
   'connect_hw_server',
   'open_hw_target',
   'program_hw_devices',
+  'refresh_hw_device',
+  'run_hw_ila',
   'report_utilization',
   'report_timing_summary',
+  'report_methodology',
+  'report_clock_interaction',
   'report_drc',
   'report_power',
-  'get_ports',
-  'get_cells',
-  'get_nets',
+  'get_ports *',
+  'get_cells *',
+  'get_nets *',
+  'get_pins *',
+  'get_clocks *',
+  'all_inputs',
+  'all_outputs',
+  'all_registers',
+  'get_files',
+  'current_design',
+  'current_project',
+  'create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]',
+  'set_input_delay -clock sys_clk_pin 2.0 [all_inputs]',
+  'set_output_delay -clock sys_clk_pin 2.0 [all_outputs]',
+  'set_false_path -from [get_ports rst]',
   'set_property PACKAGE_PIN W5 [get_ports clk]',
   'set_property IOSTANDARD LVCMOS33 [get_ports clk]',
-  'reset_run synth_1',
+  'source build.tcl',
+  'help',
   'clear',
 ];
 
@@ -2153,6 +2195,16 @@ export class VivadoTclConsole {
     this.logs = [];
     this.hwConnected = false;
     this.hwTargetOpened = false;
+    this.activeRun = 'synth_1';
+    this.customClocks = [];
+    this.timingConstraints = [];
+    this._loadedScripts = new Map();
+    this._printCount = 0;
+
+    this.interpreter = new VivadoTclInterpreter({
+      handlers: this._buildInterpreterHandlers(),
+      print: (text, level) => this.print(text, level),
+    });
 
     if (this.containerEl && typeof document !== 'undefined') {
       ensurePinTclStyles();
@@ -2163,7 +2215,10 @@ export class VivadoTclConsole {
       `# AMD Vivado v2025.2 (64-bit) Web Tcl Shell — Target Part: ${BASYS3_PART?.part || 'xc7a35tcpg236-1'} (Digilent Basys 3)`,
       'info'
     );
-    this.print('# Type "help" or press Tab for Vivado Tcl command autocomplete.', 'info');
+    this.print(
+      '# Full Vivado Tcl 8.6 Scripting Engine active (set, expr, if, foreach, for, while, proc, source, [get_ports *]). Type "help" or press Tab.',
+      'info'
+    );
   }
 
   _mountDom() {
@@ -2171,11 +2226,14 @@ export class VivadoTclConsole {
       <div class="vtcl-root">
         <div class="vtcl-quickbar">
           <span style="color:var(--vpp-text-muted);font-size:10.5px;margin-right:4px;">Quick Tcl:</span>
+          <button type="button" class="vtcl-qbtn vtcl-qbtn-accent" data-tcl-run-file title="Load and execute a local .tcl or .xdc script">&#9654; Run .tcl</button>
+          <input type="file" accept=".tcl,.xdc" data-tcl-file-input style="display:none;" />
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_utilization">report_utilization</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_timing_summary">report_timing_summary</button>
+          <button type="button" class="vtcl-qbtn" data-tcl-quick="report_methodology">report_methodology</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_drc">report_drc</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="report_power">report_power</button>
-          <button type="button" class="vtcl-qbtn" data-tcl-quick="get_ports">get_ports</button>
+          <button type="button" class="vtcl-qbtn" data-tcl-quick="get_ports *">get_ports</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="help">help</button>
           <button type="button" class="vtcl-qbtn" data-tcl-quick="clear">clear</button>
         </div>
@@ -2188,7 +2246,7 @@ export class VivadoTclConsole {
             data-tcl-input
             spellcheck="false"
             autocomplete="off"
-            placeholder="Enter Vivado Tcl command (e.g. synth_design -part xc7a35tcpg236-1, report_timing_summary)..."
+            placeholder="Enter Vivado Tcl command or script (e.g. foreach p [get_ports *] { puts $p }, synth_design, source build.tcl)..."
           />
           <span class="vtcl-hint" data-tcl-hint></span>
         </div>
@@ -2198,6 +2256,8 @@ export class VivadoTclConsole {
     this.logEl = this.containerEl.querySelector('[data-tcl-log]');
     this.inputEl = this.containerEl.querySelector('[data-tcl-input]');
     this.hintEl = this.containerEl.querySelector('[data-tcl-hint]');
+    this.fileInputEl = this.containerEl.querySelector('[data-tcl-file-input]');
+    this.runFileBtn = this.containerEl.querySelector('[data-tcl-run-file]');
 
     this.containerEl.querySelectorAll('[data-tcl-quick]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2206,23 +2266,93 @@ export class VivadoTclConsole {
       });
     });
 
+    if (this.runFileBtn && this.fileInputEl) {
+      this.runFileBtn.addEventListener('click', () => {
+        this.fileInputEl.click();
+      });
+      this.fileInputEl.addEventListener('change', async (ev) => {
+        const file = ev.target?.files?.[0];
+        if (!file) return;
+        try {
+          const text = typeof file.text === 'function'
+            ? await file.text()
+            : await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result ?? ''));
+                reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+                reader.readAsText(file);
+              });
+          this._loadedScripts.set(file.name, text);
+          await this.runScript(text, file.name);
+        } catch (err) {
+          this.print(`ERROR: [Vivado_Tcl 4-512] Failed to read "${file.name}": ${err?.message || err}`, 'error');
+        } finally {
+          this.fileInputEl.value = '';
+        }
+      });
+    }
+
     if (this.inputEl) {
       this.inputEl.addEventListener('input', () => this._updateAutocompleteHint());
       this.inputEl.addEventListener('keydown', (ev) => this._handleKeyDown(ev));
     }
   }
 
+  _getAutocompleteCandidates() {
+    const seen = new Set();
+    const list = [];
+    for (const tpl of TCL_AUTOCOMPLETE_TEMPLATES) {
+      const k = tpl.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push(tpl);
+      }
+    }
+    const registered = this.interpreter?.getCommandNames ? this.interpreter.getCommandNames() : [];
+    for (const name of registered) {
+      const k = String(name).toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push(name);
+      }
+    }
+    return list;
+  }
+
+  _findAutocompleteMatch(rawInput) {
+    const val = String(rawInput ?? '').trimStart();
+    if (!val) return null;
+    const candidates = this._getAutocompleteCandidates();
+    const lower = val.toLowerCase();
+
+    // 1. Direct full-line prefix match (supports templates like "launch_runs impl_1 -to_step write_bitstream")
+    const fullMatch = candidates.find(
+      (c) => c.toLowerCase().startsWith(lower) && c.length > val.length
+    );
+    if (fullMatch) {
+      return { replacement: fullMatch, display: fullMatch };
+    }
+
+    // 2. Last command token after '[' or ';' (e.g. "foreach p [get_po" -> "foreach p [get_ports")
+    const segMatch = val.match(/^(.*[\[;]\s*)([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (segMatch) {
+      const [, prefix, partial] = segMatch;
+      const pLower = partial.toLowerCase();
+      const cmdNames = this.interpreter?.getCommandNames ? this.interpreter.getCommandNames() : [];
+      const tokenMatch = cmdNames.find(
+        (c) => c.toLowerCase().startsWith(pLower) && c.length > partial.length
+      );
+      if (tokenMatch) {
+        return { replacement: `${prefix}${tokenMatch}`, display: tokenMatch };
+      }
+    }
+    return null;
+  }
+
   _updateAutocompleteHint() {
     if (!this.inputEl || !this.hintEl) return;
-    const val = this.inputEl.value.trimStart();
-    if (!val) {
-      this.hintEl.textContent = '';
-      return;
-    }
-    const match = TCL_AUTOCOMPLETE_COMMANDS.find(
-      (c) => c.toLowerCase().startsWith(val.toLowerCase()) && c.length > val.length
-    );
-    this.hintEl.textContent = match ? `Tab ⇥ ${match}` : '';
+    const match = this._findAutocompleteMatch(this.inputEl.value);
+    this.hintEl.textContent = match ? `Tab ⇥ ${match.display}` : '';
   }
 
   _handleKeyDown(ev) {
@@ -2257,13 +2387,9 @@ export class VivadoTclConsole {
       this._updateAutocompleteHint();
     } else if (ev.key === 'Tab') {
       ev.preventDefault();
-      const val = this.inputEl.value.trimStart();
-      if (!val) return;
-      const match = TCL_AUTOCOMPLETE_COMMANDS.find((c) =>
-        c.toLowerCase().startsWith(val.toLowerCase())
-      );
+      const match = this._findAutocompleteMatch(this.inputEl.value);
       if (match) {
-        this.inputEl.value = match;
+        this.inputEl.value = match.replacement;
         this._updateAutocompleteHint();
       }
     }
@@ -2271,10 +2397,12 @@ export class VivadoTclConsole {
 
   print(text, level = 'info') {
     const str = String(text ?? '');
-    this.logs.push({ text: str, level });
+    const normLevel = level === 'warning' ? 'warn' : level;
+    this._printCount++;
+    this.logs.push({ text: str, level: normLevel });
     if (this.logEl && typeof document !== 'undefined') {
       const div = document.createElement('div');
-      div.className = `vtcl-line ${level}`;
+      div.className = `vtcl-line ${normLevel}`;
       div.textContent = str;
       this.logEl.appendChild(div);
       this.logEl.scrollTop = this.logEl.scrollHeight;
@@ -2319,6 +2447,1026 @@ export class VivadoTclConsole {
     return undefined;
   }
 
+  _extractPatternArg(args, defaultPattern = '*') {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '-of_objects' || a === '-filter' || a === '-hier') {
+        if (a !== '-hier') i++;
+        continue;
+      }
+      if (a.startsWith('-')) continue;
+      return a;
+    }
+    return defaultPattern;
+  }
+
+  _getScalarPortsInfo() {
+    const { topPorts, xdcText } = this._resolveDesignState();
+    let parsedPorts = {};
+    try {
+      parsedPorts = parseXdc(xdcText)?.ports || {};
+    } catch {
+      parsedPorts = {};
+    }
+    return expandTopPortsToScalarBits(topPorts, parsedPorts);
+  }
+
+  _getActiveNetlistModule() {
+    const { synthesisResult } = this._resolveDesignState();
+    const netlist = synthesisResult?.xc7Json || synthesisResult?.rtlJson;
+    if (!netlist?.modules) return null;
+    return netlist.modules[synthesisResult?.topModule] || Object.values(netlist.modules)[0] || null;
+  }
+
+  _getAllClocksMeta() {
+    const { xdcText } = this._resolveDesignState();
+    const byName = new Map();
+    try {
+      const parsed = parseXdc(xdcText);
+      for (const c of parsed?.clocks || []) {
+        const name = c.name || 'sys_clk_pin';
+        byName.set(name, {
+          name,
+          periodNs: Number(c.periodNs || 10.0),
+          port: c.port || 'clk',
+          source: c.port || 'clk',
+          generated: false,
+        });
+      }
+    } catch {
+      // ignore parse errors
+    }
+    for (const c of this.customClocks) {
+      byName.set(c.name, c);
+    }
+    if (byName.size === 0) {
+      byName.set('sys_clk_pin', {
+        name: 'sys_clk_pin',
+        periodNs: 10.0,
+        port: 'clk',
+        source: 'clk',
+        generated: false,
+      });
+    }
+    return Array.from(byName.values());
+  }
+
+  async _readProjectOrExternalFile(filePath) {
+    const h = this.commandHandlers || {};
+    if (typeof h.source === 'function') {
+      const res = await h.source(filePath);
+      if (res != null) return res;
+    }
+    if (typeof h.readFile === 'function') {
+      const res = await h.readFile(filePath);
+      if (res != null) return res;
+    }
+
+    const norm = String(filePath ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (this._loadedScripts.has(filePath)) return this._loadedScripts.get(filePath);
+    if (this._loadedScripts.has(norm)) return this._loadedScripts.get(norm);
+
+    const { state } = this._resolveDesignState();
+    const files = Array.isArray(state?.project?.files) ? state.project.files : [];
+    const baseName = norm.split('/').pop()?.toLowerCase() || '';
+
+    const exact = files.find((f) => {
+      const fp = String(f?.path || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      return fp === norm || fp.toLowerCase() === norm.toLowerCase();
+    });
+    if (exact && typeof exact.content === 'string') return exact.content;
+
+    const byBase = files.find((f) => {
+      const fp = String(f?.path || '').replace(/\\/g, '/');
+      return fp.split('/').pop()?.toLowerCase() === baseName;
+    });
+    if (byBase && typeof byBase.content === 'string') return byBase.content;
+
+    return null;
+  }
+
+  _buildInterpreterHandlers() {
+    const handlers = {};
+
+    // Allow arbitrary custom user handlers passed into VivadoTclConsole constructor
+    for (const [key, fn] of Object.entries(this.commandHandlers || {})) {
+      if (typeof fn === 'function') {
+        handlers[key.toLowerCase()] = async (args, ctx) => {
+          const out = await fn(args, ctx.rawArgs);
+          if (!ctx.isSubcommand && out != null && !Array.isArray(out) && String(out) !== '') {
+            this.print(String(out), 'info');
+          }
+          return out;
+        };
+      }
+    }
+
+    const bind = (name, fn) => {
+      handlers[name.toLowerCase()] = fn;
+    };
+
+    bind('clear', () => {
+      this.clear();
+      return '';
+    });
+    bind('cls', () => {
+      this.clear();
+      return '';
+    });
+
+    bind('help', () => {
+      const helpTable = [
+        'Vivado 2025.2 Web Tcl Command Reference (xc7a35tcpg236-1 / Digilent Basys 3):',
+        '  Core Tcl 8.6 Scripting:',
+        '    set / unset / incr / puts / expr / format / info       Variables, math & formatting',
+        '    if / elseif / else / foreach / for / while / proc      Control flow & user procedures',
+        '    list / llength / lindex / lappend / lrange / join      List manipulation',
+        '    string length|tolower|toupper|trim|match|range|map     String utilities',
+        '    source <file.tcl>                                      Execute project or loaded .tcl script',
+        '  Synthesis & Implementation:',
+        '    synth_design [-top <module>] [-part xc7a35tcpg236-1]   Run Yosys Artix-7 XC7 synthesis',
+        '    opt_design / place_design / phys_opt_design / route_design  Step-by-step implementation',
+        '    launch_runs synth_1 | impl_1 [-to_step write_bitstream]     Launch Vivado runs',
+        '    wait_on_run / open_run / reset_run / write_bitstream   Run lifecycle & bitstream generation',
+        '  Simulation & Virtual Hardware Manager:',
+        '    launch_simulation / run all / restart / add_force      Behavioral simulation control',
+        '    open_hw_manager / connect_hw_server / open_hw_target   Connect Virtual Basys 3 JTAG',
+        '    program_hw_devices / refresh_hw_device / run_hw_ila    Device programming & Virtual ILA',
+        '  Engineering Reports:',
+        '    report_utilization / report_timing_summary             Utilization & STA WNS/TNS/Fmax',
+        '    report_methodology / report_clock_interaction          Methodology & CDC clock matrix',
+        '    report_drc / report_power                              DRC & on-chip power analysis',
+        '  Netlist Queries, Project & Constraints:',
+        '    get_ports / get_cells / get_nets / get_pins / get_clocks   Query netlist objects',
+        '    all_inputs / all_outputs / all_registers               Query I/O & flip-flop collections',
+        '    current_design / current_project / get_files           Active project & design metadata',
+        '    read_verilog / read_xdc                                Read HDL or execute XDC constraints',
+        '    create_clock / create_generated_clock                  Define primary & generated clocks',
+        '    set_input_delay / set_output_delay / set_false_path    Timing constraints & exceptions',
+        '    set_property PACKAGE_PIN <pin> [get_ports <port>]      Assign Basys 3 pin & update XDC',
+        '    clear                                                  Clear Tcl console output',
+      ].join('\n');
+      this.print(helpTable, 'info');
+      return helpTable;
+    });
+
+    bind('source', async (filePath) => {
+      return await this._readProjectOrExternalFile(filePath);
+    });
+
+    bind('synth_design', async (args, ctx) => {
+      const topIdx = args.findIndex((a) => a.toLowerCase() === '-top');
+      const partIdx = args.findIndex((a) => a.toLowerCase() === '-part');
+      const top = topIdx >= 0 ? args[topIdx + 1] : undefined;
+      const part = partIdx >= 0 && args[partIdx + 1] ? args[partIdx + 1] : (BASYS3_PART?.part || 'xc7a35tcpg236-1');
+      this.activeRun = 'synth_1';
+      this.print(`Command: synth_design ${top ? `-top ${top} ` : ''}-part ${part}`, 'info');
+      this.print(`[Synth 8-6157] Synthesizing design for Artix-7 target ${part}...`, 'info');
+      const out = await this._invokeHandler(
+        ['synth_design', 'onSynthDesign', 'runSynthesis', 'onRunSynthesis'],
+        { topModule: top, part, cmdLine: `synth_design ${ctx.rawArgs}`.trim() }
+      );
+      if (typeof out === 'string' && out) this.print(out, 'success');
+      else this.print(`synth_design completed successfully.`, 'success');
+      return out ?? 'synth_design: ok';
+    });
+
+    bind('opt_design', async (args, ctx) => {
+      const directiveIdx = args.findIndex((a) => a.toLowerCase() === '-directive');
+      const directive = directiveIdx >= 0 ? args[directiveIdx + 1] : 'Default';
+      this.activeRun = 'impl_1';
+      this.print(`INFO: [Vivado_Tcl 4-395] Running opt_design (-directive ${directive}) on xc7a35tcpg236-1...`, 'info');
+      const out = await this._invokeHandler(
+        ['opt_design', 'onOptDesign', 'onRunImplementation', 'runImplementation'],
+        { step: 'opt_design', directive, args, cmdLine: `opt_design ${ctx.rawArgs}`.trim() }
+      );
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      this.print(
+        `INFO: [Opt 31-138] Pushed 0 inverter(s) to 0 load pin(s). Active primitives: ${m.utilization.lut} LUTs, ${m.utilization.ff} FFs.\nopt_design completed successfully.`,
+        'success'
+      );
+      return out ?? 'opt_design: ok';
+    });
+
+    bind('place_design', async (args, ctx) => {
+      const directiveIdx = args.findIndex((a) => a.toLowerCase() === '-directive');
+      const directive = directiveIdx >= 0 ? args[directiveIdx + 1] : 'Default';
+      this.activeRun = 'impl_1';
+      this.print(`INFO: [Place 30-611] Running Artix-7 slice placer (-directive ${directive}) for xc7a35tcpg236-1...`, 'info');
+      const out = await this._invokeHandler(
+        ['place_design', 'onPlaceDesign', 'onRunImplementation', 'runImplementation'],
+        { step: 'place_design', directive, args, cmdLine: `place_design ${ctx.rawArgs}`.trim() }
+      );
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      this.print(
+        `INFO: [Place 30-746] Post-Placement WNS = ${m.timing.wns.toFixed(3)} ns, Est. Fmax = ${m.timing.fmaxMhz.toFixed(2)} MHz.\nplace_design completed successfully.`,
+        'success'
+      );
+      return out ?? 'place_design: ok';
+    });
+
+    bind('phys_opt_design', async (args, ctx) => {
+      const directiveIdx = args.findIndex((a) => a.toLowerCase() === '-directive');
+      const directive = directiveIdx >= 0 ? args[directiveIdx + 1] : 'Explore';
+      this.activeRun = 'impl_1';
+      this.print(`INFO: [Physopt 32-662] Running physical timing optimization (-directive ${directive})...`, 'info');
+      const out = await this._invokeHandler(
+        ['phys_opt_design', 'onPhysOptDesign'],
+        { step: 'phys_opt_design', directive, args, cmdLine: `phys_opt_design ${ctx.rawArgs}`.trim() }
+      );
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      this.print(
+        `INFO: [Physopt 32-619] Estimated Timing Summary | WNS=${m.timing.wns.toFixed(3)} ns | TNS=${m.timing.tns.toFixed(3)} ns | WHS=${m.timing.whs.toFixed(3)} ns.\nphys_opt_design completed successfully.`,
+        'success'
+      );
+      return out ?? 'phys_opt_design: ok';
+    });
+
+    bind('route_design', async (args, ctx) => {
+      const directiveIdx = args.findIndex((a) => a.toLowerCase() === '-directive');
+      const directive = directiveIdx >= 0 ? args[directiveIdx + 1] : 'Default';
+      this.activeRun = 'impl_1';
+      this.print(`INFO: [Route 35-254] Running Artix-7 interconnect router (-directive ${directive})...`, 'info');
+      const out = await this._invokeHandler(
+        ['route_design', 'onRouteDesign', 'onRunImplementation', 'runImplementation'],
+        { step: 'route_design', directive, args, cmdLine: `route_design ${ctx.rawArgs}`.trim() }
+      );
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      this.print(
+        `INFO: [Route 35-16] Router Completed Successfully — 0 Unrouted Nets | WNS=${m.timing.wns.toFixed(3)} ns | Fmax=${m.timing.fmaxMhz.toFixed(2)} MHz.`,
+        'success'
+      );
+      return out ?? 'route_design: ok';
+    });
+
+    bind('launch_runs', async (args, ctx) => {
+      const runName = (args.find((a) => !a.startsWith('-')) || 'synth_1').toLowerCase();
+      const toStepIdx = args.findIndex((a) => a.toLowerCase() === '-to_step');
+      const toStep = toStepIdx >= 0 ? String(args[toStepIdx + 1] || '').toLowerCase() : '';
+      const toBitstream = toStep === 'write_bitstream';
+      const cmdLine = `launch_runs ${ctx.rawArgs}`.trim();
+
+      if (runName === 'synth_1') {
+        this.activeRun = 'synth_1';
+        this.print(`[Vivado 12-4756] Launching synthesis run 'synth_1' on part xc7a35tcpg236-1...`, 'info');
+        const out = await this._invokeHandler(
+          ['launch_runs', 'synth_design', 'onSynthDesign', 'runSynthesis', 'onRunSynthesis'],
+          { run: 'synth_1', toStep: null, cmdLine }
+        );
+        this.print(`[Vivado 12-4757] Run 'synth_1' finished.`, 'success');
+        return out ?? 'synth_1: complete';
+      }
+      if (runName === 'impl_1') {
+        this.activeRun = 'impl_1';
+        if (toBitstream) {
+          this.print(`[Vivado 12-4756] Launching 'impl_1' through step 'write_bitstream'...`, 'info');
+          const out = await this._invokeHandler(
+            ['write_bitstream', 'onGenerateBitstream', 'generateBitstream', 'launch_runs', 'onRunImplementation', 'runImplementation'],
+            { run: 'impl_1', toStep: 'write_bitstream', cmdLine }
+          );
+          this.print(`[Vivado 12-1842] Bitstream generation completed for Digilent Basys 3 (xc7a35tcpg236-1).`, 'success');
+          return out ?? 'write_bitstream: complete';
+        }
+        this.print(`[Vivado 12-4756] Launching implementation run 'impl_1'...`, 'info');
+        const out = await this._invokeHandler(
+          ['onRunImplementation', 'runImplementation', 'launch_runs'],
+          { run: 'impl_1', toStep: 'route_design', cmdLine }
+        );
+        this.print(`[Vivado 12-4757] Implementation run 'impl_1' routed cleanly.`, 'success');
+        return out ?? 'impl_1: complete';
+      }
+      this.print(`ERROR: [Vivado 12-172] Unknown design run '${runName}'. Expected 'synth_1' or 'impl_1'.`, 'error');
+      return '';
+    });
+
+    bind('wait_on_run', async (args) => {
+      const runName = args[0] || this.activeRun || 'synth_1';
+      await this._invokeHandler(['wait_on_run', 'onWaitOnRun'], { run: runName });
+      this.print(`INFO: [Vivado 12-4757] wait_on_run '${runName}' completed cleanly (Status: 100% Complete).`, 'success');
+      return runName;
+    });
+
+    bind('open_run', async (args) => {
+      const runName = args.find((a) => !a.startsWith('-')) || this.activeRun || 'synth_1';
+      this.activeRun = runName;
+      await this._invokeHandler(['open_run', 'onOpenRun'], { run: runName });
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      this.print(
+        `INFO: [Designutils 20-3303] Opened design run '${runName}' — Top: ${m.topModule}, Part: ${m.part} (${m.utilization.lut} LUTs, ${m.utilization.ff} FFs).`,
+        'success'
+      );
+      return runName;
+    });
+
+    bind('write_bitstream', async (args, ctx) => {
+      this.print(`[Vivado 12-1841] Writing configuration bitstream for xc7a35tcpg236-1...`, 'info');
+      const out = await this._invokeHandler(
+        ['write_bitstream', 'onGenerateBitstream', 'generateBitstream'],
+        { args, cmdLine: `write_bitstream ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`[Vivado 12-1842] write_bitstream completed.`, 'success');
+      return out ?? 'write_bitstream: ok';
+    });
+
+    bind('reset_run', async (args, ctx) => {
+      const runName = args[0] || 'synth_1';
+      this.print(`[Vivado 12-1017] Resetting design run '${runName}'...`, 'info');
+      const out = await this._invokeHandler(
+        ['reset_run', 'onResetRun', 'resetRun'],
+        { run: runName, cmdLine: `reset_run ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`Run '${runName}' reset cleanly.`, 'success');
+      return out ?? `${runName}: reset`;
+    });
+
+    bind('launch_simulation', async (args, ctx) => {
+      this.print(`[USF-XSim-2] Launching IEEE-1364 Behavioral Simulation...`, 'info');
+      const out = await this._invokeHandler(
+        ['launch_simulation', 'run', 'onRunSimulation', 'runSimulation'],
+        { mode: 'launch', args, cmdLine: `launch_simulation ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`[USF-XSim-96] Simulation run finished.`, 'success');
+      return out ?? 'simulation: ok';
+    });
+
+    bind('run', async (args, ctx) => {
+      const mode = args[0] || 'all';
+      if (!/^(all|\d+)/i.test(mode)) {
+        this.print(`ERROR: [USF-XSim-62] Expected 'run all' or 'run <time> ns'.`, 'error');
+        return '';
+      }
+      this.print(`[USF-XSim-2] Running Behavioral Simulation (${args.join(' ') || 'all'})...`, 'info');
+      const out = await this._invokeHandler(
+        ['run', 'launch_simulation', 'onRunSimulation', 'runSimulation'],
+        { mode, args, cmdLine: `run ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`[USF-XSim-96] Simulation run finished.`, 'success');
+      return out ?? 'simulation: ok';
+    });
+
+    bind('restart', async (args, ctx) => {
+      await this._invokeHandler(['restart', 'onRestartSimulation'], { args, cmdLine: `restart ${ctx.rawArgs}`.trim() });
+      this.print(`INFO: [Simulator 45-101] Simulation time reset to 0 ns.`, 'info');
+      return '0 ns';
+    });
+
+    bind('add_force', async (args, ctx) => {
+      const sig = args[0] || '';
+      if (!sig) {
+        this.print(`ERROR: [Simulator 45-102] Usage: add_force {<signal>} [-radix hex|bin|dec] {<value>}`, 'error');
+        return '';
+      }
+      await this._invokeHandler(['add_force', 'onAddForce'], { signal: sig, args, cmdLine: `add_force ${ctx.rawArgs}`.trim() });
+      this.print(`INFO: [Simulator 45-102] Applied signal force: add_force ${args.join(' ')}`, 'success');
+      return sig;
+    });
+
+    bind('read_verilog', async (args) => {
+      const file = args[args.length - 1] || '';
+      if (!file) {
+        this.print(`ERROR: [Vivado 12-172] Usage: read_verilog <file.v>`, 'error');
+        return '';
+      }
+      const content = await this._readProjectOrExternalFile(file);
+      await this._invokeHandler(['read_verilog', 'onReadVerilog'], { file, content });
+      if (content != null) {
+        const lines = content.split(/\r?\n/).length;
+        this.print(`INFO: [Synth 8-6157] Read Verilog source '${file}' (${lines} lines).`, 'success');
+      } else {
+        this.print(`INFO: [Synth 8-6157] Registered Verilog source '${file}'.`, 'info');
+      }
+      return file;
+    });
+
+    bind('read_xdc', async (args, ctx) => {
+      const file = args[args.length - 1] || '';
+      if (!file) {
+        this.print(`ERROR: [Vivado 12-172] Usage: read_xdc <file.xdc>`, 'error');
+        return '';
+      }
+      const content = await this._readProjectOrExternalFile(file);
+      await this._invokeHandler(['read_xdc', 'onReadXdc'], { file, content });
+      if (typeof content === 'string') {
+        this.print(`INFO: [Constraints 18-483] Parsing XDC constraints from '${file}'...`, 'info');
+        await this.interpreter.evalScript(content, { depth: (ctx.depth || 0) + 1 });
+        this.print(`INFO: [Constraints 18-484] Finished applying constraints from '${file}'.`, 'success');
+      } else {
+        this.print(`WARNING: [Constraints 18-5210] XDC file '${file}' not found in project sources.`, 'warn');
+      }
+      return file;
+    });
+
+    bind('open_hw_manager', async (args, ctx) => {
+      this.print(`[Labtools 27-2285] Opening Vivado Virtual Hardware Manager...`, 'info');
+      const out = await this._invokeHandler(
+        ['open_hw_manager', 'onOpenHwManager', 'openHwManager'],
+        { cmdLine: `open_hw_manager ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`Virtual Digilent Basys 3 Hardware Manager ready.`, 'success');
+      return out ?? 'hw_manager: open';
+    });
+
+    bind('connect_hw_server', async (args, ctx) => {
+      this.hwConnected = true;
+      const msg = `INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121\nINFO: [Labtools 27-2222] Connected to Virtual JTAG Server (Digilent USB-JTAG Cable 210183B3A).`;
+      await this._invokeHandler(['connect_hw_server', 'onConnectHwServer'], { cmdLine: `connect_hw_server ${ctx.rawArgs}`.trim() });
+      this.print(msg, 'success');
+      return 'localhost:3121';
+    });
+
+    bind('open_hw_target', async (args, ctx) => {
+      this.hwConnected = true;
+      this.hwTargetOpened = true;
+      const msg = `INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Digilent/210183B3A\nINFO: [Labtools 27-1434] Device xc7a35t_0 (JTAG IDCODE 0x0362D093) detected on Digilent Basys 3.`;
+      await this._invokeHandler(['open_hw_target', 'onOpenHwTarget'], { cmdLine: `open_hw_target ${ctx.rawArgs}`.trim() });
+      this.print(msg, 'success');
+      return 'xc7a35t_0';
+    });
+
+    bind('program_hw_devices', async (args, ctx) => {
+      this.hwConnected = true;
+      this.hwTargetOpened = true;
+      this.print(`INFO: [Labtools 27-3164] Programming device xc7a35t_0 (Digilent Basys 3)...`, 'info');
+      const out = await this._invokeHandler(
+        ['program_hw_devices', 'onProgramDevice', 'programDevice', 'onGenerateBitstream', 'onOpenHwManager'],
+        { device: 'xc7a35t_0', cmdLine: `program_hw_devices ${ctx.rawArgs}`.trim() }
+      );
+      this.print(`INFO: [Labtools 27-3166] End of startup status: HIGH (DONE LED = ON). Basys 3 running @ 100.000 MHz!`, 'success');
+      return out ?? 'xc7a35t_0: programmed';
+    });
+
+    bind('refresh_hw_device', async (args, ctx) => {
+      this.hwConnected = true;
+      this.hwTargetOpened = true;
+      await this._invokeHandler(['refresh_hw_device', 'onRefreshHwDevice'], { device: args[0] || 'xc7a35t_0', cmdLine: `refresh_hw_device ${ctx.rawArgs}`.trim() });
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const msg = `INFO: [Labtools 27-2302] Device xc7a35t_0 (JTAG IDCODE 0x0362D093) refreshed | DONE=1 | VCCINT=1.002V | Temp=${m.power.junctionTempC.toFixed(1)} °C.`;
+      this.print(msg, 'success');
+      return 'xc7a35t_0';
+    });
+
+    bind('run_hw_ila', async (args, ctx) => {
+      const ilaName = args.find((a) => !a.startsWith('-')) || 'hw_ila_1';
+      await this._invokeHandler(['run_hw_ila', 'onRunHwIla'], { ila: ilaName, args, cmdLine: `run_hw_ila ${ctx.rawArgs}`.trim() });
+      const msg = `INFO: [Labtools 27-1964] Virtual ILA core '${ilaName}' armed on xc7a35t_0 @ 100.000 MHz.\nINFO: [Labtools 27-1965] Trigger captured (1024 samples uploaded to Waveform Viewer).`;
+      this.print(msg, 'success');
+      return ilaName;
+    });
+
+    bind('report_utilization', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const u = m.utilization;
+      const row = (name, used, avail) => {
+        const pct = avail > 0 ? ((used / avail) * 100).toFixed(2) : '0.00';
+        return `| ${name.padEnd(28)} | ${String(used).padStart(7)} | ${String(avail).padStart(9)} | ${pct.padStart(7)}% |`;
+      };
+      const sep = '+------------------------------+---------+-----------+----------+';
+      const table = [
+        `Copyright 1986-2025 AMD, Inc. All Rights Reserved.`,
+        `-----------------------------------------------------------------------------------------`,
+        `| Tool Version : Vivado v.2025.2 Web Edition                                            |`,
+        `| Design       : ${m.topModule.padEnd(24)} Part : ${m.part.padEnd(31)} |`,
+        `-----------------------------------------------------------------------------------------`,
+        `1. Summary Utilization (${m.part})`,
+        sep,
+        '| Site Type                    |    Used | Available |    Util% |',
+        sep,
+        row('Slice LUTs', u.lut, u.maxLut),
+        row('Slice Registers (Flip-Flops)', u.ff, u.maxFf),
+        row('CARRY4 Fast Carry Chains', u.carry4, u.maxCarry4),
+        row('F7/F8 Muxes (MUXF7/MUXF8)', u.muxf7 + u.muxf8, u.maxMux),
+        row('Block RAM Tile (RAMB36/18)', u.bram, u.maxBram),
+        row('DSP Slices (DSP48E1)', u.dsp, u.maxDsp),
+        row('Bonded IOB', u.iob, u.maxIo),
+        row('Global Clock Buffers (BUFG)', u.bufg, u.maxBufg),
+        sep,
+      ].join('\n');
+      this.print(table, 'table');
+      return table;
+    });
+
+    bind('report_timing_summary', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const t = m.timing;
+      const statusStr = t.wns >= 0 && t.whs >= 0
+        ? 'All user specified timing constraints are met.'
+        : 'TIMING VIOLATION: One or more timing constraints are NOT met!';
+      const table = [
+        `Timing Summary Report — Part: ${m.part} (Speed Grade -1)`,
+        `Clock Domain: sys_clk_pin (Pin W5) | Target: ${t.targetClockMhz.toFixed(3)} MHz (${t.periodNs.toFixed(3)} ns)`,
+        `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
+        `|     WNS (ns) |     TNS (ns) |     WHS (ns) |     THS (ns) |  Est. Fmax(MHz) | Logic Levels |`,
+        `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
+        `| ${t.wns.toFixed(3).padStart(12)} | ${t.tns.toFixed(3).padStart(12)} | ${t.whs.toFixed(3).padStart(12)} | ${t.ths.toFixed(3).padStart(12)} | ${t.fmaxMhz.toFixed(2).padStart(15)} | ${String(t.logicLevels).padStart(12)} |`,
+        `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
+        statusStr,
+      ].join('\n');
+      this.print(table, t.wns >= 0 ? 'table' : 'warn');
+      return table;
+    });
+
+    bind('report_methodology', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const clocks = this._getAllClocksMeta();
+      const findings = [];
+
+      const hasInputDelay = this.timingConstraints.some((c) => c.type === 'set_input_delay');
+      const hasOutputDelay = this.timingConstraints.some((c) => c.type === 'set_output_delay');
+      const hasClock = clocks.length > 0;
+
+      if (!hasClock && m.utilization.ff > 0) {
+        findings.push({ rule: 'TIMING-17', sev: 'Critical Warning', count: 1, desc: 'Non-clocked sequential cell(s) detected (missing create_clock).' });
+      }
+      if (!hasInputDelay || !hasOutputDelay) {
+        findings.push({ rule: 'TIMING-18', sev: 'Warning', count: 1, desc: 'Missing input or output delay constraint relative to primary clock.' });
+      }
+      for (const item of m.drc) {
+        findings.push({
+          rule: item.id || 'METH-1',
+          sev: item.severity || 'Warning',
+          count: 1,
+          desc: item.message,
+        });
+      }
+
+      const sep = '+------------+------------------+-------+--------------------------------------------------------------+';
+      const lines = [
+        `Vivado Methodology Report — Design: ${m.topModule} | Part: ${m.part}`,
+        sep,
+        '| Rule       | Severity         | Count | Description                                                  |',
+        sep,
+      ];
+      if (findings.length === 0) {
+        lines.push(`| PASS       | Info             |     0 | 0 Methodology violations detected.                           |`);
+      } else {
+        for (const f of findings) {
+          lines.push(
+            `| ${String(f.rule).slice(0, 10).padEnd(10)} | ${String(f.sev).slice(0, 16).padEnd(16)} | ${String(f.count).padStart(5)} | ${String(f.desc).slice(0, 60).padEnd(60)} |`
+          );
+        }
+      }
+      lines.push(sep);
+      const out = lines.join('\n');
+      this.print(out, findings.some((f) => /error|critical/i.test(f.sev)) ? 'warn' : 'table');
+      return out;
+    });
+
+    bind('report_clock_interaction', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const clocks = this._getAllClocksMeta();
+      const sep = '+--------------------+--------------------+------------+--------------+------------------------+';
+      const lines = [
+        `Clock Interaction Report — Design: ${m.topModule} | Part: ${m.part}`,
+        sep,
+        '| Source Clock       | Destination Clock  | WNS (ns)   | Period (ns)  | Path Classification    |',
+        sep,
+      ];
+      for (const src of clocks) {
+        for (const dst of clocks) {
+          const same = src.name === dst.name;
+          const isAsync = !same && this.timingConstraints.some((c) => c.type === 'set_clock_groups' || c.type === 'set_false_path');
+          const cls = same
+            ? 'Timed (Intra-Clock)'
+            : isAsync
+              ? 'User Ignored (Async)'
+              : 'Timed (Inter-Clock)';
+          const wnsVal = same ? m.timing.wns.toFixed(3) : isAsync ? 'N/A' : Math.min(src.periodNs, dst.periodNs).toFixed(3);
+          lines.push(
+            `| ${src.name.slice(0, 18).padEnd(18)} | ${dst.name.slice(0, 18).padEnd(18)} | ${String(wnsVal).padStart(10)} | ${dst.periodNs.toFixed(3).padStart(12)} | ${cls.padEnd(22)} |`
+          );
+        }
+      }
+      lines.push(sep);
+      const out = lines.join('\n');
+      this.print(out, 'table');
+      return out;
+    });
+
+    bind('report_drc', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const lines = [
+        `DRC Report — Target: ${m.part} (${m.drc.length} finding(s))`,
+        `--------------------------------------------------------------------------------`,
+      ];
+      if (m.drc.length === 0) {
+        lines.push(`INFO: [Vivado_Tcl 4-198] DRC finished with 0 Errors, 0 Warnings.`);
+      } else {
+        for (const item of m.drc) {
+          lines.push(`${(item.severity || 'WARNING').padEnd(16)} [${item.id || 'DRC-1'}] ${item.message}`);
+        }
+      }
+      const out = lines.join('\n');
+      this.print(out, m.drc.some((d) => d.severity === 'ERROR') ? 'warn' : 'table');
+      return out;
+    });
+
+    bind('report_power', () => {
+      const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
+      const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
+      const p = m.power;
+      const out = [
+        `Power Analysis Report — Part: ${m.part} (Package cpg236)`,
+        `+------------------------------------+--------------+`,
+        `| On-Chip Power Component            |    Power (W) |`,
+        `+------------------------------------+--------------+`,
+        `| Total On-Chip Power                | ${p.totalW.toFixed(3).padStart(10)} W |`,
+        `|   Dynamic Power                    | ${p.dynamicW.toFixed(3).padStart(10)} W |`,
+        `|     Clocks                         | ${p.clocksW.toFixed(4).padStart(10)} W |`,
+        `|     Slice Logic                    | ${p.logicW.toFixed(4).padStart(10)} W |`,
+        `|     Signals & Interconnect         | ${p.signalsW.toFixed(4).padStart(10)} W |`,
+        `|     BRAM / DSP                     | ${p.bramDspW.toFixed(4).padStart(10)} W |`,
+        `|     I/O (LVCMOS33)                 | ${p.ioW.toFixed(4).padStart(10)} W |`,
+        `|   Device Static Power (Artix-7)    | ${p.staticW.toFixed(3).padStart(10)} W |`,
+        `| Junction Temperature Estimate      | ${p.junctionTempC.toFixed(1).padStart(9)} °C |`,
+        `+------------------------------------+--------------+`,
+      ].join('\n');
+      this.print(out, 'table');
+      return out;
+    });
+
+    bind('get_ports', async (args, ctx) => {
+      const customFn = this.commandHandlers?.get_ports;
+      if (typeof customFn === 'function') {
+        const customRes = await customFn(args);
+        if (!ctx.isSubcommand) {
+          const formatted = Array.isArray(customRes) ? customRes.join(' ') : String(customRes ?? '');
+          this.print(formatted || '(empty list)', 'info');
+        }
+        return customRes;
+      }
+
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const items = this._getScalarPortsInfo().map((s) => s.portBit);
+      let filtered = items.filter((it) => regex.test(it));
+
+      // Allow pre-synthesis exact port specification inside [get_ports clk] for set_property / create_clock
+      if (filtered.length === 0 && ctx.isSubcommand && rawPattern && !/[*?]/.test(rawPattern)) {
+        filtered = [rawPattern];
+      }
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching ports)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('get_cells', async (args, ctx) => {
+      const customFn = this.commandHandlers?.get_cells;
+      if (typeof customFn === 'function') {
+        const customRes = await customFn(args);
+        if (!ctx.isSubcommand) {
+          this.print(Array.isArray(customRes) ? customRes.join(' ') || '(empty list)' : String(customRes ?? ''), 'info');
+        }
+        return customRes;
+      }
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const mod = this._getActiveNetlistModule();
+      const items = mod?.cells ? Object.keys(mod.cells).map((k) => k.replace(/^\\/, '')) : [];
+      const filtered = items.filter((it) => regex.test(it));
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching cells)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('get_nets', async (args, ctx) => {
+      const customFn = this.commandHandlers?.get_nets;
+      if (typeof customFn === 'function') {
+        const customRes = await customFn(args);
+        if (!ctx.isSubcommand) {
+          this.print(Array.isArray(customRes) ? customRes.join(' ') || '(empty list)' : String(customRes ?? ''), 'info');
+        }
+        return customRes;
+      }
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const mod = this._getActiveNetlistModule();
+      const items = mod?.netnames ? Object.keys(mod.netnames).map((k) => k.replace(/^\\/, '')) : [];
+      const filtered = items.filter((it) => regex.test(it));
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching nets)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('get_pins', async (args, ctx) => {
+      const customFn = this.commandHandlers?.get_pins;
+      if (typeof customFn === 'function') {
+        const customRes = await customFn(args);
+        if (!ctx.isSubcommand) {
+          this.print(Array.isArray(customRes) ? customRes.join(' ') || '(empty list)' : String(customRes ?? ''), 'info');
+        }
+        return customRes;
+      }
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const mod = this._getActiveNetlistModule();
+      const pins = [];
+      if (mod?.cells) {
+        for (const [cellKey, cell] of Object.entries(mod.cells)) {
+          const cleanCell = cellKey.replace(/^\\/, '');
+          const conns = cell?.connections || cell?.port_directions || {};
+          for (const pinName of Object.keys(conns)) {
+            pins.push(`${cleanCell}/${pinName}`);
+          }
+        }
+      }
+      const filtered = pins.filter((p) => regex.test(p));
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching pins)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('get_clocks', (args, ctx) => {
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const filtered = this._getAllClocksMeta()
+        .map((c) => c.name)
+        .filter((name) => regex.test(name));
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching clocks)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('all_inputs', (_args, ctx) => {
+      const inputs = this._getScalarPortsInfo()
+        .filter((s) => s.direction === 'IN' || s.direction === 'INOUT')
+        .map((s) => s.portBit);
+      if (!ctx.isSubcommand) {
+        this.print(inputs.length > 0 ? inputs.join(' ') : '(no input ports)', 'info');
+      }
+      return inputs;
+    });
+
+    bind('all_outputs', (_args, ctx) => {
+      const outputs = this._getScalarPortsInfo()
+        .filter((s) => s.direction === 'OUT' || s.direction === 'INOUT')
+        .map((s) => s.portBit);
+      if (!ctx.isSubcommand) {
+        this.print(outputs.length > 0 ? outputs.join(' ') : '(no output ports)', 'info');
+      }
+      return outputs;
+    });
+
+    bind('all_registers', (_args, ctx) => {
+      const mod = this._getActiveNetlistModule();
+      const regs = [];
+      if (mod?.cells) {
+        for (const [cellKey, cell] of Object.entries(mod.cells)) {
+          const ctype = String(cell?.type || '').replace(/^\\/, '');
+          if (/^(FD[RSCP]E|LDCE|\$dff|\$sdff|\$adff|\$dffe)/i.test(ctype)) {
+            regs.push(cellKey.replace(/^\\/, ''));
+          }
+        }
+      }
+      if (!ctx.isSubcommand) {
+        this.print(regs.length > 0 ? regs.join(' ') : '(no registers found)', 'info');
+      }
+      return regs;
+    });
+
+    bind('current_design', (_args, ctx) => {
+      const { synthesisResult, state } = this._resolveDesignState();
+      const name = synthesisResult?.topModule || state?.project?.topModule || this.activeRun || 'synth_1';
+      if (!ctx.isSubcommand) this.print(name, 'info');
+      return name;
+    });
+
+    bind('current_project', (_args, ctx) => {
+      const { state } = this._resolveDesignState();
+      const name = state?.project?.name || 'webverilog_basys3';
+      if (!ctx.isSubcommand) this.print(name, 'info');
+      return name;
+    });
+
+    bind('get_files', (args, ctx) => {
+      const { state } = this._resolveDesignState();
+      const rawPattern = this._extractPatternArg(args, '*');
+      const regex = tclGlobToRegExp(rawPattern, true);
+      const files = Array.isArray(state?.project?.files)
+        ? state.project.files.map((f) => String(f?.path || '')).filter(Boolean)
+        : [];
+      const filtered = files.filter((fp) => regex.test(fp) || regex.test(fp.split('/').pop() || ''));
+      if (!ctx.isSubcommand) {
+        this.print(filtered.length > 0 ? filtered.join(' ') : '(no matching files)', 'info');
+      }
+      return filtered;
+    });
+
+    bind('create_clock', async (args) => {
+      let name = 'sys_clk_pin';
+      let periodNs = 10.0;
+      let targetPort = 'clk';
+
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === '-name' && i + 1 < args.length) { name = args[++i]; }
+        else if (a === '-period' && i + 1 < args.length) { periodNs = Number(args[++i]) || 10.0; }
+        else if (a === '-waveform' && i + 1 < args.length) { i++; }
+        else if (a === '-add') { /* flag */ }
+        else if (!a.startsWith('-')) {
+          const ports = parseTclList(a);
+          if (ports[0]) targetPort = ports[0];
+        }
+      }
+
+      const clkSpec = { name, periodNs, port: targetPort, source: targetPort, generated: false };
+      this.customClocks = [...this.customClocks.filter((c) => c.name !== name), clkSpec];
+
+      const { xdcText } = this._resolveDesignState();
+      let parsed = { ports: {}, clocks: [] };
+      try {
+        parsed = parseXdc(xdcText) || parsed;
+      } catch {
+        parsed = { ports: {}, clocks: [] };
+      }
+      const clocks = Array.isArray(parsed.clocks) ? parsed.clocks.filter((c) => c.name !== name) : [];
+      clocks.push({ name, periodNs, port: targetPort });
+      const updatedXdc = buildCleanXdcFallback(parsed.ports || {}, clocks);
+      await this._invokeHandler(['onUpdateXdc', 'updateXdc'], updatedXdc);
+
+      const freqMhz = (1000 / Math.max(0.001, periodNs)).toFixed(3);
+      this.print(
+        `INFO: [Constraints 18-5210] Created clock '${name}' on port '${targetPort}' (Period: ${periodNs.toFixed(3)} ns / ${freqMhz} MHz).`,
+        'success'
+      );
+      return name;
+    });
+
+    bind('create_generated_clock', (args) => {
+      let name = 'gen_clk';
+      let source = 'sys_clk_pin';
+      let divBy = 1;
+      let mulBy = 1;
+      let target = '';
+
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === '-name' && i + 1 < args.length) name = args[++i];
+        else if (a === '-source' && i + 1 < args.length) source = args[++i];
+        else if (a === '-divide_by' && i + 1 < args.length) divBy = Math.max(1, Number(args[++i]) || 1);
+        else if (a === '-multiply_by' && i + 1 < args.length) mulBy = Math.max(1, Number(args[++i]) || 1);
+        else if (!a.startsWith('-')) target = a;
+      }
+
+      const parent = this._getAllClocksMeta().find((c) => c.name === source || c.port === source);
+      const periodNs = ((parent?.periodNs || 10.0) * divBy) / mulBy;
+      const clkSpec = { name, periodNs, port: target || source, source, generated: true };
+      this.customClocks = [...this.customClocks.filter((c) => c.name !== name), clkSpec];
+
+      this.print(
+        `INFO: [Constraints 18-5210] Created generated clock '${name}' from '${source}' (Period: ${periodNs.toFixed(3)} ns).`,
+        'success'
+      );
+      return name;
+    });
+
+    for (const timingCmd of ['set_false_path', 'set_input_delay', 'set_output_delay', 'set_multicycle_path', 'set_clock_groups']) {
+      bind(timingCmd, (args) => {
+        const entry = { type: timingCmd, args: [...args], text: `${timingCmd} ${args.join(' ')}`.trim() };
+        this.timingConstraints.push(entry);
+        this.print(`INFO: [Constraints 18-5210] Applied timing constraint: ${entry.text}`, 'info');
+        return entry.text;
+      });
+    }
+
+    bind('set_property', async (args) => {
+      // Supports:
+      //   set_property PACKAGE_PIN V17 [get_ports {sw[0]}]
+      //   set_property IOSTANDARD LVCMOS33 [get_ports clk]
+      //   set_property -dict { PACKAGE_PIN V17 IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
+      //   set_property CFGBVS VCCO [current_design]
+      //   foreach p [get_ports {led*}] { set_property IOSTANDARD LVCMOS33 $p }
+      if (args.length < 3) {
+        this.print(`ERROR: [Common 17-165] Usage: set_property PACKAGE_PIN <pin> [get_ports <port>]`, 'error');
+        return '';
+      }
+
+      let newPin = null;
+      let newStd = null;
+      let targetArg = '';
+      let extraProp = null;
+      let extraVal = null;
+
+      if (args[0].toLowerCase() === '-dict') {
+        const dictTokens = parseTclList(args[1]);
+        targetArg = args[2];
+        for (let k = 0; k + 1 < dictTokens.length; k += 2) {
+          const pName = dictTokens[k].toUpperCase();
+          const pVal = dictTokens[k + 1].toUpperCase();
+          if (pName === 'PACKAGE_PIN') newPin = pVal;
+          else if (pName === 'IOSTANDARD') newStd = pVal;
+          else {
+            extraProp = pName;
+            extraVal = pVal;
+          }
+        }
+      } else {
+        const propName = String(args[0] || '').toUpperCase();
+        const propVal = String(args[1] || '').toUpperCase();
+        targetArg = args[2];
+        if (propName === 'PACKAGE_PIN') newPin = propVal;
+        else if (propName === 'IOSTANDARD') newStd = propVal;
+        else {
+          extraProp = propName;
+          extraVal = propVal;
+        }
+      }
+
+      const targetPorts = parseTclList(targetArg).filter(Boolean);
+      if (targetPorts.length === 0) {
+        this.print(`ERROR: [Common 17-165] No target objects specified for set_property.`, 'error');
+        return '';
+      }
+
+      if (extraProp && !newPin && !newStd) {
+        const level = extraProp === 'CFGBVS' || extraProp === 'CONFIG_VOLTAGE' ? 'info' : 'warn';
+        this.print(
+          `${level === 'info' ? 'INFO' : 'WARNING'}: [Vivado 12-584] Property '${extraProp}=${extraVal}' acknowledged on '${targetPorts.join(' ')}'.`,
+          level
+        );
+        return extraVal;
+      }
+
+      if (newPin && !lookupBasys3Pin(newPin)) {
+        this.print(
+          `WARNING: [DRC B3IO-1] Pin '${newPin}' is not a standard Digilent Basys 3 user peripheral pin.`,
+          'warn'
+        );
+      }
+
+      const { xdcText } = this._resolveDesignState();
+      let parsed = { ports: {}, clocks: [] };
+      try {
+        parsed = parseXdc(xdcText) || parsed;
+      } catch {
+        parsed = { ports: {}, clocks: [] };
+      }
+
+      for (const targetPort of targetPorts) {
+        const cur = parsed.ports[targetPort] || { pin: '', iostandard: 'LVCMOS33' };
+        parsed.ports[targetPort] = {
+          ...cur,
+          pin: newPin ?? cur.pin,
+          iostandard: newStd ?? cur.iostandard ?? 'LVCMOS33',
+        };
+      }
+
+      const updatedXdc = buildCleanXdcFallback(parsed.ports, parsed.clocks);
+      await this._invokeHandler(
+        ['onUpdateXdc', 'updateXdc', 'set_property', 'onSetProperty'],
+        updatedXdc
+      );
+      if (typeof this.commandHandlers?.onSetPortProperty === 'function') {
+        for (const targetPort of targetPorts) {
+          await this.commandHandlers.onSetPortProperty({
+            port: targetPort,
+            pin: newPin,
+            iostandard: newStd,
+            xdcText: updatedXdc,
+          });
+        }
+      }
+
+      const summary = targetPorts
+        .map((tp) => `${tp} -> ${parsed.ports[tp].pin ? `PACKAGE_PIN=${parsed.ports[tp].pin} ` : ''}IOSTANDARD=${parsed.ports[tp].iostandard}`)
+        .join(', ');
+      this.print(`Updated basys3.xdc: ${summary}`, 'success');
+      return updatedXdc;
+    });
+
+    return handlers;
+  }
+
+  async runScript(scriptText, label = 'script.tcl') {
+    const raw = String(scriptText ?? '');
+    const lineCount = raw.split(/\r?\n/).length;
+    this.print(`# Executing Tcl script '${label}' (${lineCount} lines)...`, 'cmd');
+    try {
+      const result = await this.interpreter.evalScript(raw);
+      this.print(`# Finished Tcl script '${label}'.`, 'success');
+      return result;
+    } catch (err) {
+      const msg = `ERROR: [Vivado_Tcl 4-512] ${err?.message || String(err)}`;
+      this.print(msg, 'error');
+      return null;
+    }
+  }
+
   async execute(cmdLine) {
     const trimmed = String(cmdLine ?? '').trim();
     if (!trimmed) return '';
@@ -2329,397 +3477,18 @@ export class VivadoTclConsole {
     this.historyIndex = -1;
     this.draftInput = '';
 
-    this.print(`Vivado% ${trimmed}`, 'cmd');
+    const isMultiLine = trimmed.includes('\n');
+    this.print(isMultiLine ? `Vivado% <script (${trimmed.split(/\r?\n/).length} lines)>` : `Vivado% ${trimmed}`, 'cmd');
 
-    if (trimmed.startsWith('#')) return '';
+    if (!isMultiLine && trimmed.startsWith('#')) return '';
 
-    const tokens = trimmed.match(/\{[^}]*\}|\[[^\]]*\]|"[^"]*"|\S+/g) || [];
-    const cmd = (tokens[0] || '').toLowerCase();
-    const argsStr = trimmed.slice(tokens[0]?.length || 0).trim();
-
+    const printsBefore = this._printCount;
     try {
-      switch (cmd) {
-        case 'clear':
-        case 'cls': {
-          this.clear();
-          return '';
-        }
-
-        case 'help': {
-          const helpTable = [
-            'Vivado 2025.2 Web Tcl Command Reference (xc7a35tcpg236-1 / Digilent Basys 3):',
-            '  Synthesis & Implementation:',
-            '    synth_design [-top <module>] [-part xc7a35tcpg236-1]   Run Yosys Artix-7 XC7 synthesis',
-            '    launch_runs synth_1                                    Launch synthesis run synth_1',
-            '    launch_runs impl_1 [-to_step write_bitstream]          Run implementation & optional bitstream',
-            '    reset_run synth_1                                      Reset synthesis & implementation runs',
-            '  Simulation & Virtual Hardware Manager:',
-            '    launch_simulation                                      Compile & run behavioral testbench',
-            '    run all                                                Execute simulation until completion',
-            '    open_hw_manager / connect_hw_server / open_hw_target   Connect Virtual Basys 3 JTAG Target',
-            '    program_hw_devices                                     Program synthesized bitfile onto Basys 3',
-            '  Engineering Reports:',
-            '    report_utilization                                     Print ASCII Artix-7 utilization table',
-            '    report_timing_summary                                  Print ASCII STA WNS/TNS/Fmax report',
-            '    report_drc                                             Print ASCII DRC check summary',
-            '    report_power                                           Print on-chip dynamic/static power report',
-            '  Netlist Queries & Constraints:',
-            '    get_ports [<pattern>] / get_cells / get_nets           Query active netlist objects',
-            '    set_property PACKAGE_PIN <pin> [get_ports <port>]      Assign Basys 3 pin & update basys3.xdc',
-            '    set_property IOSTANDARD LVCMOS33 [get_ports <port>]    Assign I/O standard & update basys3.xdc',
-            '    clear                                                  Clear Tcl console output',
-          ].join('\n');
-          this.print(helpTable, 'info');
-          return helpTable;
-        }
-
-        case 'synth_design': {
-          const topMatch = argsStr.match(/-top\s+(\S+)/i);
-          const partMatch = argsStr.match(/-part\s+(\S+)/i);
-          const part = partMatch ? partMatch[1] : (BASYS3_PART?.part || 'xc7a35tcpg236-1');
-          const top = topMatch ? topMatch[1] : undefined;
-          this.print(`Command: synth_design ${top ? `-top ${top} ` : ''}-part ${part}`, 'info');
-          this.print(`[Synth 8-6157] Synthesizing design for Artix-7 target ${part}...`, 'info');
-          const out = await this._invokeHandler(
-            ['synth_design', 'onSynthDesign', 'runSynthesis', 'onRunSynthesis'],
-            { topModule: top, part, cmdLine: trimmed }
-          );
-          if (typeof out === 'string' && out) this.print(out, 'success');
-          else this.print(`synth_design completed successfully.`, 'success');
-          return out ?? 'synth_design: ok';
-        }
-
-        case 'launch_runs': {
-          const runName = (tokens[1] || 'synth_1').toLowerCase();
-          const toBitstream = /-to_step\s+write_bitstream/i.test(argsStr);
-          if (runName === 'synth_1') {
-            this.print(`[Vivado 12-4756] Launching synthesis run 'synth_1' on part xc7a35tcpg236-1...`, 'info');
-            const out = await this._invokeHandler(
-              ['launch_runs', 'synth_design', 'onSynthDesign', 'runSynthesis', 'onRunSynthesis'],
-              { run: 'synth_1', toStep: null, cmdLine: trimmed }
-            );
-            this.print(`[Vivado 12-4757] Run 'synth_1' finished.`, 'success');
-            return out ?? 'synth_1: complete';
-          }
-          if (runName === 'impl_1') {
-            if (toBitstream) {
-              this.print(`[Vivado 12-4756] Launching 'impl_1' through step 'write_bitstream'...`, 'info');
-              const out = await this._invokeHandler(
-                ['write_bitstream', 'onGenerateBitstream', 'generateBitstream', 'launch_runs', 'onRunImplementation', 'runImplementation'],
-                { run: 'impl_1', toStep: 'write_bitstream', cmdLine: trimmed }
-              );
-              this.print(`[Vivado 12-1842] Bitstream generation completed for Digilent Basys 3 (xc7a35tcpg236-1).`, 'success');
-              return out ?? 'write_bitstream: complete';
-            }
-            this.print(`[Vivado 12-4756] Launching implementation run 'impl_1'...`, 'info');
-            const out = await this._invokeHandler(
-              ['onRunImplementation', 'runImplementation', 'launch_runs'],
-              { run: 'impl_1', toStep: 'route_design', cmdLine: trimmed }
-            );
-            this.print(`[Vivado 12-4757] Implementation run 'impl_1' routed cleanly.`, 'success');
-            return out ?? 'impl_1: complete';
-          }
-          this.print(`ERROR: [Vivado 12-172] Unknown design run '${tokens[1]}'. Expected 'synth_1' or 'impl_1'.`, 'error');
-          return null;
-        }
-
-        case 'write_bitstream': {
-          this.print(`[Vivado 12-1841] Writing configuration bitstream for xc7a35tcpg236-1...`, 'info');
-          const out = await this._invokeHandler(
-            ['write_bitstream', 'onGenerateBitstream', 'generateBitstream'],
-            { cmdLine: trimmed }
-          );
-          this.print(`[Vivado 12-1842] write_bitstream completed.`, 'success');
-          return out ?? 'write_bitstream: ok';
-        }
-
-        case 'launch_simulation':
-        case 'run': {
-          if (cmd === 'run' && !/^(all|\d+)/i.test(tokens[1] || 'all')) {
-            this.print(`ERROR: [USF-XSim-62] Expected 'run all' or 'run <time> ns'.`, 'error');
-            return null;
-          }
-          this.print(`[USF-XSim-2] Launching IEEE-1364 Behavioral Simulation...`, 'info');
-          const out = await this._invokeHandler(
-            ['launch_simulation', 'run', 'onRunSimulation', 'runSimulation'],
-            { mode: cmd === 'run' ? (tokens[1] || 'all') : 'launch', cmdLine: trimmed }
-          );
-          this.print(`[USF-XSim-96] Simulation run finished.`, 'success');
-          return out ?? 'simulation: ok';
-        }
-
-        case 'open_hw_manager': {
-          this.print(`[Labtools 27-2285] Opening Vivado Virtual Hardware Manager...`, 'info');
-          const out = await this._invokeHandler(
-            ['open_hw_manager', 'onOpenHwManager', 'openHwManager'],
-            { cmdLine: trimmed }
-          );
-          this.print(`Virtual Digilent Basys 3 Hardware Manager ready.`, 'success');
-          return out ?? 'hw_manager: open';
-        }
-
-        case 'connect_hw_server': {
-          this.hwConnected = true;
-          const msg = `INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121\nINFO: [Labtools 27-2222] Connected to Virtual JTAG Server (Digilent USB-JTAG Cable 210183B3A).`;
-          await this._invokeHandler(['connect_hw_server', 'onConnectHwServer'], { cmdLine: trimmed });
-          this.print(msg, 'success');
-          return 'localhost:3121';
-        }
-
-        case 'open_hw_target': {
-          this.hwConnected = true;
-          this.hwTargetOpened = true;
-          const msg = `INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Digilent/210183B3A\nINFO: [Labtools 27-1434] Device xc7a35t_0 (JTAG IDCODE 0x0362D093) detected on Digilent Basys 3.`;
-          await this._invokeHandler(['open_hw_target', 'onOpenHwTarget'], { cmdLine: trimmed });
-          this.print(msg, 'success');
-          return 'xc7a35t_0';
-        }
-
-        case 'program_hw_devices': {
-          this.hwConnected = true;
-          this.hwTargetOpened = true;
-          this.print(`INFO: [Labtools 27-3164] Programming device xc7a35t_0 (Digilent Basys 3)...`, 'info');
-          const out = await this._invokeHandler(
-            ['program_hw_devices', 'onProgramDevice', 'programDevice', 'onGenerateBitstream', 'onOpenHwManager'],
-            { device: 'xc7a35t_0', cmdLine: trimmed }
-          );
-          this.print(`INFO: [Labtools 27-3166] End of startup status: HIGH (DONE LED = ON). Basys 3 running @ 100.000 MHz!`, 'success');
-          return out ?? 'xc7a35t_0: programmed';
-        }
-
-        case 'report_utilization': {
-          const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
-          const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
-          const u = m.utilization;
-          const row = (name, used, avail) => {
-            const pct = avail > 0 ? ((used / avail) * 100).toFixed(2) : '0.00';
-            return `| ${name.padEnd(28)} | ${String(used).padStart(7)} | ${String(avail).padStart(9)} | ${pct.padStart(7)}% |`;
-          };
-          const sep = '+------------------------------+---------+-----------+----------+';
-          const table = [
-            `Copyright 1986-2025 AMD, Inc. All Rights Reserved.`,
-            `-----------------------------------------------------------------------------------------`,
-            `| Tool Version : Vivado v.2025.2 Web Edition                                            |`,
-            `| Design       : ${m.topModule.padEnd(24)} Part : ${m.part.padEnd(31)} |`,
-            `-----------------------------------------------------------------------------------------`,
-            `1. Summary Utilization (${m.part})`,
-            sep,
-            '| Site Type                    |    Used | Available |    Util% |',
-            sep,
-            row('Slice LUTs', u.lut, u.maxLut),
-            row('Slice Registers (Flip-Flops)', u.ff, u.maxFf),
-            row('CARRY4 Fast Carry Chains', u.carry4, u.maxCarry4),
-            row('F7/F8 Muxes (MUXF7/MUXF8)', u.muxf7 + u.muxf8, u.maxMux),
-            row('Block RAM Tile (RAMB36/18)', u.bram, u.maxBram),
-            row('DSP Slices (DSP48E1)', u.dsp, u.maxDsp),
-            row('Bonded IOB', u.iob, u.maxIo),
-            row('Global Clock Buffers (BUFG)', u.bufg, u.maxBufg),
-            sep,
-          ].join('\n');
-          this.print(table, 'table');
-          return table;
-        }
-
-        case 'report_timing_summary': {
-          const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
-          const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
-          const t = m.timing;
-          const statusStr = t.wns >= 0 && t.whs >= 0
-            ? 'All user specified timing constraints are met.'
-            : 'TIMING VIOLATION: One or more timing constraints are NOT met!';
-          const table = [
-            `Timing Summary Report — Part: ${m.part} (Speed Grade -1)`,
-            `Clock Domain: sys_clk_pin (Pin W5) | Target: ${t.targetClockMhz.toFixed(3)} MHz (${t.periodNs.toFixed(3)} ns)`,
-            `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
-            `|     WNS (ns) |     TNS (ns) |     WHS (ns) |     THS (ns) |  Est. Fmax(MHz) | Logic Levels |`,
-            `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
-            `| ${t.wns.toFixed(3).padStart(12)} | ${t.tns.toFixed(3).padStart(12)} | ${t.whs.toFixed(3).padStart(12)} | ${t.ths.toFixed(3).padStart(12)} | ${t.fmaxMhz.toFixed(2).padStart(15)} | ${String(t.logicLevels).padStart(12)} |`,
-            `+--------------+--------------+--------------+--------------+-----------------+--------------+`,
-            statusStr,
-          ].join('\n');
-          this.print(table, t.wns >= 0 ? 'table' : 'warn');
-          return table;
-        }
-
-        case 'report_drc': {
-          const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
-          const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
-          const lines = [
-            `DRC Report — Target: ${m.part} (${m.drc.length} finding(s))`,
-            `--------------------------------------------------------------------------------`,
-          ];
-          if (m.drc.length === 0) {
-            lines.push(`INFO: [Vivado_Tcl 4-198] DRC finished with 0 Errors, 0 Warnings.`);
-          } else {
-            for (const item of m.drc) {
-              lines.push(`${(item.severity || 'WARNING').padEnd(16)} [${item.id || 'DRC-1'}] ${item.message}`);
-            }
-          }
-          const out = lines.join('\n');
-          this.print(out, m.drc.some((d) => d.severity === 'ERROR') ? 'warn' : 'table');
-          return out;
-        }
-
-        case 'report_power': {
-          const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
-          const m = extractReportMetrics(synthesisResult, topPorts, xdcText);
-          const p = m.power;
-          const out = [
-            `Power Analysis Report — Part: ${m.part} (Package cpg236)`,
-            `+------------------------------------+--------------+`,
-            `| On-Chip Power Component            |    Power (W) |`,
-            `+------------------------------------+--------------+`,
-            `| Total On-Chip Power                | ${p.totalW.toFixed(3).padStart(10)} W |`,
-            `|   Dynamic Power                    | ${p.dynamicW.toFixed(3).padStart(10)} W |`,
-            `|     Clocks                         | ${p.clocksW.toFixed(4).padStart(10)} W |`,
-            `|     Slice Logic                    | ${p.logicW.toFixed(4).padStart(10)} W |`,
-            `|     Signals & Interconnect         | ${p.signalsW.toFixed(4).padStart(10)} W |`,
-            `|     BRAM / DSP                     | ${p.bramDspW.toFixed(4).padStart(10)} W |`,
-            `|     I/O (LVCMOS33)                 | ${p.ioW.toFixed(4).padStart(10)} W |`,
-            `|   Device Static Power (Artix-7)    | ${p.staticW.toFixed(3).padStart(10)} W |`,
-            `| Junction Temperature Estimate      | ${p.junctionTempC.toFixed(1).padStart(9)} °C |`,
-            `+------------------------------------+--------------+`,
-          ].join('\n');
-          this.print(out, 'table');
-          return out;
-        }
-
-        case 'get_ports':
-        case 'get_cells':
-        case 'get_nets': {
-          const customFn = this.commandHandlers?.[cmd];
-          if (typeof customFn === 'function') {
-            const customRes = await customFn(tokens.slice(1));
-            const formatted = Array.isArray(customRes) ? customRes.join(' ') : String(customRes ?? '');
-            this.print(formatted || '(empty list)', 'info');
-            return customRes;
-          }
-
-          const rawPattern = (tokens[1] || '*').replace(/^\{|\}$/g, '');
-          const regex = new RegExp(
-            `^${rawPattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`,
-            'i'
-          );
-          const { synthesisResult, topPorts, xdcText } = this._resolveDesignState();
-          let items = [];
-
-          if (cmd === 'get_ports') {
-            let parsedPorts = {};
-            try {
-              parsedPorts = parseXdc(xdcText)?.ports || {};
-            } catch {
-              parsedPorts = {};
-            }
-            items = expandTopPortsToScalarBits(topPorts, parsedPorts).map((s) => s.portBit);
-          } else {
-            const netlist = synthesisResult?.xc7Json || synthesisResult?.rtlJson;
-            const mod = netlist?.modules?.[synthesisResult?.topModule] || Object.values(netlist?.modules || {})[0];
-            if (cmd === 'get_cells' && mod?.cells) {
-              items = Object.keys(mod.cells).map((k) => k.replace(/^\\/, ''));
-            } else if (cmd === 'get_nets' && mod?.netnames) {
-              items = Object.keys(mod.netnames).map((k) => k.replace(/^\\/, ''));
-            }
-          }
-
-          const filtered = items.filter((it) => regex.test(it));
-          const display = filtered.length > 0 ? filtered.join(' ') : `(no matching ${cmd.replace('get_', '')})`;
-          this.print(display, 'info');
-          return filtered;
-        }
-
-        case 'set_property': {
-          // Supports:
-          //   set_property PACKAGE_PIN V17 [get_ports {sw[0]}]
-          //   set_property IOSTANDARD LVCMOS33 [get_ports clk]
-          //   set_property -dict { PACKAGE_PIN V17 IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
-          const portMatch = trimmed.match(/\[\s*get_ports\s+\{?([^\s\]}]+)\}?\s*\]/i);
-          if (!portMatch) {
-            this.print(
-              `ERROR: [Common 17-165] Usage: set_property PACKAGE_PIN <pin> [get_ports <port>]`,
-              'error'
-            );
-            return null;
-          }
-          const targetPort = portMatch[1].trim();
-          const dictMatch = trimmed.match(/-dict\s*\{([^}]+)\}/i);
-          let newPin = null;
-          let newStd = null;
-
-          if (dictMatch) {
-            const pMatch = dictMatch[1].match(/PACKAGE_PIN\s+(\S+)/i);
-            const sMatch = dictMatch[1].match(/IOSTANDARD\s+(\S+)/i);
-            if (pMatch) newPin = pMatch[1].toUpperCase();
-            if (sMatch) newStd = sMatch[1].toUpperCase();
-          } else {
-            const propName = (tokens[1] || '').toUpperCase();
-            const propVal = (tokens[2] || '').replace(/^\{|\}$/g, '').toUpperCase();
-            if (propName === 'PACKAGE_PIN') newPin = propVal;
-            else if (propName === 'IOSTANDARD') newStd = propVal;
-            else {
-              this.print(`WARNING: [Vivado 12-584] Property '${propName}' acknowledged (non-XDC runtime attribute).`, 'warn');
-              return propVal;
-            }
-          }
-
-          if (newPin && !lookupBasys3Pin(newPin)) {
-            this.print(
-              `WARNING: [DRC B3IO-1] Pin '${newPin}' is not a standard Digilent Basys 3 user peripheral pin.`,
-              'warn'
-            );
-          }
-
-          const { xdcText } = this._resolveDesignState();
-          let parsed = { ports: {}, clocks: [] };
-          try {
-            parsed = parseXdc(xdcText) || parsed;
-          } catch {
-            parsed = { ports: {}, clocks: [] };
-          }
-          const cur = parsed.ports[targetPort] || { pin: '', iostandard: 'LVCMOS33' };
-          parsed.ports[targetPort] = {
-            ...cur,
-            pin: newPin ?? cur.pin,
-            iostandard: newStd ?? cur.iostandard ?? 'LVCMOS33',
-          };
-
-          const updatedXdc = buildCleanXdcFallback(parsed.ports, parsed.clocks);
-          await this._invokeHandler(
-            ['onUpdateXdc', 'updateXdc', 'set_property', 'onSetProperty'],
-            updatedXdc
-          );
-          if (typeof this.commandHandlers?.onSetPortProperty === 'function') {
-            await this.commandHandlers.onSetPortProperty({ port: targetPort, pin: newPin, iostandard: newStd, xdcText: updatedXdc });
-          }
-
-          this.print(
-            `Updated basys3.xdc: ${targetPort} -> ${parsed.ports[targetPort].pin ? `PACKAGE_PIN=${parsed.ports[targetPort].pin} ` : ''}IOSTANDARD=${parsed.ports[targetPort].iostandard}`,
-            'success'
-          );
-          return updatedXdc;
-        }
-
-        case 'reset_run': {
-          const runName = tokens[1] || 'synth_1';
-          this.print(`[Vivado 12-1017] Resetting design run '${runName}'...`, 'info');
-          const out = await this._invokeHandler(
-            ['reset_run', 'onResetRun', 'resetRun'],
-            { run: runName, cmdLine: trimmed }
-          );
-          this.print(`Run '${runName}' reset cleanly.`, 'success');
-          return out ?? `${runName}: reset`;
-        }
-
-        default: {
-          if (typeof this.commandHandlers?.[cmd] === 'function') {
-            const out = await this.commandHandlers[cmd](tokens.slice(1), trimmed);
-            if (out != null) this.print(String(out), 'info');
-            return out;
-          }
-          const err = `ERROR: [Common 17-165] Unknown Tcl command '${tokens[0]}'. Type 'help' for supported Vivado commands.`;
-          this.print(err, 'error');
-          return null;
-        }
+      const result = await this.interpreter.evalScript(trimmed);
+      if (!isMultiLine && this._printCount === printsBefore && result !== '' && result != null) {
+        this.print(String(result), 'info');
       }
+      return result;
     } catch (err) {
       const msg = `ERROR: [Vivado_Tcl 4-512] ${err?.message || String(err)}`;
       this.print(msg, 'error');

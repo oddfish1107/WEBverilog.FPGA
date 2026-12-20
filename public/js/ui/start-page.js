@@ -8,17 +8,29 @@
  * Categorized Example Project Gallery, and Learning Center Modals.
  */
 
+import { ARTIX7_TARGET_CATALOG, getTargetBoardById } from '../core/project-store.js';
+
+const DEFAULT_BOARD = getTargetBoardById('basys3');
+
 const BASYS3_SPECS = {
-  board: 'Digilent Basys 3',
-  part: 'xc7a35tcpg236-1',
-  family: 'Artix-7',
-  luts: '20,800',
-  ffs: '41,600',
-  brams: '50 (1,800 Kb)',
-  dsps: '90 DSP48E1',
-  ios: '106 User I/O',
-  clock: '100.000 MHz (W5)',
+  board: DEFAULT_BOARD.boardName,
+  boardPart: DEFAULT_BOARD.boardPart,
+  part: DEFAULT_BOARD.part,
+  family: DEFAULT_BOARD.family,
+  luts: DEFAULT_BOARD.luts.toLocaleString('en-US'),
+  ffs: DEFAULT_BOARD.ffs.toLocaleString('en-US'),
+  brams: `${DEFAULT_BOARD.brams} (${(DEFAULT_BOARD.brams * 36).toLocaleString('en-US')} Kb)`,
+  dsps: `${DEFAULT_BOARD.dsps} DSP48E1`,
+  ios: `${DEFAULT_BOARD.ios} User I/O`,
+  clock: `${DEFAULT_BOARD.clockMhz}.000 MHz (W5)`,
 };
+
+function formatProjectTypeLabel(type) {
+  const key = String(type || 'rtl').trim().toLowerCase();
+  if (key === 'io-planning' || key === 'io_planning') return 'I/O Planning Project';
+  if (key === 'post-synth' || key === 'post_synth' || key === 'post-synthesis') return 'Post-Synthesis Project';
+  return 'RTL Project';
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -53,12 +65,13 @@ function formatTimestamp(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function buildStarterVerilog(moduleName, withStarterLogic) {
+function buildStarterVerilog(moduleName, withStarterLogic, targetBoard = DEFAULT_BOARD) {
+  const board = targetBoard || DEFAULT_BOARD;
   if (!withStarterLogic) {
     return [
       `// ============================================================================`,
       `// Project RTL Top Module: ${moduleName}`,
-      `// Target: ${BASYS3_SPECS.board} (${BASYS3_SPECS.part})`,
+      `// Target: ${board.boardName} (${board.part})`,
       `// ============================================================================`,
       `\`timescale 1ns / 1ps`,
       ``,
@@ -75,8 +88,8 @@ function buildStarterVerilog(moduleName, withStarterLogic) {
   }
   return [
     `// ============================================================================`,
-    `// Basys 3 Starter Template: ${moduleName}`,
-    `// Target: ${BASYS3_SPECS.board} (${BASYS3_SPECS.part})`,
+    `// ${board.boardName} Starter Template: ${moduleName}`,
+    `// Target: ${board.boardName} (${board.part})`,
     `// Maps switches to LEDs with synchronous heartbeat counter on led[15]`,
     `// ============================================================================`,
     `\`timescale 1ns / 1ps`,
@@ -104,7 +117,23 @@ function buildStarterVerilog(moduleName, withStarterLogic) {
   ].join('\n');
 }
 
-function buildStarterXdc() {
+function buildStarterXdc(targetBoard = DEFAULT_BOARD) {
+  const board = targetBoard || DEFAULT_BOARD;
+  if (board.id !== 'basys3') {
+    const periodNs = (1000 / (Number(board.clockMhz) || 100)).toFixed(2);
+    const halfNs = (Number(periodNs) / 2).toFixed(2);
+    return [
+      `## ${board.boardName} Starter XDC Constraints (${board.part})`,
+      `## Board Part: ${board.boardPart}`,
+      `## Reference Clock: ${board.clockMhz} MHz`,
+      `create_clock -add -name sys_clk_pin -period ${periodNs} -waveform {0 ${halfNs}} [get_ports clk]`,
+      ``,
+      `## Assign PACKAGE_PIN and IOSTANDARD constraints in I/O Pin Planner or XDC editor`,
+      `## Example:`,
+      `## set_property -dict { PACKAGE_PIN E3 IOSTANDARD LVCMOS33 } [get_ports clk]`,
+      ``,
+    ].join('\n');
+  }
   return [
     `## Digilent Basys 3 Master XDC Subset (${BASYS3_SPECS.part})`,
     `set_property -dict { PACKAGE_PIN W5 IOSTANDARD LVCMOS33 } [get_ports clk]`,
@@ -151,7 +180,17 @@ function buildStarterXdc() {
 }
 
 function classifyDemoCategory(demo) {
-  const hay = `${demo?.id || ''} ${demo?.name || ''} ${demo?.title || ''} ${demo?.category || ''}`.toLowerCase();
+  const explicit = String(demo?.category || '').trim();
+  if (explicit) {
+    return explicit;
+  }
+  const hay = `${demo?.id || ''} ${demo?.name || ''} ${demo?.title || ''}`.toLowerCase();
+  if (hay.includes('voicebridge 2026') || hay.includes('voicebridge_2026') || hay.includes('voicebridge2026')) {
+    return 'VoiceBridge 2026';
+  }
+  if (hay.includes('vivado classic') || hay.includes('vivado_classic') || hay.includes('bft') || hay.includes('wavegen') || hay.includes('cpu_hdl')) {
+    return 'Vivado Classic';
+  }
   if (hay.includes('voicebridge') || hay.includes('lab 1') || hay.includes('lab 2') || hay.includes('lab 3') || hay.includes('lab1') || hay.includes('lab2') || hay.includes('lab3')) {
     return 'Voicebridge Competition Labs';
   }
@@ -250,7 +289,7 @@ export function renderStartPageMarkup({
                 <button type="button" class="vsp-action-link" data-vsp-action="create-project">
                   <span class="vsp-action-link-main">
                     <span class="vsp-action-link-label">Create Project</span>
-                    <span class="vsp-action-link-desc">Launch the 4-step Vivado New Project Wizard for Basys 3</span>
+                    <span class="vsp-action-link-desc">Launch the 4-step Vivado New Project Wizard for Artix-7 Boards &amp; Parts</span>
                   </span>
                   ${CHEVRON_SVG}
                 </button>
@@ -264,7 +303,7 @@ export function renderStartPageMarkup({
                 <button type="button" class="vsp-action-link" data-vsp-action="open-example">
                   <span class="vsp-action-link-main">
                     <span class="vsp-action-link-label">Open Example Project</span>
-                    <span class="vsp-action-link-desc">Browse Voicebridge Labs, MicroBlaze-V RV32I SoC, and Basys 3 designs</span>
+                    <span class="vsp-action-link-desc">Browse VoiceBridge 2026, Vivado Classic, MicroBlaze-V RV32I SoC, and Basys 3 designs</span>
                   </span>
                   ${CHEVRON_SVG}
                 </button>
@@ -700,7 +739,7 @@ export class VivadoStartPage {
     );
     const filtered = sorted.filter((p) => {
       if (!q) return true;
-      const hay = `${p.name || ''} ${p.path || ''} ${p.part || ''}`.toLowerCase();
+      const hay = `${p.name || ''} ${p.path || ''} ${p.part || ''} ${p.boardName || ''} ${p.boardPart || ''} ${p.projectType || ''}`.toLowerCase();
       return hay.includes(q);
     });
 
@@ -1007,17 +1046,20 @@ export class VivadoStartPage {
     if (cmd === 'create_project') {
       const name = sanitizeProjectName(arg, `project_${this._projects.length + 1}`);
       const topModule = 'top';
-      this._appendTcl(`INFO: Creating RTL project '${name}' for ${BASYS3_SPECS.part}...`, 'vsp-tcl-line-ok');
+      this._appendTcl(`INFO: Creating RTL project '${name}' for ${DEFAULT_BOARD.part} (${DEFAULT_BOARD.boardName})...`, 'vsp-tcl-line-ok');
       this.callbacks.onCreateProject?.({
         name,
         location: `projects/${name}/${name}.xpr`,
-        projectType: 'rtl_starter',
+        projectType: 'rtl',
         topModule,
-        part: BASYS3_SPECS.part,
-        board: BASYS3_SPECS.board,
+        part: DEFAULT_BOARD.part,
+        board: DEFAULT_BOARD.boardName,
+        boardName: DEFAULT_BOARD.boardName,
+        boardPart: DEFAULT_BOARD.boardPart,
+        boardId: DEFAULT_BOARD.id,
         files: [
-          { path: `src/${topModule}.v`, type: 'verilog', content: buildStarterVerilog(topModule, true) },
-          { path: 'constrs/basys3.xdc', type: 'xdc', content: buildStarterXdc() },
+          { path: `src/${topModule}.v`, type: 'verilog', content: buildStarterVerilog(topModule, true, DEFAULT_BOARD) },
+          { path: 'constrs/basys3.xdc', type: 'xdc', content: buildStarterXdc(DEFAULT_BOARD) },
         ],
       });
       return;
@@ -1086,10 +1128,13 @@ export class VivadoStartPage {
     const state = {
       step: 1,
       name: `project_${defaultNum}`,
-      projectType: 'rtl_starter', // 'rtl_empty' | 'rtl_starter'
+      projectType: 'rtl', // 'rtl' | 'io-planning' | 'post-synth'
+      withStarterTemplate: true,
       createTopModule: true,
       topModule: 'top',
-      includeBasys3Xdc: true,
+      includeBoardXdc: true,
+      selectedBoardId: DEFAULT_BOARD.id,
+      boardSearch: '',
       importedFiles: [],
     };
 
@@ -1100,11 +1145,74 @@ export class VivadoStartPage {
       'New Project Summary',
     ];
 
+    const filterBoards = (query) => {
+      const q = String(query || '').trim().toLowerCase();
+      if (!q) return ARTIX7_TARGET_CATALOG;
+      return ARTIX7_TARGET_CATALOG.filter((b) => {
+        const hay = `${b.id} ${b.boardName} ${b.boardPart} ${b.part} ${b.family} ${b.package} ${b.speed} ${b.description}`.toLowerCase();
+        return hay.includes(q);
+      });
+    };
+
+    const renderBoardRows = (boards, selectedId) => {
+      if (!boards.length) {
+        return `<tr><td colspan="8" style="padding:18px;text-align:center;color:var(--vsp-text-muted);">No matching AMD Artix-7 boards or parts found. Clear the filter to view all ${ARTIX7_TARGET_CATALOG.length} targets.</td></tr>`;
+      }
+      return boards
+        .map((b) => {
+          const isSel = b.id === selectedId;
+          const recBadge = b.recommended
+            ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:2px;font-size:10px;font-weight:700;background:var(--vsp-accent-soft);color:var(--vsp-link);vertical-align:middle;">Recommended / Virtual PCB</span>`
+            : '';
+          const hwBadge = b.virtualBoardSupported
+            ? `<span style="display:inline-block;padding:1px 6px;border-radius:2px;font-size:10px;font-weight:700;background:rgba(31,157,58,0.14);color:var(--viv-green-ok, #1f9d3a);white-space:nowrap;">&#10003; Virtual PCB</span>`
+            : `<span style="font-size:10.5px;color:var(--vsp-text-muted);white-space:nowrap;">Synth / STA / Sim</span>`;
+          return `
+            <tr class="${isSel ? 'is-selected' : ''}" data-wiz-board-id="${escapeHtml(b.id)}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
+              <td><strong>${escapeHtml(b.boardName)}</strong>${recBadge}</td>
+              <td class="vip-vlnv-code">${escapeHtml(b.part)}</td>
+              <td>${escapeHtml(b.family)}</td>
+              <td class="vip-vlnv-code">${b.luts.toLocaleString('en-US')}</td>
+              <td class="vip-vlnv-code">${b.ffs.toLocaleString('en-US')}</td>
+              <td class="vip-vlnv-code">${b.brams}</td>
+              <td class="vip-vlnv-code">${b.dsps}</td>
+              <td>${hwBadge}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    };
+
+    const renderSelectedBoardDetails = (board) => `
+      <div class="vsp-radio-card is-selected" style="cursor:default;">
+        <div style="width:100%;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>${escapeHtml(board.boardName)} &mdash; <code>${escapeHtml(board.part)}</code></strong>
+            <span class="vip-vlnv-code">${escapeHtml(board.boardPart)}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--vsp-text-secondary);margin-top:3px;">
+            AMD ${escapeHtml(board.family)} FPGA &middot; Package ${escapeHtml(board.package.toUpperCase())} &middot; Speed Grade ${escapeHtml(board.speed)} &middot; ${board.clockMhz}.000 MHz System Clock
+          </div>
+          <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:4px;">${escapeHtml(board.description)}</div>
+        </div>
+      </div>
+
+      <div class="vsp-spec-grid">
+        <div class="vsp-spec-box"><div class="vsp-spec-val">${board.luts.toLocaleString('en-US')}</div><div class="vsp-spec-lbl">6-Input LUTs</div></div>
+        <div class="vsp-spec-box"><div class="vsp-spec-val">${board.ffs.toLocaleString('en-US')}</div><div class="vsp-spec-lbl">Flip-Flops</div></div>
+        <div class="vsp-spec-box"><div class="vsp-spec-val">${board.brams}</div><div class="vsp-spec-lbl">Block RAMs (36Kb)</div></div>
+        <div class="vsp-spec-box"><div class="vsp-spec-val">${board.dsps}</div><div class="vsp-spec-lbl">DSP48E1 Slices</div></div>
+        <div class="vsp-spec-box"><div class="vsp-spec-val">${board.ios}</div><div class="vsp-spec-lbl">User I/O Pins</div></div>
+      </div>
+    `;
+
     this._renderModal((close, wireCommon) => {
       const draw = () => {
         const cleanName = sanitizeProjectName(state.name, `project_${defaultNum}`);
         const cleanTop = sanitizeModuleName(state.topModule, 'top');
         const location = `projects/${cleanName}/${cleanName}.xpr`;
+        const selectedBoard = getTargetBoardById(state.selectedBoardId);
+        const xdcFilename = selectedBoard.id === 'basys3' ? 'constrs/basys3.xdc' : `constrs/${selectedBoard.id}.xdc`;
 
         const railHtml = stepLabels
           .map((label, idx) => {
@@ -1123,7 +1231,7 @@ export class VivadoStartPage {
         if (state.step === 1) {
           contentHtml = `
             <h3 class="vsp-wizard-heading">Project Name and Type</h3>
-            <p class="vsp-wizard-sub">Specify a name and project layout. All projects are stored cleanly inside <code>projects/&lt;name&gt;/</code> for portable migration.</p>
+            <p class="vsp-wizard-sub">Specify a name and Vivado project flow type. All projects are stored cleanly inside <code>projects/&lt;name&gt;/</code> for portable migration.</p>
 
             <div class="vsp-field-group">
               <label class="vsp-field-label" for="vsp-wiz-name">Project Name</label>
@@ -1137,21 +1245,39 @@ export class VivadoStartPage {
 
             <div class="vsp-field-group">
               <label class="vsp-field-label">Project Type</label>
-              <label class="vsp-radio-card ${state.projectType === 'rtl_empty' ? 'is-selected' : ''}">
-                <input type="radio" name="vsp_proj_type" value="rtl_empty" ${state.projectType === 'rtl_empty' ? 'checked' : ''} data-wiz-type />
+              <label class="vsp-radio-card ${state.projectType === 'rtl' ? 'is-selected' : ''}">
+                <input type="radio" name="vsp_proj_type" value="rtl" ${state.projectType === 'rtl' ? 'checked' : ''} data-wiz-type />
                 <div>
                   <strong>RTL Project</strong>
-                  <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:2px;">Minimal RTL project structure ready for custom Verilog/SystemVerilog sources and XDC constraints.</div>
+                  <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:2px;">Add Verilog/SystemVerilog sources, generate Artix-7 IP, run behavioral simulation, synthesis, implementation, and timing analysis.</div>
                 </div>
               </label>
-              <label class="vsp-radio-card ${state.projectType === 'rtl_starter' ? 'is-selected' : ''}">
-                <input type="radio" name="vsp_proj_type" value="rtl_starter" ${state.projectType === 'rtl_starter' ? 'checked' : ''} data-wiz-type />
+              <label class="vsp-radio-card ${state.projectType === 'io-planning' ? 'is-selected' : ''}">
+                <input type="radio" name="vsp_proj_type" value="io-planning" ${state.projectType === 'io-planning' ? 'checked' : ''} data-wiz-type />
                 <div>
-                  <strong>RTL Project with Starter Template</strong>
-                  <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:2px;">Pre-populated with a synthesizable Basys 3 top module (switches, LEDs, 100 MHz heartbeat) and Basys 3 XDC constraints.</div>
+                  <strong>I/O Planning Project</strong>
+                  <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:2px;">Do not require RTL sources upfront. Inspect Artix-7 package resources, assign I/O banks/pins, and author XDC constraints.</div>
+                </div>
+              </label>
+              <label class="vsp-radio-card ${state.projectType === 'post-synth' ? 'is-selected' : ''}">
+                <input type="radio" name="vsp_proj_type" value="post-synth" ${state.projectType === 'post-synth' ? 'checked' : ''} data-wiz-type />
+                <div>
+                  <strong>Post-Synthesis Project</strong>
+                  <div style="font-size:11px;color:var(--vsp-text-muted);margin-top:2px;">Target post-synthesis netlist analysis, placement/routing implementation, static timing closure, and bitstream generation.</div>
                 </div>
               </label>
             </div>
+
+            ${
+              state.projectType === 'rtl'
+                ? `
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;">
+                    <input type="checkbox" ${state.withStarterTemplate ? 'checked' : ''} data-wiz-starter-tpl />
+                    <span>Pre-populate top module with starter switches/LEDs heartbeat logic</span>
+                  </label>
+                `
+                : ''
+            }
           `;
         } else if (state.step === 2) {
           const fileRows = state.importedFiles.length
@@ -1187,8 +1313,8 @@ export class VivadoStartPage {
             }
 
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-              <input type="checkbox" ${state.includeBasys3Xdc ? 'checked' : ''} data-wiz-include-xdc />
-              <span>Include Digilent Basys 3 constraint file (<code>constrs/basys3.xdc</code>)</span>
+              <input type="checkbox" ${state.includeBoardXdc ? 'checked' : ''} data-wiz-include-xdc />
+              <span>Include ${escapeHtml(selectedBoard.boardName)} constraint file (<code>${escapeHtml(xdcFilename)}</code>)</span>
             </label>
 
             <div class="vsp-field-group">
@@ -1201,32 +1327,50 @@ export class VivadoStartPage {
             </div>
           `;
         } else if (state.step === 3) {
+          const visibleBoards = filterBoards(state.boardSearch);
           contentHtml = `
             <h3 class="vsp-wizard-heading">Default Part / Board</h3>
-            <p class="vsp-wizard-sub">Target hardware platform pre-configured for full Yosys XC7 synthesis, DRC pin planning, and cycle-accurate Basys 3 board simulation.</p>
+            <p class="vsp-wizard-sub">Select an AMD Artix-7 development board or FPGA part for Yosys XC7 synthesis, implementation, STA, and Vivado <code>.xpr</code> generation.</p>
 
-            <div class="vsp-radio-card is-selected">
-              <input type="radio" checked readonly />
-              <div>
-                <strong>${BASYS3_SPECS.board} &mdash; <code>${BASYS3_SPECS.part}</code></strong>
-                <div style="font-size:11.5px;color:var(--vsp-text-secondary);margin-top:3px;">
-                  AMD ${BASYS3_SPECS.family} FPGA &middot; Package CPG236 &middot; Speed Grade -1 &middot; On-board ${BASYS3_SPECS.clock} Oscillator
-                </div>
-              </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <input
+                type="search"
+                class="vsp-input"
+                style="flex:1 1 260px;"
+                placeholder="Search boards, parts, family, or package (e.g. Basys 3, Arty, Nexys, AC701, xc7a100t)..."
+                aria-label="Search Artix-7 boards and parts"
+                value="${escapeHtml(state.boardSearch)}"
+                data-wiz-board-search
+              />
+              <span style="font-size:11px;color:var(--vsp-text-muted);" data-wiz-board-count>Showing ${visibleBoards.length} of ${ARTIX7_TARGET_CATALOG.length} Artix-7 targets</span>
             </div>
 
-            <div class="vsp-spec-grid">
-              <div class="vsp-spec-box"><div class="vsp-spec-val">${BASYS3_SPECS.luts}</div><div class="vsp-spec-lbl">6-Input LUTs</div></div>
-              <div class="vsp-spec-box"><div class="vsp-spec-val">${BASYS3_SPECS.ffs}</div><div class="vsp-spec-lbl">Flip-Flops</div></div>
-              <div class="vsp-spec-box"><div class="vsp-spec-val">50</div><div class="vsp-spec-lbl">Block RAMs (36Kb)</div></div>
-              <div class="vsp-spec-box"><div class="vsp-spec-val">90</div><div class="vsp-spec-lbl">DSP48E1 Slices</div></div>
-              <div class="vsp-spec-box"><div class="vsp-spec-val">106</div><div class="vsp-spec-lbl">User I/O Pins</div></div>
+            <div style="border:1px solid var(--vsp-border);border-radius:3px;max-height:215px;overflow:auto;">
+              <table class="vip-table" aria-label="Artix-7 Boards and Parts Selector">
+                <thead>
+                  <tr>
+                    <th>Board</th>
+                    <th>Part</th>
+                    <th>Family</th>
+                    <th>LUTs</th>
+                    <th>FFs</th>
+                    <th>BRAM</th>
+                    <th>DSP</th>
+                    <th>Virtual HW</th>
+                  </tr>
+                </thead>
+                <tbody data-wiz-board-tbody>${renderBoardRows(visibleBoards, selectedBoard.id)}</tbody>
+              </table>
+            </div>
+
+            <div data-wiz-board-details style="display:flex;flex-direction:column;gap:10px;">
+              ${renderSelectedBoardDetails(selectedBoard)}
             </div>
           `;
         } else {
           const totalFiles =
             (state.createTopModule ? 1 : 0) +
-            (state.includeBasys3Xdc ? 1 : 0) +
+            (state.includeBoardXdc ? 1 : 0) +
             state.importedFiles.length;
           contentHtml = `
             <h3 class="vsp-wizard-heading">New Project Summary</h3>
@@ -1236,8 +1380,9 @@ export class VivadoStartPage {
               <tbody>
                 <tr><th>Project Name</th><td><code>${escapeHtml(cleanName)}</code></td></tr>
                 <tr><th>Project Location</th><td><code>${escapeHtml(location)}</code></td></tr>
-                <tr><th>Project Type</th><td>${state.projectType === 'rtl_starter' ? 'RTL Project with Starter Template' : 'RTL Project'}</td></tr>
-                <tr><th>Target Board / Part</th><td>${BASYS3_SPECS.board} (<code>${BASYS3_SPECS.part}</code>)</td></tr>
+                <tr><th>Project Type</th><td>${escapeHtml(formatProjectTypeLabel(state.projectType))}${state.projectType === 'rtl' && state.withStarterTemplate ? ' (Starter Template)' : ''}</td></tr>
+                <tr><th>Target Board</th><td>${escapeHtml(selectedBoard.boardName)}${selectedBoard.virtualBoardSupported ? ' &mdash; <strong>Virtual PCB Supported</strong>' : ''}</td></tr>
+                <tr><th>Target Part</th><td><code>${escapeHtml(selectedBoard.part)}</code> &middot; <code>${escapeHtml(selectedBoard.boardPart)}</code></td></tr>
                 <tr><th>Top Module</th><td><code>${escapeHtml(cleanTop)}</code></td></tr>
                 <tr><th>Initial Source Files</th><td>${totalFiles} file(s)</td></tr>
               </tbody>
@@ -1247,7 +1392,7 @@ export class VivadoStartPage {
 
         this.modalRootEl.innerHTML = `
           <div class="vsp-modal-backdrop" data-vsp-backdrop>
-            <div class="vsp-modal-dialog" role="dialog" aria-label="New Project Wizard">
+            <div class="vsp-modal-dialog${state.step === 3 ? ' vsp-modal-dialog--wide' : ''}" role="dialog" aria-label="New Project Wizard">
               <div class="vsp-modal-header">
                 <span class="vsp-modal-title">New Project &mdash; Step ${state.step} of 4: ${escapeHtml(stepLabels[state.step - 1])}</span>
                 <button type="button" class="vsp-modal-close" data-vsp-close>&times;</button>
@@ -1285,8 +1430,17 @@ export class VivadoStartPage {
         this.modalRootEl.querySelectorAll('[data-wiz-type]').forEach((rad) => {
           rad.addEventListener('change', () => {
             state.projectType = rad.value;
+            if (state.projectType === 'io-planning') {
+              state.createTopModule = false;
+            } else if (state.projectType === 'rtl') {
+              state.createTopModule = true;
+            }
             draw();
           });
+        });
+
+        this.modalRootEl.querySelector('[data-wiz-starter-tpl]')?.addEventListener('change', (ev) => {
+          state.withStarterTemplate = ev.target.checked;
         });
 
         this.modalRootEl.querySelector('[data-wiz-create-top]')?.addEventListener('change', (ev) => {
@@ -1299,7 +1453,47 @@ export class VivadoStartPage {
         });
 
         this.modalRootEl.querySelector('[data-wiz-include-xdc]')?.addEventListener('change', (ev) => {
-          state.includeBasys3Xdc = ev.target.checked;
+          state.includeBoardXdc = ev.target.checked;
+        });
+
+        // Step 3: Live Board/Part Search & Row Selection
+        const boardSearchInput = this.modalRootEl.querySelector('[data-wiz-board-search]');
+        const boardTbody = this.modalRootEl.querySelector('[data-wiz-board-tbody]');
+        const boardCountEl = this.modalRootEl.querySelector('[data-wiz-board-count]');
+        const boardDetailsEl = this.modalRootEl.querySelector('[data-wiz-board-details]');
+
+        const bindBoardRowClicks = () => {
+          if (!boardTbody) return;
+          boardTbody.querySelectorAll('[data-wiz-board-id]').forEach((tr) => {
+            tr.addEventListener('click', () => {
+              const nextId = tr.getAttribute('data-wiz-board-id');
+              if (!nextId) return;
+              state.selectedBoardId = nextId;
+              const nextBoard = getTargetBoardById(nextId);
+              boardTbody.querySelectorAll('[data-wiz-board-id]').forEach((row) => {
+                const active = row.getAttribute('data-wiz-board-id') === nextBoard.id;
+                row.classList.toggle('is-selected', active);
+                row.setAttribute('aria-selected', active ? 'true' : 'false');
+              });
+              if (boardDetailsEl) {
+                boardDetailsEl.innerHTML = renderSelectedBoardDetails(nextBoard);
+              }
+            });
+          });
+        };
+
+        bindBoardRowClicks();
+
+        boardSearchInput?.addEventListener('input', () => {
+          state.boardSearch = boardSearchInput.value;
+          const filtered = filterBoards(state.boardSearch);
+          if (boardTbody) {
+            boardTbody.innerHTML = renderBoardRows(filtered, state.selectedBoardId);
+            bindBoardRowClicks();
+          }
+          if (boardCountEl) {
+            boardCountEl.textContent = `Showing ${filtered.length} of ${ARTIX7_TARGET_CATALOG.length} Artix-7 targets`;
+          }
         });
 
         const addFilesBtn = this.modalRootEl.querySelector('[data-wiz-add-files]');
@@ -1343,19 +1537,21 @@ export class VivadoStartPage {
         this.modalRootEl.querySelector('[data-wiz-finish]')?.addEventListener('click', () => {
           const finalName = sanitizeProjectName(state.name, `project_${defaultNum}`);
           const finalTop = sanitizeModuleName(state.topModule, 'top');
+          const finalBoard = getTargetBoardById(state.selectedBoardId);
+          const finalXdcPath = finalBoard.id === 'basys3' ? 'constrs/basys3.xdc' : `constrs/${finalBoard.id}.xdc`;
           const files = [];
           if (state.createTopModule) {
             files.push({
               path: `src/${finalTop}.v`,
               type: 'verilog',
-              content: buildStarterVerilog(finalTop, state.projectType === 'rtl_starter'),
+              content: buildStarterVerilog(finalTop, state.projectType === 'rtl' && state.withStarterTemplate, finalBoard),
             });
           }
-          if (state.includeBasys3Xdc && !state.importedFiles.some((f) => f.type === 'xdc')) {
+          if (state.includeBoardXdc && !state.importedFiles.some((f) => f.type === 'xdc')) {
             files.push({
-              path: 'constrs/basys3.xdc',
+              path: finalXdcPath,
               type: 'xdc',
-              content: buildStarterXdc(),
+              content: buildStarterXdc(finalBoard),
             });
           }
           files.push(...state.importedFiles);
@@ -1365,8 +1561,11 @@ export class VivadoStartPage {
             location: `projects/${finalName}/${finalName}.xpr`,
             projectType: state.projectType,
             topModule: finalTop,
-            part: BASYS3_SPECS.part,
-            board: BASYS3_SPECS.board,
+            part: finalBoard.part,
+            board: finalBoard.boardName,
+            boardName: finalBoard.boardName,
+            boardPart: finalBoard.boardPart,
+            boardId: finalBoard.id,
             files,
           };
           close();
@@ -1527,7 +1726,24 @@ export class VivadoStartPage {
       _cat: classifyDemoCategory(d),
     }));
 
-    const categories = ['All', 'Voicebridge Competition Labs', 'RISC-V SoC', 'Basys 3 Reference Designs'];
+    const preferredCategories = [
+      'VoiceBridge 2026',
+      'Voicebridge Competition Labs',
+      'Vivado Classic',
+      'RISC-V SoC',
+      'Basys 3 Reference Designs',
+    ];
+    const discoveredCats = [];
+    for (const d of demos) {
+      if (d._cat && !discoveredCats.includes(d._cat)) {
+        discoveredCats.push(d._cat);
+      }
+    }
+    const categories = [
+      'All',
+      ...preferredCategories.filter((c) => discoveredCats.includes(c)),
+      ...discoveredCats.filter((c) => !preferredCategories.includes(c)),
+    ];
     let activeCat = 'All';
     let selectedId = demos[0]?.id || null;
     let copyName = demos[0] ? `${sanitizeProjectName(demos[0].name || demos[0].id)}_copy` : 'example_project';
@@ -1540,6 +1756,9 @@ export class VivadoStartPage {
           copyName = `${sanitizeProjectName(visible[0].name || visible[0].id)}_copy`;
         }
         const selected = demos.find((d) => d.id === selectedId) || visible[0] || null;
+        const selectedTarget = selected
+          ? getTargetBoardById(selected.boardId || selected.boardPart || selected.part || DEFAULT_BOARD.id)
+          : DEFAULT_BOARD;
 
         const tabsHtml = categories
           .map((cat) => {
@@ -1567,16 +1786,18 @@ export class VivadoStartPage {
           : `<div style="padding:28px;text-align:center;color:var(--vsp-text-muted);">No example projects in this category.</div>`;
 
         const cleanCopy = sanitizeProjectName(copyName, 'example_project');
+        const detailPart = selected?.part || selectedTarget.part;
+        const detailBoardName = selected?.boardName || selectedTarget.boardName;
         const detailHtml = selected
           ? `
             <div style="font-size:14px;font-weight:700;color:var(--vsp-text);">${escapeHtml(selected.title || selected.name)}</div>
-            <div style="font-size:12px;color:var(--vsp-text-secondary);line-height:1.5;">${escapeHtml(selected.description || 'Built-in Basys 3 reference project.')}</div>
+            <div style="font-size:12px;color:var(--vsp-text-secondary);line-height:1.5;">${escapeHtml(selected.description || 'Built-in Artix-7 reference project.')}</div>
             <table class="vsp-summary-table">
               <tbody>
                 <tr><th>Category</th><td>${escapeHtml(selected._cat)}</td></tr>
                 <tr><th>Top Module</th><td><code>${escapeHtml(selected.topModule || 'top')}</code></td></tr>
                 <tr><th>Testbench</th><td><code>${escapeHtml(selected.simTop || 'none')}</code></td></tr>
-                <tr><th>Target Part</th><td><code>${BASYS3_SPECS.part}</code> (${BASYS3_SPECS.board})</td></tr>
+                <tr><th>Target Part</th><td><code>${escapeHtml(detailPart)}</code> (${escapeHtml(detailBoardName)})</td></tr>
               </tbody>
             </table>
             <div class="vsp-field-group">

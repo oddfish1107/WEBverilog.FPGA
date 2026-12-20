@@ -1340,6 +1340,177 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   outline: none;
 }
 
+/* Multi-Level Verilog Instance Hierarchy Tree Rows (Light & Dark Mode) */
+.tree-inst-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 23px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  cursor: pointer;
+  color: var(--viv-text-primary);
+  user-select: none;
+  transition: background-color 0.08s ease;
+}
+
+.tree-inst-row.has-depth-guide {
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 12px,
+    var(--viv-border-subtle) 12px,
+    var(--viv-border-subtle) 13px,
+    transparent 13px,
+    transparent 14px
+  );
+  background-repeat: no-repeat;
+  background-position: 6px 0;
+  background-size: calc(var(--tree-depth, 0) * 14px) 100%;
+}
+
+.tree-inst-row:hover {
+  background-color: var(--viv-bg-row-hover);
+}
+
+.tree-inst-row.is-selected,
+.tree-inst-row.active {
+  background-color: var(--viv-bg-row-selected);
+  color: var(--viv-link);
+}
+
+.tree-inst-row.is-top {
+  font-weight: 700;
+}
+
+.tree-inst-row .sources-node-label {
+  gap: 4px;
+}
+
+.tree-inst-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 16px;
+  padding: 0;
+  margin-right: 1px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--viv-text-secondary);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.tree-inst-chevron:hover {
+  background: var(--viv-accent-soft);
+  color: var(--viv-link);
+}
+
+.tree-inst-chevron.is-leaf {
+  cursor: default;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.tree-inst-name {
+  font-family: var(--viv-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0f766e;
+}
+
+.tree-inst-sep {
+  color: var(--viv-text-muted);
+  font-weight: 400;
+  margin: 0 1px;
+}
+
+.tree-inst-mod {
+  font-family: var(--viv-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--viv-text-primary);
+}
+
+.tree-inst-row.is-selected .tree-inst-mod,
+.tree-inst-row.active .tree-inst-mod {
+  color: var(--viv-link);
+}
+
+.tree-inst-row.is-selected .tree-inst-name,
+.tree-inst-row.active .tree-inst-name {
+  color: var(--viv-link);
+}
+
+.tree-inst-file {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--viv-text-muted);
+}
+
+.tree-inst-count {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--viv-bg-badge);
+  color: var(--viv-text-secondary);
+  border: 1px solid var(--viv-border-subtle);
+}
+
+.tree-inst-row:hover .sources-delete-btn,
+.tree-inst-row.is-selected .sources-delete-btn,
+.tree-inst-row.active .sources-delete-btn {
+  opacity: 0.92;
+}
+
+.sources-orphan-divider {
+  margin: 6px 4px 2px;
+  padding: 3px 4px 2px;
+  border-top: 1px dashed var(--viv-border-subtle);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--viv-text-muted);
+}
+
+:root[data-theme="dark"] .tree-inst-name,
+body[data-theme="dark"] .tree-inst-name,
+#vivado-app[data-theme="dark"] .tree-inst-name,
+body.dark-theme .tree-inst-name {
+  color: #5eead4;
+}
+
+:root[data-theme="dark"] .tree-inst-row.has-depth-guide,
+body[data-theme="dark"] .tree-inst-row.has-depth-guide,
+#vivado-app[data-theme="dark"] .tree-inst-row.has-depth-guide,
+body.dark-theme .tree-inst-row.has-depth-guide {
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 12px,
+    rgba(148, 163, 184, 0.24) 12px,
+    rgba(148, 163, 184, 0.24) 13px,
+    transparent 13px,
+    transparent 14px
+  );
+}
+
+:root[data-theme="dark"] .tree-inst-file,
+body[data-theme="dark"] .tree-inst-file,
+#vivado-app[data-theme="dark"] .tree-inst-file,
+body.dark-theme .tree-inst-file {
+  color: #94a3b8;
+}
+
 /* Drag-and-Drop File Import Highlight */
 #sources-pane.is-drag-over,
 #panel-editor.is-drag-over {

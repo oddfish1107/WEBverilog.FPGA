@@ -948,6 +948,77 @@ await test('17. Dot 3 Hardware Debug Studio (ILA Trigger/VCD, VIO, XADC, PS/2), 
   }
 });
 
+// 18. v2025.7.0 Dot 4 Grand Finale (Full Vivado Tcl Interpreter, 12 Demos incl. wave_gen & VoiceBridge Starter, 5-Board Artix-7 Target Catalog)
+await test('18. Dot 4 Grand Finale (Full Tcl Engine, wave_gen + VoiceBridge 2026 Starter Synth/Sim, 5-Board Artix-7 Catalog)', async () => {
+  const { evalTclExpr, VivadoTclInterpreter } = await import('../public/js/core/tcl-interpreter.js');
+  const { ARTIX7_TARGET_CATALOG, getTargetBoardById } = await import('../public/js/core/project-store.js');
+
+  // 18a. Full Tcl Interpreter (set, expr, proc, foreach [get_ports *], if, source, loop watchdog)
+  assert.equal(evalTclExpr('10 * 3 + 5'), 35);
+  const printed = [];
+  const interp = new VivadoTclInterpreter({
+    print: (msg) => printed.push(String(msg)),
+    handlers: {
+      get_ports: () => ['clk', 'btnC', 'led'],
+      source: (p) => (p === 'helper.tcl' ? 'set sourced_val [expr {21 * 2}]' : ''),
+    },
+  });
+  await interp.evalScript(`
+    set a 10
+    set b [expr {$a * 3 + 5}]
+    proc add2 {x y} { return [expr {$x + $y}] }
+    set sum [add2 12 30]
+    set seen ""
+    foreach p [get_ports *] { lappend seen $p }
+    if {$b > 30} { set tag "BIG" } else { set tag "SMALL" }
+    source helper.tcl
+    puts "SUM=$sum TAG=$tag SRC=$sourced_val COUNT=[llength $seen] COLON=$a:$b"
+  `);
+  assert.ok(printed.some((l) => l.includes('SUM=42 TAG=BIG SRC=42 COUNT=3 COLON=10:35')), `Unexpected Tcl output: ${printed.join(' | ')}`);
+  let loopCaught = false;
+  try {
+    await interp.evalScript('while {1} { incr x }');
+  } catch {
+    loopCaught = true;
+  }
+  assert.equal(loopCaught, true, 'Infinite Tcl while loop must be caught cleanly by watchdog');
+
+  // 18b. 12 Demos including #11 vivado_wave_gen_basys3 & #12 voicebridge_v1_starter (both synthesize with 0 DRC errors!)
+  assert.equal(DEMO_PROJECTS.length, 12, 'Expected 12 bundled demos including wave_gen & VoiceBridge 2026 Starter');
+  for (const demoId of ['vivado_wave_gen_basys3', 'voicebridge_v1_starter']) {
+    const demo = DEMO_PROJECTS.find((p) => p.id === demoId);
+    assert.ok(demo, `Missing demo ${demoId}`);
+    const xdc = demo.files.find((f) => f.type === 'xdc')?.content || '';
+    const synth = await runFullSynthesis(demo.files.filter((f) => f.type === 'verilog'), xdc, {
+      topModule: demo.topModule,
+      forceLocalWasm: true,
+      preferBackend: false,
+    });
+    assert.equal(synth.ok, true, `${demoId}: synthesis must pass`);
+    const parsedXdc = parseXdc(xdc, synth.topPorts);
+    const drc = runVivadoDrc(synth.topPorts, parsedXdc);
+    const drcErrors = drc.filter((d) => d.severity === 'ERROR');
+    assert.equal(drcErrors.length, 0, `${demoId}: expected 0 DRC errors, got ${JSON.stringify(drcErrors)}`);
+  }
+
+  // 18c. 5-Board Artix-7 Target Catalog & custom board .xpr persistence
+  assert.equal(ARTIX7_TARGET_CATALOG.length, 5, 'Expected 5 Artix-7 target boards');
+  assert.equal(getTargetBoardById('ac701').part, 'xc7a200tfbg676-2');
+  const store = new ProjectWorkspaceStore();
+  await store.init({ backendAvailable: false });
+  const acProj = await store.createProject({
+    name: 'ac701_test',
+    part: 'xc7a200tfbg676-2',
+    boardName: 'AMD/Xilinx AC701 Evaluation Kit',
+    boardPart: 'xilinx.com:ac701:part0:1.4',
+    projectType: 'rtl',
+    topModule: 'top',
+    files: [{ path: 'src/top.v', type: 'verilog', content: 'module top(input a, output b); assign b = a; endmodule' }],
+  });
+  assert.equal(acProj.part, 'xc7a200tfbg676-2');
+  assert.equal(acProj.boardPart, 'xilinx.com:ac701:part0:1.4');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

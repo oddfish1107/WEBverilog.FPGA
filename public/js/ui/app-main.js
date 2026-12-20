@@ -52,6 +52,7 @@ import {
   getDemoProjectById,
 } from '../examples/demo-projects.js';
 import { ProjectWorkspaceStore } from '../core/project-store.js';
+import * as projectStoreMod from '../core/project-store.js';
 import { VivadoStartPage } from './start-page.js';
 import {
   openManageIpModal,
@@ -97,6 +98,30 @@ const ALL_SOURCE_GROUP_KEYS = ['design', 'ip', 'mem', 'constraints', 'sim', 'com
 const IMPORTABLE_EXT_RE = /\.(v|sv|vh|xdc|mem|hex|coe|txt|xci|veo)$/i;
 const DEFERRED_DRC_NOTE = '[Deferred to Bitstream] Assign PACKAGE_PIN & LVCMOS33 in .xdc before Implementation / Programming Basys 3 board.';
 
+const XILINX_KNOWN_MODULES = new Set([
+  'BUFG', 'BUFGCE', 'BUFGMUX', 'BUFGMUX_CTRL', 'BUFR', 'BUFIO', 'BUFH', 'BUFHCE',
+  'IBUF', 'IBUFDS', 'IBUFG', 'IBUFGDS', 'OBUF', 'OBUFDS', 'OBUFT', 'IOBUF', 'IOBUFDS',
+  'ODDR', 'IDDR', 'ISERDESE2', 'OSERDESE2', 'IDELAYE2', 'IDELAYCTRL',
+  'MMCME2_BASE', 'MMCME2_ADV', 'PLLE2_BASE', 'PLLE2_ADV',
+  'RAMB18E1', 'RAMB36E1', 'FIFO18E1', 'FIFO36E1', 'DSP48E1', 'XADC',
+  'STARTUP2', 'STARTUPE2', 'ICAPE2', 'USR_ACCESSE2', 'DNA_PORT', 'EFUSE_USR',
+  'LUT1', 'LUT2', 'LUT3', 'LUT4', 'LUT5', 'LUT6', 'LUT6_2',
+  'FDRE', 'FDSE', 'FDCE', 'FDPE', 'LDCE', 'LDPE',
+  'CARRY4', 'MUXF7', 'MUXF8', 'SRL16E', 'SRLC32E', 'RAM32X1S', 'RAM64X1S', 'RAM32M', 'RAM64M',
+  'clk_wiz_0', 'blk_mem_gen_0', 'fifo_generator_0', 'axi_uartlite_0',
+  'ila_0', 'vio_0', 'xadc_wiz_0', 'cordic_0', 'dds_compiler_0',
+  'fir_compiler_0', 'xfft_0', 'mult_gen_0', 'div_gen_0',
+]);
+
+const ARTIX7_DIE_RESOURCES = {
+  xc7a15t: { maxLut: 10400, maxFf: 20800, maxBram: 25, maxDsp: 45, maxIo: 106 },
+  xc7a35t: { maxLut: 20800, maxFf: 41600, maxBram: 50, maxDsp: 90, maxIo: 106 },
+  xc7a50t: { maxLut: 32600, maxFf: 65200, maxBram: 75, maxDsp: 120, maxIo: 150 },
+  xc7a75t: { maxLut: 47200, maxFf: 94400, maxBram: 105, maxDsp: 180, maxIo: 210 },
+  xc7a100t: { maxLut: 63400, maxFf: 126800, maxBram: 135, maxDsp: 240, maxIo: 210 },
+  xc7a200t: { maxLut: 134600, maxFf: 269200, maxBram: 365, maxDsp: 740, maxIo: 400 },
+};
+
 /* ----------------------------------------------------------------------------
  * Utility Helpers
  * -------------------------------------------------------------------------- */
@@ -137,6 +162,10 @@ function cloneDemoProject(demo) {
     name: demo.name || 'project_1',
     title: demo.title || demo.name,
     description: demo.description || '',
+    part: demo.part || BASYS3_PART.part,
+    boardName: demo.boardName || 'Digilent Basys 3',
+    boardPart: demo.boardPart || 'digilentinc.com:basys3:part0:1.2',
+    projectType: demo.projectType || 'rtl',
     topModule: demo.topModule || '',
     simTop: demo.simTop || '',
     recommendedTurbo: Boolean(demo.recommendedTurbo),
@@ -247,6 +276,10 @@ class VivadoWebStudioApp {
     this.sourcesExpanded = true;
     this.selectedSourcePath = null;
     this.collapsedSourceGroups = new Set();
+    this.collapsedInstances = new Set();
+    this.selectedInstanceKey = null;
+    this._allCollapsibleInstanceKeys = new Set();
+    this._lastModuleHierarchy = null;
     this.summaryView = 'overview';
 
     this.backendInfo = { available: false, engines: {} };
@@ -443,8 +476,18 @@ class VivadoWebStudioApp {
       },
       onCreateProject: async (spec) => {
         const created = await this.projectStore.createProject(spec);
+        if (created && spec) {
+          if (spec.part && !created.part) created.part = spec.part;
+          if (spec.boardName && !created.boardName) created.boardName = spec.boardName;
+          if (spec.boardPart && !created.boardPart) created.boardPart = spec.boardPart;
+          if (spec.projectType && !created.projectType) created.projectType = spec.projectType;
+        }
         this.openWorkspaceProject(created);
-        this.tclConsole?.print(`INFO: [Project] Created project "${created.name}" in ${created.locationPath || `projects/${created.id}`}.`, 'info');
+        const targetInfo = this._getTargetPartInfo(created);
+        this.tclConsole?.print(
+          `INFO: [Project] Created project "${created.name}" (${targetInfo.part} — ${targetInfo.boardName}) in ${created.locationPath || `projects/${created.id}`}.`,
+          'info'
+        );
       },
       onCloneExample: async (demoId, newName, demoObj) => {
         const demo = demoObj || getDemoProjectById(demoId) || DEMO_PROJECTS[0];
@@ -839,6 +882,8 @@ class VivadoWebStudioApp {
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
+    this.collapsedInstances.clear();
+    this.selectedInstanceKey = null;
 
     const primaryV = this.project.files.find((f) => getFileCategory(f) === 'verilog') || this.project.files[0];
     const xdcFile = this.project.files.find((f) => getFileCategory(f) === 'xdc');
@@ -857,6 +902,7 @@ class VivadoWebStudioApp {
     this._refreshStaticAnalysis();
     const restored = this._restoreProjectRunCache(this.project);
     this._renderAllProjectViews();
+    this._renderDefaultTargetPartProperties();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
     this._syncHardwareDebugState();
@@ -865,9 +911,10 @@ class VivadoWebStudioApp {
     }
     this.activateWorkspacePanel('panel-summary');
     this._updateContextBanner('project');
-    this._setStatusHint(`Opened project "${this.project.name}" (${this.project.files.length} files).`);
+    const partInfo = this._getTargetPartInfo();
+    this._setStatusHint(`Opened project "${this.project.name}" (${partInfo.part}, ${this.project.files.length} files).`);
     this.tclConsole?.print(
-      `INFO: [Project] Opened project "${this.project.name}" (${this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`}).`,
+      `INFO: [Project] Opened project "${this.project.name}" [${partInfo.part} / ${partInfo.boardName}] (${this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`}).`,
       'info'
     );
   }
@@ -1626,13 +1673,36 @@ class VivadoWebStudioApp {
     const tclMount = $('tcl-console-mount');
     if (tclMount) {
       this.tclConsole = new VivadoTclConsole(tclMount, {
-        getState: () => ({
-          project: this.project,
-          synthesisResult: this.synthesisResult,
-          topPorts: this._getTopPorts(),
-          xdcText: this._getProjectXdcText(),
-        }),
+        getState: () => {
+          const targetInfo = this._getTargetPartInfo();
+          return {
+            project: this.project,
+            synthesisResult: this.synthesisResult,
+            implResult: this.implResult,
+            topPorts: this._getTopPorts(),
+            xdcText: this._getProjectXdcText(),
+            part: targetInfo.part,
+            boardName: targetInfo.boardName,
+            files: this.project?.files || [],
+          };
+        },
         synth_design: async () => this.runSynthesisFlow({ switchToSchematic: false }),
+        opt_design: async () => {
+          const ok = await this.runImplementationFlow({ openDeviceView: false });
+          return ok ? 'opt_design complete (impl_1)' : 'opt_design failed';
+        },
+        place_design: async () => {
+          const ok = await this.runImplementationFlow({ openDeviceView: false });
+          return ok ? 'place_design complete (impl_1)' : 'place_design failed';
+        },
+        phys_opt_design: async () => {
+          const ok = await this.runImplementationFlow({ openDeviceView: false });
+          return ok ? 'phys_opt_design complete (impl_1)' : 'phys_opt_design failed';
+        },
+        route_design: async () => {
+          const ok = await this.runImplementationFlow({ openDeviceView: false });
+          return ok ? 'route_design complete (impl_1)' : 'route_design failed';
+        },
         launch_runs: async (args) => {
           const joined = Array.isArray(args) ? args.join(' ') : String(args || '');
           if (/impl_1/i.test(joined)) {
@@ -1642,11 +1712,80 @@ class VivadoWebStudioApp {
             await this.runSynthesisFlow({ switchToSchematic: false });
           }
         },
+        open_run: async (args) => {
+          const raw = Array.isArray(args)
+            ? args.filter((a) => !String(a).startsWith('-')).join(' ')
+            : (typeof args === 'object' && args?.run ? args.run : String(args || ''));
+          if (/impl/i.test(raw)) {
+            await this.openDesignToolFlow('impl', 'device');
+            return 'Opened implemented design (impl_1)';
+          }
+          await this.openSchematicFlow('xc7');
+          return 'Opened synthesized design (synth_1)';
+        },
         onRunImplementation: async () => this.runImplementationFlow(),
         write_bitstream: async () => this.runGenerateBitstreamFlow(),
         launch_simulation: async () => this.runSimulationFlow(),
+        run: async (args) => {
+          const runTimeNs = this._parseTclSimTimeNs(args);
+          await this.runSimulationFlow({ simMode: this.currentSimMode, runTimeNs });
+          return runTimeNs ? `Simulation ran for ${runTimeNs} ns` : 'Simulation complete';
+        },
         open_hw_manager: async () => this.openHardwareManagerFlow(),
         program_hw_devices: async () => this.programDeviceFlow(),
+        run_hw_ila: async () => {
+          if (typeof this.hwDebugStudio?.triggerImmediate === 'function') {
+            this.hwDebugStudio.triggerImmediate();
+            return 'INFO: [Labtools 27-3405] Triggered hw_ila_1 immediate capture.';
+          }
+          return 'WARNING: [Labtools 27-3401] hw_ila_1 is not armed. Open Hardware Manager -> ILA Debug Studio.';
+        },
+        refresh_hw_device: async () => {
+          this._syncHardwareDebugState();
+          const info = this._getTargetPartInfo();
+          return `INFO: [Labtools 27-2302] Device ${info.device}_0 (${info.boardName}) refreshed successfully.`;
+        },
+        report_methodology: async () => {
+          await this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'methodology');
+          return this._formatMethodologySummary();
+        },
+        report_clock_interaction: async () => {
+          await this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'clock-interaction');
+          return this._formatClockInteractionSummary();
+        },
+        get_pins: (args) => this._getPinsList(args),
+        get_clocks: (args) => this._getClocksList(args),
+        all_inputs: () => {
+          const ports = this._getTopPorts();
+          return ports
+            .filter((p) => /^(in|input|inout)$/i.test(String(p.direction || p.dir || '')))
+            .map((p) => p.name);
+        },
+        all_outputs: () => {
+          const ports = this._getTopPorts();
+          return ports
+            .filter((p) => /^(out|output|inout)$/i.test(String(p.direction || p.dir || '')))
+            .map((p) => p.name);
+        },
+        all_registers: () => this._getRegistersList(),
+        create_clock: (args, rawLine) => this._appendXdcConstraintFromTcl('create_clock', args, rawLine),
+        set_false_path: (args, rawLine) => this._appendXdcConstraintFromTcl('set_false_path', args, rawLine),
+        set_input_delay: (args, rawLine) => this._appendXdcConstraintFromTcl('set_input_delay', args, rawLine),
+        set_output_delay: (args, rawLine) => this._appendXdcConstraintFromTcl('set_output_delay', args, rawLine),
+        readFile: (filePath) => this._readProjectFileForTcl(filePath),
+        source: (args) => {
+          const targetPath = Array.isArray(args) ? args[0] : (typeof args === 'object' ? args?.path || args?.file : args);
+          return this._readProjectFileForTcl(targetPath);
+        },
+        current_design: () => this.project?.topModule || '',
+        current_project: () => this.project?.name || '',
+        get_files: (args) => {
+          const allPaths = (this.project?.files || []).map((f) => f.path);
+          const pat = this._extractTclPatternArg(args);
+          if (!pat || pat === '*') return allPaths;
+          const re = this._globToRegex(pat);
+          return allPaths.filter((p) => re.test(p) || re.test(p.split('/').pop()));
+        },
         onUpdateXdc: (xdcText) => {
           this._setProjectXdcText(xdcText);
           this._refreshPinPlannerAndDrc();
@@ -2230,6 +2369,8 @@ class VivadoWebStudioApp {
     this.bannerMode = 'project';
     this._lastAutoTopKey = '';
     this._lastAutoSimTopKey = '';
+    this.collapsedInstances.clear();
+    this.selectedInstanceKey = null;
 
     // Open primary Verilog file + basys3.xdc in tabs
     const primaryV = this.project.files.find((f) => getFileCategory(f) === 'verilog') || this.project.files[0];
@@ -2243,6 +2384,7 @@ class VivadoWebStudioApp {
     this._refreshStaticAnalysis();
     const restored = this._restoreProjectRunCache(this.project);
     this._renderAllProjectViews();
+    this._renderDefaultTargetPartProperties();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
     this._syncHardwareDebugState();
@@ -2483,6 +2625,292 @@ class VivadoWebStudioApp {
   }
 
   /* --------------------------------------------------------------------------
+   * Multi-Board Artix-7 Target Info & Tcl Engine Helpers
+   * ------------------------------------------------------------------------ */
+  _getTargetPartInfo(proj = this.project) {
+    const rawPart = String(
+      proj?.part || proj?.settings?.general?.targetPart || BASYS3_PART.part
+    ).trim() || BASYS3_PART.part;
+
+    const catalog = Array.isArray(projectStoreMod?.ARTIX7_TARGET_CATALOG)
+      ? projectStoreMod.ARTIX7_TARGET_CATALOG
+      : [];
+    const byId = typeof projectStoreMod?.getTargetBoardById === 'function'
+      ? (projectStoreMod.getTargetBoardById(proj?.boardId || proj?.boardPart || rawPart) || null)
+      : null;
+    const catMatch = byId || catalog.find((entry) => {
+      if (!entry) return false;
+      const pMatch = entry.part && entry.part.toLowerCase() === rawPart.toLowerCase();
+      const bMatch = proj?.boardPart && entry.boardPart && entry.boardPart.toLowerCase() === String(proj.boardPart).toLowerCase();
+      const nMatch = proj?.boardName && entry.boardName && entry.boardName.toLowerCase() === String(proj.boardName).toLowerCase();
+      return bMatch || nMatch || pMatch;
+    }) || null;
+
+    const partLower = rawPart.toLowerCase();
+    const dieMatch = /^(xc7a\d+t)/i.exec(partLower);
+    const dieKey = dieMatch ? dieMatch[1].toLowerCase() : 'xc7a35t';
+    const dieRes = ARTIX7_DIE_RESOURCES[dieKey] || {
+      maxLut: BASYS3_PART.maxLut,
+      maxFf: BASYS3_PART.maxFf,
+      maxBram: BASYS3_PART.maxBram,
+      maxDsp: BASYS3_PART.maxDsp,
+      maxIo: BASYS3_PART.maxIo,
+    };
+
+    const pkgMatch = /^xc7a\d+ti?([a-z]{3}\d+)/i.exec(partLower);
+    const spdMatch = /(-[0-9]+[a-z]*)$/i.exec(rawPart);
+    const pkg = catMatch?.package || (pkgMatch ? pkgMatch[1] : BASYS3_PART.package || 'cpg236');
+    const speed = catMatch?.speed || (spdMatch ? spdMatch[1] : '-1');
+
+    const isDefaultBasys3 = partLower === BASYS3_PART.part.toLowerCase() && !proj?.boardName;
+    const boardName = proj?.boardName || catMatch?.boardName || catMatch?.name || (isDefaultBasys3 ? 'Digilent Basys 3' : `Artix-7 (${rawPart})`);
+    const boardPart = proj?.boardPart || catMatch?.boardPart || (isDefaultBasys3 ? 'digilentinc.com:basys3:part0:1.2' : `xilinx.com:${dieKey}:part0:1.0`);
+    const shortBoard = boardName
+      .replace(/^Digilent\s+/i, '')
+      .replace(/^AMD\s+/i, '')
+      .replace(/^Xilinx\s+/i, '');
+
+    return {
+      part: rawPart,
+      device: dieKey,
+      family: catMatch?.family || 'Artix-7',
+      package: pkg,
+      speed,
+      boardName,
+      boardPart,
+      shortBoard,
+      clockMhz: Number(catMatch?.clockMhz) || 100,
+      clockPin: catMatch?.clockPin || (isDefaultBasys3 || /basys\s*3/i.test(boardName) ? 'W5' : 'E3'),
+      maxLut: Number(catMatch?.maxLut ?? catMatch?.luts) || dieRes.maxLut,
+      maxFf: Number(catMatch?.maxFf ?? catMatch?.ffs) || dieRes.maxFf,
+      maxBram: Number(catMatch?.maxBram ?? catMatch?.bram) || dieRes.maxBram,
+      maxDsp: Number(catMatch?.maxDsp ?? catMatch?.dsp) || dieRes.maxDsp,
+      maxIo: Number(catMatch?.maxIo ?? catMatch?.io) || dieRes.maxIo,
+    };
+  }
+
+  _updateTargetPartDisplay() {
+    const info = this._getTargetPartInfo();
+    const pill = $('top-part-pill') || document.querySelector('.window-part-pill');
+    if (pill) {
+      pill.textContent = `${info.part} • ${info.shortBoard}`;
+      pill.title = `Target FPGA Part: ${info.boardName} (${info.part})`;
+    }
+    const bannerBoard = $('banner-board-tag') || document.querySelector('.banner-board-tag');
+    if (bannerBoard) {
+      bannerBoard.textContent = `${info.boardName} • ${info.clockPin} ${info.clockMhz} MHz • LVCMOS33`;
+    }
+    const runsPart = $('design-runs-part-label');
+    if (runsPart) {
+      runsPart.textContent = `Part: ${info.part} (${info.family})`;
+    }
+    const menuSettings = $('menu-settings-part-label');
+    if (menuSettings) {
+      menuSettings.textContent = `Settings (${info.part})...`;
+    }
+  }
+
+  _renderDefaultTargetPartProperties() {
+    const info = this._getTargetPartInfo();
+    this._renderProperties(`Target Part: ${info.part}`, [
+      ['NAME', info.part],
+      ['ARCHITECTURE', 'artix7'],
+      ['BOARD', info.boardName],
+      ['BOARD_PART', info.boardPart],
+      ['PACKAGE', info.package],
+      ['SPEED', info.speed],
+      ['AVAILABLE_LUTS', String(info.maxLut)],
+      ['AVAILABLE_FFS', String(info.maxFf)],
+      ['AVAILABLE_BRAMS', String(info.maxBram)],
+      ['AVAILABLE_DSPS', String(info.maxDsp)],
+      ['USER_IO_PINS', `${info.maxIo} (LVCMOS33)`],
+      ['SYSCLK_PIN', `${info.clockPin} (${info.clockMhz.toFixed(3)} MHz)`],
+    ], { kind: 'target_part' });
+  }
+
+  _globToRegex(pattern) {
+    const clean = String(pattern || '*').trim().replace(/^\{|\}$/g, '').replace(/^"|"$/g, '') || '*';
+    const escaped = clean.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp(`^${escaped}$`, 'i');
+  }
+
+  _extractTclPatternArg(args) {
+    if (!args) return '*';
+    if (typeof args === 'string') return args.trim() || '*';
+    if (Array.isArray(args)) {
+      for (let i = args.length - 1; i >= 0; i--) {
+        const tok = String(args[i] ?? '').trim();
+        if (tok && !tok.startsWith('-')) return tok;
+      }
+      return '*';
+    }
+    if (typeof args === 'object') {
+      return String(args.pattern || args.arg || args.name || '*').trim() || '*';
+    }
+    return '*';
+  }
+
+  _parseTclSimTimeNs(args) {
+    const raw = Array.isArray(args) ? args.join(' ') : String(args || '');
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed || trimmed === 'all' || trimmed === '-all') return null;
+    const m = /^(\d+(?:\.\d+)?)\s*(ps|ns|us|ms|s)?$/i.exec(trimmed.replace(/\s+/g, ''));
+    if (!m) return null;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const unit = (m[2] || 'ns').toLowerCase();
+    if (unit === 'ps') return Math.max(1, Math.round(val / 1000));
+    if (unit === 'us') return Math.round(val * 1000);
+    if (unit === 'ms') return Math.round(val * 1_000_000);
+    if (unit === 's') return Math.round(val * 1_000_000_000);
+    return Math.round(val);
+  }
+
+  _readProjectFileForTcl(rawPath) {
+    if (!this.project?.files?.length) return null;
+    const cleaned = String(rawPath || '')
+      .trim()
+      .replace(/^\{|\}$/g, '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+    if (!cleaned) return null;
+    const lower = cleaned.toLowerCase();
+    const baseLower = lower.split('/').pop();
+    const exact = this.project.files.find((f) => String(f.path || '').replace(/\\/g, '/') === cleaned);
+    if (exact) return exact.content || '';
+    const ci = this.project.files.find((f) => String(f.path || '').replace(/\\/g, '/').toLowerCase() === lower);
+    if (ci) return ci.content || '';
+    const byBase = this.project.files.find((f) => String(f.path || '').replace(/\\/g, '/').split('/').pop().toLowerCase() === baseLower);
+    if (byBase) return byBase.content || '';
+    return null;
+  }
+
+  _appendXdcConstraintFromTcl(cmdName, args, rawLine = '') {
+    const argsStr = Array.isArray(args)
+      ? args.map((a) => String(a)).join(' ')
+      : typeof args === 'string'
+        ? args
+        : '';
+    const line = (rawLine && String(rawLine).trim().toLowerCase().startsWith(cmdName.toLowerCase()))
+      ? String(rawLine).trim()
+      : `${cmdName}${argsStr ? ' ' + argsStr.trim() : ''}`.trim();
+    const curXdc = this._getProjectXdcText();
+    const existingLines = curXdc.split(/\r?\n/).map((l) => l.trim());
+    if (!existingLines.includes(line)) {
+      const nextXdc = curXdc.trimEnd() ? `${curXdc.trimEnd()}\n${line}\n` : `${line}\n`;
+      this._setProjectXdcText(nextXdc);
+      this._refreshPinPlannerAndDrc();
+    }
+    const xdcPath = this._getProjectXdcFile()?.path || 'constraints/basys3.xdc';
+    return `INFO: [Constraints 18-5210] Added "${line}" to ${xdcPath}.`;
+  }
+
+  _getPinsList(args) {
+    const pat = this._extractTclPatternArg(args);
+    const re = this._globToRegex(pat);
+    const pins = [];
+    for (const p of this._getTopPorts()) {
+      if (p?.name) pins.push(p.name);
+    }
+    const netlist = this.synthesisResult?.xc7Json || this.synthesisResult?.rtlJson;
+    const mod = netlist?.modules?.[this.synthesisResult?.topModule || this.project?.topModule]
+      || Object.values(netlist?.modules || {})[0];
+    if (mod?.cells) {
+      for (const [cellName, cellDef] of Object.entries(mod.cells)) {
+        const cleanCell = cellName.replace(/^\\/, '');
+        const conns = cellDef?.connections || {};
+        for (const pinName of Object.keys(conns)) {
+          pins.push(`${cleanCell}/${pinName}`);
+        }
+      }
+    }
+    return pins.filter((p) => re.test(p));
+  }
+
+  _getClocksList(args) {
+    const pat = this._extractTclPatternArg(args);
+    const re = this._globToRegex(pat);
+    const xdcText = this._getProjectXdcText();
+    const parsed = parseXdc(xdcText, this._getTopPorts());
+    const names = [];
+    for (const c of (parsed?.clocks || [])) {
+      const n = c?.name || c?.clockName || c?.port;
+      if (n && !names.includes(n)) names.push(n);
+    }
+    const reClk = /\bcreate_clock\b[^\n]*?-name\s+\{?([^\s\]}]+)\}?/gi;
+    let m;
+    while ((m = reClk.exec(xdcText)) !== null) {
+      if (m[1] && !names.includes(m[1])) names.push(m[1]);
+    }
+    return names.filter((n) => re.test(n));
+  }
+
+  _getRegistersList() {
+    const regs = [];
+    const netlist = this.synthesisResult?.xc7Json || this.synthesisResult?.rtlJson;
+    const mod = netlist?.modules?.[this.synthesisResult?.topModule || this.project?.topModule]
+      || Object.values(netlist?.modules || {})[0];
+    if (mod?.cells) {
+      for (const [cellName, cellDef] of Object.entries(mod.cells)) {
+        const t = String(cellDef?.type || '');
+        if (/^(FDRE|FDSE|FDCE|FDPE|LDCE|LDPE|\$dff|\$dffe|\$sdff|\$sdffe|\$adff|\$adffe|\$dlatch)/i.test(t)) {
+          regs.push(cellName.replace(/^\\/, ''));
+        }
+      }
+    }
+    if (regs.length === 0 && Array.isArray(this.implResult?.placements)) {
+      for (const pl of this.implResult.placements) {
+        if (/^(FDRE|FDSE|FDCE|FDPE|FF)/i.test(String(pl?.type || pl?.kind || ''))) {
+          regs.push(pl.name || pl.cell || pl.site);
+        }
+      }
+    }
+    return regs;
+  }
+
+  _formatMethodologySummary() {
+    const info = this._getTargetPartInfo();
+    const topPorts = this._getTopPorts();
+    const xdcText = this._getProjectXdcText();
+    const parsed = parseXdc(xdcText, topPorts);
+    const drc = runVivadoDrc(topPorts, parsed, this.synthesisResult?.utilization || {});
+    const clocks = this._getClocksList('*');
+    const errs = drc.filter((d) => d.severity === 'ERROR').length;
+    const crits = drc.filter((d) => d.severity === 'CRITICAL WARNING').length;
+    const warns = drc.filter((d) => d.severity === 'WARNING').length;
+    return [
+      `Methodology Report — Design: ${this.project?.topModule || '(none)'} | Part: ${info.part}`,
+      `  Clocks Constrained : ${clocks.length > 0 ? clocks.join(', ') : 'None (TIMING-17)'}`,
+      `  Registers Found    : ${this._getRegistersList().length}`,
+      `  Findings Summary   : ${errs} Error(s), ${crits} Critical Warning(s), ${warns} Warning(s)`,
+    ].join('\n');
+  }
+
+  _formatClockInteractionSummary() {
+    const info = this._getTargetPartInfo();
+    const xdcText = this._getProjectXdcText();
+    const parsed = parseXdc(xdcText, this._getTopPorts());
+    const clocks = parsed?.clocks || [];
+    const lines = [
+      `Clock Interaction Report — Design: ${this.project?.topModule || '(none)'} | Part: ${info.part}`,
+    ];
+    if (clocks.length === 0) {
+      lines.push('  No clocks constrained in active .xdc (use create_clock to define primary clock).');
+    } else {
+      for (const clk of clocks) {
+        const period = Number(clk.periodNs || clk.period || 10);
+        const mhz = period > 0 ? (1000 / period).toFixed(2) : '—';
+        lines.push(`  Clock "${clk.name || 'sys_clk_pin'}" on port [${clk.port || 'clk'}]: Period=${period.toFixed(3)} ns (${mhz} MHz) -> Intra-Clock: Safe`);
+      }
+      if (clocks.length > 1) {
+        lines.push(`  Inter-Clock Pairs: ${clocks.length * (clocks.length - 1)} path group(s) analyzed (check CDC constraints).`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /* --------------------------------------------------------------------------
    * Render All Vivado Views (Summary, Sources, Design Runs, Messages, Block Design)
    * ------------------------------------------------------------------------ */
   _renderAllProjectViews() {
@@ -2491,6 +2919,7 @@ class VivadoWebStudioApp {
       const loc = this.project.locationPath || `projects/${this.project.id}/${this.project.name}.xpr`;
       titleEl.textContent = `${this.project.name} - [${loc}] - Vivado 2025.2 Web Studio`;
     }
+    this._updateTargetPartDisplay();
     this._updateContextBanner();
     this._renderSourcesTree();
     this._renderEditorTabs();
@@ -2501,6 +2930,284 @@ class VivadoWebStudioApp {
       const rptMount = $('reports-mount');
       if (rptMount) renderReportsPanel(rptMount, this.synthesisResult);
     }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Recursive Multi-Level Verilog Instantiation Hierarchy Parser
+   * ------------------------------------------------------------------------ */
+  _parseVerilogModuleHierarchy(verilogFiles) {
+    const modulesByName = new Map();
+    const moduleOrder = [];
+
+    const stripCommentsAndStringsPreservingLines = (src) => {
+      const text = String(src || '');
+      let out = '';
+      let i = 0;
+      const n = text.length;
+      while (i < n) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (ch === '/' && next === '/') {
+          out += '  ';
+          i += 2;
+          while (i < n && text[i] !== '\n') {
+            out += ' ';
+            i++;
+          }
+        } else if (ch === '/' && next === '*') {
+          out += '  ';
+          i += 2;
+          while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
+            out += text[i] === '\n' ? '\n' : ' ';
+            i++;
+          }
+          if (i < n) {
+            out += '  ';
+            i += 2;
+          }
+        } else if (ch === '"') {
+          out += ' ';
+          i++;
+          while (i < n && text[i] !== '"') {
+            if (text[i] === '\\' && i + 1 < n) {
+              out += text[i + 1] === '\n' ? ' \n' : '  ';
+              i += 2;
+            } else {
+              out += text[i] === '\n' ? '\n' : ' ';
+              i++;
+            }
+          }
+          if (i < n) {
+            out += ' ';
+            i++;
+          }
+        } else {
+          out += ch;
+          i++;
+        }
+      }
+      return out;
+    };
+
+    const countLinesUpTo = (str, idx) => {
+      let line = 1;
+      for (let i = 0; i < idx && i < str.length; i++) {
+        if (str.charCodeAt(i) === 10) line++;
+      }
+      return line;
+    };
+
+    const skipBalanced = (str, idx, openCh, closeCh) => {
+      if (str[idx] !== openCh) return -1;
+      let depth = 0;
+      for (let i = idx; i < str.length; i++) {
+        if (str[i] === openCh) depth++;
+        else if (str[i] === closeCh) {
+          depth--;
+          if (depth === 0) return i + 1;
+        }
+      }
+      return -1;
+    };
+
+    const skipWs = (str, idx) => {
+      let i = idx;
+      while (i < str.length && /\s/.test(str[i])) i++;
+      return i;
+    };
+
+    const readIdent = (str, idx) => {
+      if (idx >= str.length || !/[A-Za-z_]/.test(str[idx])) return null;
+      let end = idx + 1;
+      while (end < str.length && /[A-Za-z0-9_$]/.test(str[end])) end++;
+      return { name: str.slice(idx, end), end };
+    };
+
+    // Pass 1: Discover all module declarations and their body spans
+    for (const file of (verilogFiles || [])) {
+      const cleaned = stripCommentsAndStringsPreservingLines(file?.content || '');
+      const modRe = /\b(?:macromodule|module)\s+(?:automatic\s+|static\s+)?([A-Za-z_][A-Za-z0-9_$]*)\b([\s\S]*?)\bendmodule\b/g;
+      let m;
+      while ((m = modRe.exec(cleaned)) !== null) {
+        const modName = m[1];
+        const declLine = countLinesUpTo(cleaned, m.index);
+        const bodyRaw = m[2] || '';
+        const bodyOffsetInFile = m.index + m[0].indexOf(bodyRaw);
+        if (!modulesByName.has(modName)) {
+          const entry = {
+            name: modName,
+            file: file.path,
+            line: declLine,
+            cleanedFile: cleaned,
+            bodyRaw,
+            bodyOffsetInFile,
+            instances: [],
+          };
+          modulesByName.set(modName, entry);
+          moduleOrder.push(entry);
+        }
+      }
+    }
+
+    // Collect known project IP module names from .xci files
+    const ipModuleNames = new Set();
+    for (const f of (this.project?.files || [])) {
+      const p = String(f.path || '');
+      if (/\.xci$/i.test(p)) {
+        const base = p.split('/').pop().replace(/\.xci$/i, '');
+        if (base) ipModuleNames.add(base);
+      }
+    }
+
+    const VERILOG_KEYWORDS = new Set([
+      'module', 'endmodule', 'macromodule', 'input', 'output', 'inout', 'wire', 'reg', 'logic',
+      'integer', 'real', 'time', 'realtime', 'genvar', 'parameter', 'localparam', 'defparam',
+      'assign', 'always', 'always_ff', 'always_comb', 'always_latch', 'initial', 'final',
+      'begin', 'end', 'if', 'else', 'case', 'casex', 'casez', 'endcase', 'default',
+      'for', 'while', 'repeat', 'forever', 'generate', 'endgenerate',
+      'function', 'endfunction', 'task', 'endtask', 'typedef', 'struct', 'enum', 'union',
+      'package', 'endpackage', 'import', 'export', 'interface', 'endinterface',
+      'and', 'nand', 'or', 'nor', 'xor', 'xnor', 'buf', 'not', 'bufif0', 'bufif1', 'notif0', 'notif1',
+      'pullup', 'pulldown', 'supply0', 'supply1', 'tri', 'tri0', 'tri1', 'wand', 'wor',
+      'signed', 'unsigned', 'posedge', 'negedge', 'edge', 'return', 'break', 'continue',
+    ]);
+
+    const isKnownTargetModule = (name) =>
+      !VERILOG_KEYWORDS.has(name) &&
+      (modulesByName.has(name) || XILINX_KNOWN_MODULES.has(name) || ipModuleNames.has(name));
+
+    // Pass 2: Scan each module body for child instantiations
+    for (const mod of moduleOrder) {
+      const body = mod.bodyRaw;
+      // Skip module header (#(...) and (...) up to the first top-level ';')
+      let pos = 0;
+      let parenDepth = 0;
+      while (pos < body.length) {
+        const ch = body[pos];
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === ';' && parenDepth === 0) {
+          pos++;
+          break;
+        }
+        pos++;
+      }
+
+      let atStmtBoundary = true;
+      while (pos < body.length) {
+        const ch = body[pos];
+        if (/\s/.test(ch)) {
+          pos++;
+          continue;
+        }
+        if (ch === ';' || ch === '{' || ch === '}' || ch === ':') {
+          atStmtBoundary = true;
+          pos++;
+          continue;
+        }
+        if (ch === ')') {
+          atStmtBoundary = true;
+          pos++;
+          continue;
+        }
+        if (ch === '(') {
+          const afterParen = skipBalanced(body, pos, '(', ')');
+          pos = afterParen > pos ? afterParen : pos + 1;
+          atStmtBoundary = true;
+          continue;
+        }
+        if (ch === '[') {
+          const afterBr = skipBalanced(body, pos, '[', ']');
+          pos = afterBr > pos ? afterBr : pos + 1;
+          continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+          const id = readIdent(body, pos);
+          const word = id.name;
+
+          if (atStmtBoundary && isKnownTargetModule(word)) {
+            let cur = skipWs(body, id.end);
+            // Optional #( ... ) parameter override
+            if (body[cur] === '#') {
+              cur = skipWs(body, cur + 1);
+              if (body[cur] === '(') {
+                const afterParam = skipBalanced(body, cur, '(', ')');
+                if (afterParam < 0) {
+                  pos = id.end;
+                  atStmtBoundary = false;
+                  continue;
+                }
+                cur = skipWs(body, afterParam);
+              }
+            }
+
+            // Parse one or more comma-separated instances: instName [range] ( ... ) [, instName2 (...)] ;
+            let parsedAny = false;
+            let scanCur = cur;
+            while (scanCur < body.length) {
+              const instId = readIdent(body, scanCur);
+              if (!instId || VERILOG_KEYWORDS.has(instId.name)) break;
+              let nextCur = skipWs(body, instId.end);
+              let arraySuffix = '';
+              if (body[nextCur] === '[') {
+                const afterArr = skipBalanced(body, nextCur, '[', ']');
+                if (afterArr < 0) break;
+                arraySuffix = body.slice(nextCur, afterArr).replace(/\s+/g, '');
+                nextCur = skipWs(body, afterArr);
+              }
+              if (body[nextCur] !== '(') break;
+              const afterPorts = skipBalanced(body, nextCur, '(', ')');
+              if (afterPorts < 0) break;
+              const afterWs = skipWs(body, afterPorts);
+              const term = body[afterWs];
+              if (term !== ';' && term !== ',') break;
+
+              const targetMod = modulesByName.get(word);
+              mod.instances.push({
+                instName: instId.name + arraySuffix,
+                modType: word,
+                line: countLinesUpTo(mod.cleanedFile, mod.bodyOffsetInFile + pos),
+                file: mod.file,
+                targetFile: targetMod?.file || null,
+                targetLine: targetMod?.line || 1,
+                isIpOrPrimitive: !targetMod,
+              });
+              parsedAny = true;
+
+              if (term === ',') {
+                scanCur = skipWs(body, afterWs + 1);
+                continue;
+              }
+              pos = afterWs + 1;
+              atStmtBoundary = true;
+              break;
+            }
+            if (parsedAny) continue;
+          }
+
+          pos = id.end;
+          if (word === 'begin' || word === 'fork') {
+            let lblCur = skipWs(body, pos);
+            if (body[lblCur] === ':') {
+              lblCur = skipWs(body, lblCur + 1);
+              const lblId = readIdent(body, lblCur);
+              if (lblId) pos = lblId.end;
+            }
+            atStmtBoundary = true;
+          } else if (word === 'end' || word === 'join' || word === 'else' || word === 'generate') {
+            atStmtBoundary = true;
+          } else {
+            atStmtBoundary = false;
+          }
+          continue;
+        }
+
+        atStmtBoundary = false;
+        pos++;
+      }
+    }
+
+    return { modulesByName, moduleOrder };
   }
 
   _renderSourcesTree() {
@@ -2541,7 +3248,7 @@ class VivadoWebStudioApp {
     const renderFileRow = (f, icon, badge = '') => {
       if (!matchesQuery(f.path)) return '';
       const cat = getFileCategory(f);
-      const isSelected = f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath);
+      const isSelected = !this.selectedInstanceKey && (f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath));
       return `
         <div class="sources-node${isSelected ? ' is-selected active' : ''}"
           data-open-file="${escapeHtml(f.path)}"
@@ -2580,45 +3287,211 @@ class VivadoWebStudioApp {
         xdcFiles.map((f) => renderFileRow(f, '📌', 'XDC')).join('')
       );
     } else {
-      // Hierarchy view
-      const topModName = this.project.topModule;
-      const representedFiles = new Set();
+      // True Multi-Level Instance Hierarchy View
+      const hier = this._parseVerilogModuleHierarchy(designFiles);
+      this._lastModuleHierarchy = hier;
+      this._allCollapsibleInstanceKeys = new Set();
+
       const parsedMods = this.analysis?.modules || [];
-      for (const m of parsedMods) {
-        if (m.file) representedFiles.add(m.file);
+      const topModName =
+        (this.project.topModule && hier.modulesByName.has(this.project.topModule) ? this.project.topModule : '') ||
+        (this.analysis?.topModule && hier.modulesByName.has(this.analysis.topModule) ? this.analysis.topModule : '') ||
+        hier.moduleOrder[0]?.name ||
+        this.project.topModule ||
+        '';
+
+      const referencedFiles = new Set();
+      const referencedModules = new Set();
+      const fileMap = new Map(designFiles.map((f) => [f.path, f]));
+
+      const subtreeMatchesQuery = (modName, instName, filePath, visited) => {
+        if (!query) return true;
+        if (matchesQuery(modName) || matchesQuery(instName || '') || matchesQuery(filePath || '')) return true;
+        if (visited.has(modName)) return false;
+        const modInfo = hier.modulesByName.get(modName);
+        if (!modInfo?.instances?.length) return false;
+        const nextVisited = new Set(visited);
+        nextVisited.add(modName);
+        return modInfo.instances.some((ch) =>
+          subtreeMatchesQuery(ch.modType, ch.instName, ch.targetFile || '', nextVisited)
+        );
+      };
+
+      const renderHierarchyNode = (modName, opts = {}) => {
+        const {
+          instName = null,
+          depth = 0,
+          pathKey = modName,
+          ancestors = new Set(),
+          isIpOrPrimitive = false,
+          instLine = 1,
+          parentFile = '',
+        } = opts;
+
+        const modInfo = hier.modulesByName.get(modName) || null;
+        const filePath = modInfo?.file || '';
+        const declLine = modInfo?.line || 1;
+        if (!subtreeMatchesQuery(modName, instName, filePath, ancestors)) return '';
+
+        const isTop = depth === 0;
+        const isRecursive = ancestors.has(modName);
+        const children = (!isRecursive && modInfo?.instances?.length) ? modInfo.instances : [];
+        const hasChildren = children.length > 0;
+        const nodeKey = pathKey || modName;
+
+        if (hasChildren) this._allCollapsibleInstanceKeys.add(nodeKey);
+        referencedModules.add(modName);
+        if (filePath) referencedFiles.add(filePath);
+
+        const isCollapsed = hasChildren && !query && this.collapsedInstances.has(nodeKey);
+        const fileObj = filePath ? fileMap.get(filePath) : null;
+        const baseFile = filePath
+          ? filePath.split('/').pop()
+          : (isIpOrPrimitive ? 'Artix-7 IP / Prim' : 'external');
+        const openTargetFile = filePath || parentFile;
+        const openTargetLine = filePath ? declLine : instLine;
+
+        const isSelected = this.selectedInstanceKey
+          ? this.selectedInstanceKey === nodeKey
+          : (isTop && filePath && (filePath === this.selectedSourcePath || (!this.selectedSourcePath && filePath === this.activeFilePath)));
+
+        const indentPx = 6 + depth * 14;
+        const chevronHtml = hasChildren
+          ? `<button type="button" class="tree-inst-chevron${isCollapsed ? ' is-collapsed' : ''}" data-toggle-inst="${escapeHtml(nodeKey)}" title="${isCollapsed ? 'Expand' : 'Collapse'} ${escapeHtml(instName || modName)}" aria-expanded="${isCollapsed ? 'false' : 'true'}">${isCollapsed ? '▸' : '▾'}</button>`
+          : '<span class="tree-inst-chevron is-leaf" aria-hidden="true"></span>';
+
+        const labelHtml = isTop
+          ? `🟩 <span class="tree-inst-mod">${escapeHtml(modName)}</span> <span class="tree-inst-file">(${escapeHtml(baseFile)})${fileObj?.dirty ? ' ●' : ''}</span>`
+          : `${isIpOrPrimitive ? '🧩' : '🔹'} <span class="tree-inst-name">${escapeHtml(instName)}</span><span class="tree-inst-sep">:</span><span class="tree-inst-mod">${escapeHtml(modName)}</span> <span class="tree-inst-file">(${escapeHtml(baseFile)})${fileObj?.dirty ? ' ●' : ''}${isRecursive ? ' [recursive]' : ''}</span>`;
+
+        const titleTooltip = isTop
+          ? `${modName} (${filePath || baseFile}:${declLine}) — ${children.length} child instance(s)`
+          : `${instName} : ${modName} (${filePath || baseFile}:${openTargetLine}) — ${children.length} child instance(s)`;
+
+        const actionsHtml = isTop
+          ? `<span class="tree-badge-top">TOP</span>${renderDeleteBtn(filePath)}`
+          : `${hasChildren ? `<span class="tree-inst-count" title="${children.length} child instance(s)">${children.length}</span>` : ''}${filePath && modName !== topModName ? `<button type="button" class="vivado-btn sources-set-top-btn" data-set-top="${escapeHtml(modName)}" title="Set ${escapeHtml(modName)} as Top Module">Set Top</button>` : ''}`;
+
+        let rowHtml = `
+          <div class="sources-node tree-inst-row${isTop ? ' is-top' : ''}${depth > 0 ? ' has-depth-guide' : ''}${isSelected ? ' is-selected active' : ''}"
+            style="padding-left:${indentPx}px;--tree-depth:${depth};"
+            data-inst-key="${escapeHtml(nodeKey)}"
+            data-inst-name="${escapeHtml(instName || '')}"
+            data-inst-depth="${depth}"
+            data-child-count="${children.length}"
+            data-open-file="${escapeHtml(openTargetFile)}"
+            data-file-path="${escapeHtml(openTargetFile)}"
+            data-open-line="${openTargetLine}"
+            data-file-category="verilog"
+            data-select-mod="${escapeHtml(modName)}"
+            role="treeitem"
+            aria-level="${depth + 1}"
+            ${hasChildren ? `aria-expanded="${isCollapsed ? 'false' : 'true'}"` : ''}>
+            <span class="sources-node-label" title="${escapeHtml(titleTooltip)}">${chevronHtml}${labelHtml}</span>
+            <span class="sources-node-actions">${actionsHtml}</span>
+          </div>`;
+
+        if (hasChildren && !isCollapsed) {
+          const nextAncestors = new Set(ancestors);
+          nextAncestors.add(modName);
+          const nameCounts = new Map();
+          for (const ch of children) {
+            const seen = nameCounts.get(ch.instName) || 0;
+            nameCounts.set(ch.instName, seen + 1);
+            const seg = seen > 0 ? `${ch.instName}#${seen}` : ch.instName;
+            rowHtml += renderHierarchyNode(ch.modType, {
+              instName: ch.instName,
+              depth: depth + 1,
+              pathKey: `${nodeKey}/${seg}`,
+              ancestors: nextAncestors,
+              isIpOrPrimitive: ch.isIpOrPrimitive,
+              instLine: ch.line,
+              parentFile: filePath || parentFile,
+            });
+          }
+        }
+        return rowHtml;
+      };
+
+      let hierarchyHtml = '';
+      if (topModName && hier.modulesByName.has(topModName)) {
+        hierarchyHtml = renderHierarchyNode(topModName, {
+          instName: null,
+          depth: 0,
+          pathKey: topModName,
+          ancestors: new Set(),
+        });
       }
 
-      const modRows = parsedMods
+      // List any uninstantiated / orphan modules below the top hierarchy (with Set Top & Delete)
+      const orphanMods = hier.moduleOrder.filter((m) => !referencedModules.has(m.name));
+      const orphanModRows = orphanMods
         .filter((m) => matchesQuery(m.name) || matchesQuery(m.file || ''))
         .map((m) => {
-          const isTop = m.name === topModName;
-          const filePath = m.file || designFiles[0]?.path || '';
-          const fileObj = designFiles.find((f) => f.path === filePath);
-          const isSelected = filePath && (filePath === this.selectedSourcePath || (!this.selectedSourcePath && filePath === this.activeFilePath));
+          referencedFiles.add(m.file);
+          const fileObj = fileMap.get(m.file);
+          const nodeKey = `orphan:${m.name}`;
+          const isSelected = this.selectedInstanceKey
+            ? this.selectedInstanceKey === nodeKey
+            : (m.file === this.selectedSourcePath || (!this.selectedSourcePath && m.file === this.activeFilePath));
           return `
-            <div class="sources-node${isSelected ? ' is-selected active' : ''}"
-              data-open-file="${escapeHtml(filePath)}"
-              data-file-path="${escapeHtml(filePath)}"
+            <div class="sources-node tree-inst-row${isSelected ? ' is-selected active' : ''}"
+              data-inst-key="${escapeHtml(nodeKey)}"
+              data-inst-name=""
+              data-inst-depth="0"
+              data-child-count="${m.instances.length}"
+              data-open-file="${escapeHtml(m.file)}"
+              data-file-path="${escapeHtml(m.file)}"
+              data-open-line="${m.line || 1}"
               data-file-category="verilog"
-              data-select-mod="${escapeHtml(m.name)}"
-              style="${isTop ? 'font-weight:700;' : 'padding-left:16px;'}">
-              <span class="sources-node-label" title="${escapeHtml(filePath)}">${isTop ? '🟩' : '🔹'} ${escapeHtml(m.name)} <span style="color:var(--viv-text-muted);font-weight:400;">(${escapeHtml((filePath || '').split('/').pop())})${fileObj?.dirty ? ' ●' : ''}</span></span>
+              data-select-mod="${escapeHtml(m.name)}">
+              <span class="sources-node-label" title="${escapeHtml(m.file)}:${m.line}"><span class="tree-inst-chevron is-leaf" aria-hidden="true"></span>📄 <span class="tree-inst-mod">${escapeHtml(m.name)}</span> <span class="tree-inst-file">(${escapeHtml((m.file || '').split('/').pop())})${fileObj?.dirty ? ' ●' : ''}</span></span>
               <span class="sources-node-actions">
-                ${isTop
-                  ? '<span class="tree-badge-top">TOP</span>'
-                  : `<button type="button" class="vivado-btn sources-set-top-btn" data-set-top="${escapeHtml(m.name)}" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>`}
-                ${renderDeleteBtn(filePath)}
+                <button type="button" class="vivado-btn sources-set-top-btn" data-set-top="${escapeHtml(m.name)}" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>
+                ${renderDeleteBtn(m.file)}
               </span>
             </div>`;
         }).join('');
 
-      // Always include every .v/.sv design file even if it has syntax errors or 0 parsed modules yet
+      // Always include every .v/.sv/.vh design file even if it has syntax errors or 0 parsed modules
       const unparsedDesignRows = designFiles
-        .filter((f) => !representedFiles.has(f.path))
+        .filter((f) => !referencedFiles.has(f.path))
         .map((f) => renderFileRow(f, '📄', 'HDL'))
         .join('');
 
-      const designRows = (modRows + unparsedDesignRows) || designFiles.map((f) => renderFileRow(f, '📄')).join('');
+      // Fallback to flat analysis modules if hierarchy parser found nothing
+      let fallbackModRows = '';
+      if (!hierarchyHtml && !orphanModRows && parsedMods.length > 0) {
+        fallbackModRows = parsedMods
+          .filter((m) => matchesQuery(m.name) || matchesQuery(m.file || ''))
+          .map((m) => {
+            const isTop = m.name === topModName;
+            const filePath = m.file || designFiles[0]?.path || '';
+            const fileObj = fileMap.get(filePath);
+            const isSelected = filePath && (filePath === this.selectedSourcePath || (!this.selectedSourcePath && filePath === this.activeFilePath));
+            return `
+              <div class="sources-node${isSelected ? ' is-selected active' : ''}"
+                data-open-file="${escapeHtml(filePath)}"
+                data-file-path="${escapeHtml(filePath)}"
+                data-file-category="verilog"
+                data-select-mod="${escapeHtml(m.name)}"
+                style="${isTop ? 'font-weight:700;' : 'padding-left:16px;'}">
+                <span class="sources-node-label" title="${escapeHtml(filePath)}">${isTop ? '🟩' : '🔹'} ${escapeHtml(m.name)} <span class="tree-inst-file">(${escapeHtml((filePath || '').split('/').pop())})${fileObj?.dirty ? ' ●' : ''}</span></span>
+                <span class="sources-node-actions">
+                  ${isTop
+                    ? '<span class="tree-badge-top">TOP</span>'
+                    : `<button type="button" class="vivado-btn sources-set-top-btn" data-set-top="${escapeHtml(m.name)}" title="Set ${escapeHtml(m.name)} as Top Module">Set Top</button>`}
+                  ${renderDeleteBtn(filePath)}
+                </span>
+              </div>`;
+          }).join('');
+      }
+
+      const extraSection = (orphanModRows || unparsedDesignRows)
+        ? `${hierarchyHtml ? '<div class="sources-orphan-divider">Uninstantiated / Other Sources</div>' : ''}${orphanModRows}${unparsedDesignRows}`
+        : '';
+
+      const designRows = (hierarchyHtml + extraSection) || fallbackModRows || designFiles.map((f) => renderFileRow(f, '📄')).join('');
       const xdcRows = xdcFiles.map((f) => renderFileRow(f, '📌', 'Active')).join('');
       const simRows = simFiles.map((f) => {
         const isSimTop = Boolean(
@@ -2631,7 +3504,7 @@ class VivadoWebStudioApp {
       const ipRows = ipFiles.map((f) => {
         if (!matchesQuery(f.path)) return '';
         const isXci = getFileCategory(f) === 'ip';
-        const isSelected = f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath);
+        const isSelected = !this.selectedInstanceKey && (f.path === this.selectedSourcePath || (!this.selectedSourcePath && f.path === this.activeFilePath));
         return `
           <div class="sources-node${isSelected ? ' is-selected active' : ''}"
             data-open-file="${escapeHtml(f.path)}"
@@ -2671,6 +3544,18 @@ class VivadoWebStudioApp {
       });
     });
 
+    // Collapsible multi-level instance hierarchy chevrons
+    container.querySelectorAll('[data-toggle-inst]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const instKey = btn.getAttribute('data-toggle-inst');
+        if (!instKey) return;
+        if (this.collapsedInstances.has(instKey)) this.collapsedInstances.delete(instKey);
+        else this.collapsedInstances.add(instKey);
+        this._renderSourcesTree();
+      });
+    });
+
     // Inline Delete buttons
     container.querySelectorAll('[data-delete-file]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -2705,31 +3590,53 @@ class VivadoWebStudioApp {
       });
     });
 
-    // File / Module selection & open
+    // File / Instance / Module selection & open
     container.querySelectorAll('[data-open-file]').forEach((el) => {
       el.addEventListener('click', () => {
         const fpath = el.getAttribute('data-file-path') || el.getAttribute('data-open-file');
         const modName = el.getAttribute('data-select-mod');
+        const instKey = el.getAttribute('data-inst-key') || null;
+        const instName = el.getAttribute('data-inst-name') || '';
+        const openLine = Number(el.getAttribute('data-open-line')) || null;
+        const childCount = Number(el.getAttribute('data-child-count'));
+        this.selectedInstanceKey = instKey;
+
         if (fpath) {
           this.selectedSourcePath = fpath;
-          this.openFileInEditor(fpath);
+          this.openFileInEditor(fpath, openLine);
           $('sources-tree')?.focus({ preventScroll: true });
         }
         if (modName) {
           const mod = this.analysis?.modules?.find((m) => m.name === modName);
-          if (mod) {
-            this._showProperties({
-              kind: 'module',
-              name: mod.name,
-              type: mod.name === this.project.topModule ? 'Top Verilog Module' : 'Submodule',
-              properties: {
-                File: mod.file || '—',
-                Ports: `${mod.ports?.length || 0} (${(mod.ports || []).map((p) => `${p.name}${p.width > 1 ? `[${p.msb}:${p.lsb}]` : ''}`).join(', ')})`,
-                Instances: `${mod.instances?.length || 0}`,
-                Target: BASYS3_PART.part,
-              },
-            });
+          const hierMod = this._lastModuleHierarchy?.modulesByName?.get(modName);
+          const targetInfo = this._getTargetPartInfo();
+          const childInstances = hierMod?.instances || [];
+          const resolvedChildCount = Number.isFinite(childCount) ? childCount : childInstances.length;
+          const props = {};
+          if (instName) props['Instance Name'] = instName;
+          props['Module Type'] = modName;
+          props.File = hierMod?.file || mod?.file || fpath || '—';
+          if (hierMod?.line) props['Declaration Line'] = String(hierMod.line);
+          props['Child Instances'] = resolvedChildCount > 0
+            ? `${resolvedChildCount} (${childInstances.map((c) => `${c.instName}:${c.modType}`).join(', ')})`
+            : '0 (Leaf Module)';
+          if (mod?.ports?.length) {
+            props.Ports = `${mod.ports.length} (${mod.ports.map((p) => `${p.name}${p.width > 1 ? `[${p.msb}:${p.lsb}]` : ''}`).join(', ')})`;
           }
+          props['Target Part'] = `${targetInfo.part} (${targetInfo.shortBoard})`;
+
+          this._showProperties({
+            kind: instName ? 'instance' : 'module',
+            name: instName ? `${instName} : ${modName}` : modName,
+            type: modName === this.project.topModule
+              ? 'Top Verilog Module'
+              : (instName ? 'Verilog Module Instance' : 'Submodule'),
+            properties: props,
+            meta: {
+              file: hierMod?.file || mod?.file || fpath || '',
+              line: hierMod?.line || openLine || 1,
+            },
+          });
         }
       });
     });
@@ -2741,6 +3648,8 @@ class VivadoWebStudioApp {
   setTopModule(modName) {
     if (!modName || !this.project) return;
     this.project.topModule = modName;
+    this.selectedInstanceKey = null;
+    this.collapsedInstances.clear();
     this.resetDesignRuns();
     this._refreshStaticAnalysis();
     this._renderAllProjectViews();
@@ -3276,11 +4185,13 @@ class VivadoWebStudioApp {
       openCreateModal: (defaultCategory) => this._openAddSourceModal('create', defaultCategory || 'verilog'),
       expandAllSources: () => {
         this.collapsedSourceGroups.clear();
+        this.collapsedInstances.clear();
         this.sourcesExpanded = true;
         this._renderSourcesTree();
       },
       collapseAllSources: () => {
         ALL_SOURCE_GROUP_KEYS.forEach((k) => this.collapsedSourceGroups.add(k));
+        this._allCollapsibleInstanceKeys?.forEach((k) => this.collapsedInstances.add(k));
         this.sourcesExpanded = false;
         this._renderSourcesTree();
       },
@@ -3325,12 +4236,19 @@ class VivadoWebStudioApp {
       if (el) el.textContent = text;
     };
 
+    const targetInfo = this._getTargetPartInfo();
     setText('summary-project-name', this.project.name);
     setText(
       'summary-project-location',
       this.project.locationPath || `projects/${this.project.id || this.project.name}/${this.project.name}.xpr`
     );
-    setText('summary-part', BASYS3_PART.part);
+    setText('summary-part', targetInfo.part);
+    setText(
+      'summary-board',
+      `${targetInfo.boardName} (${targetInfo.package}, Speed ${targetInfo.speed}, ${targetInfo.clockMhz} MHz ${targetInfo.clockPin})`
+    );
+    setText('summary-synth-part', targetInfo.part);
+    setText('summary-impl-part', targetInfo.part);
     setText('summary-top-module', this.project.topModule || '(auto)');
     const settings = getDefaultProjectSettings(this.project);
     setText('summary-target-language', settings.general.targetLanguage || 'Verilog');
@@ -3421,11 +4339,11 @@ class VivadoWebStudioApp {
       }
     };
 
-    updateBar('lut', u.lut || 0, BASYS3_PART.maxLut);
-    updateBar('ff', u.ff || 0, BASYS3_PART.maxFf);
-    updateBar('bram', u.bram || 0, BASYS3_PART.maxBram);
-    updateBar('dsp', u.dsp || 0, BASYS3_PART.maxDsp);
-    updateBar('io', u.iob || 0, BASYS3_PART.maxIo);
+    updateBar('lut', u.lut || 0, targetInfo.maxLut);
+    updateBar('ff', u.ff || 0, targetInfo.maxFf);
+    updateBar('bram', u.bram || 0, targetInfo.maxBram);
+    updateBar('dsp', u.dsp || 0, targetInfo.maxDsp);
+    updateBar('io', u.iob || 0, targetInfo.maxIo);
   }
 
   _renderDesignRunsTable() {
@@ -3720,7 +4638,8 @@ class VivadoWebStudioApp {
   _updateContextBanner(modeOverride = null) {
     if (modeOverride) this.bannerMode = modeOverride;
     const projName = this.project?.name || 'project_1';
-    const partSub = `(${BASYS3_PART.part})`;
+    const targetInfo = this._getTargetPartInfo();
+    const partSub = `(${targetInfo.part})`;
 
     switch (this.bannerMode) {
       case 'elaborated':
@@ -3729,6 +4648,9 @@ class VivadoWebStudioApp {
       case 'synthesized':
         this._setContextBanner(`SYNTHESIZED DESIGN (Artix-7 XC7) - ${projName}`, partSub);
         break;
+      case 'implemented':
+        this._setContextBanner(`IMPLEMENTED DESIGN (${targetInfo.family}) - ${projName}`, partSub);
+        break;
       case 'simulation':
         this._setContextBanner(
           `SIMULATION (Behavioral) - ${this.project?.simTop || projName}`,
@@ -3736,12 +4658,12 @@ class VivadoWebStudioApp {
         );
         break;
       case 'io-planning':
-        this._setContextBanner(`I/O PLANNING (cpg236) - ${projName}`, partSub);
+        this._setContextBanner(`I/O PLANNING (${targetInfo.package}) - ${projName}`, partSub);
         break;
       case 'hardware':
         this._setContextBanner(
           `HARDWARE MANAGER - ${projName}`,
-          `(Virtual Digilent Basys 3 — ${BASYS3_PART.device})`
+          `(Virtual ${targetInfo.boardName} — ${targetInfo.device})`
         );
         break;
       case 'block-design':
@@ -5629,6 +6551,9 @@ class VivadoWebStudioApp {
         if (general?.projectName) this.project.name = general.projectName;
         if (general?.topModule) this.project.topModule = general.topModule;
         if (general?.simTop) this.project.simTop = general.simTop;
+        if (general?.targetPart || projectSettings?.general?.targetPart) {
+          this.project.part = general?.targetPart || projectSettings.general.targetPart;
+        }
 
         this._syncSimEngineFromSettings();
 
@@ -6178,6 +7103,7 @@ class VivadoWebStudioApp {
       case 'settings': return this._openSettingsModal();
       case 'ip-catalog': return this._openIpCatalog();
       case 'open-io-planning': return this.activateWorkspacePanel('panel-io-planning');
+      case 'run-tcl-script': return $('tcl-script-file-input')?.click();
       case 'focus-tcl': return this.activateDockPanel('dock-tcl');
       case 'report-utilization':
         this.activateDockPanel('dock-reports');
@@ -6280,6 +7206,30 @@ class VivadoWebStudioApp {
       const files = e.target?.files;
       if (files && files.length > 0) {
         this.restoreWorkspaceFromFileList(files);
+      }
+      if (e.target) e.target.value = '';
+    });
+    $('tcl-script-file-input')?.addEventListener('change', async (e) => {
+      const file = e.target?.files?.[0];
+      if (file) {
+        try {
+          const text = (await file.text()).replace(/^\uFEFF/, '');
+          this.activateDockPanel('dock-tcl');
+          if (typeof this.tclConsole?.runScript === 'function') {
+            await this.tclConsole.runScript(text, file.name);
+          } else if (this.tclConsole?.execute) {
+            this.tclConsole.print(`# Sourcing ${file.name}...`, 'info');
+            for (const line of text.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (trimmed && !trimmed.startsWith('#')) {
+                await this.tclConsole.execute(trimmed);
+              }
+            }
+          }
+          this._setStatusHint(`Executed Tcl script "${file.name}".`, 'ok');
+        } catch (err) {
+          this.tclConsole?.print(`ERROR: [Tcl] Failed to run "${file.name}": ${err?.message || err}`, 'error');
+        }
       }
       if (e.target) e.target.value = '';
     });
@@ -6414,6 +7364,7 @@ class VivadoWebStudioApp {
       { label: 'Constraints Wizard', sub: 'Interactive clock & I/O constraints wizard', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'constraints-wizard') },
       { label: 'Edit Timing Constraints', sub: 'Edit create_clock & delay constraints', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'timing-constraints') },
       { label: 'Open Dataflow Design', sub: 'Inspect module dataflow graph', cat: 'Tools', run: () => this.openDesignToolFlow(this.implComplete ? 'impl' : 'synth', 'dataflow') },
+      { label: 'Run Tcl Script...', sub: 'Load & execute a .tcl or .xdc script in Vivado Tcl Console', cat: 'Tools', run: () => this._executeMenuCommand('run-tcl-script') },
       { label: 'Add / New Source File', sub: 'Create Verilog, Testbench, or XDC file', cat: 'Project', shortcut: 'Ctrl+N', run: () => this._openAddSourceModal('create') },
       { label: 'Import Existing Local Files', sub: 'Import .v / .sv / .xdc from computer', cat: 'Project', shortcut: 'Ctrl+I', run: () => this._openAddSourceModal('import') },
       { label: 'Save Project State', sub: 'Persist project to workspace storage', cat: 'Project', shortcut: 'Ctrl+S', run: () => this.saveProjectToStorage() },
@@ -6750,11 +7701,13 @@ class VivadoWebStudioApp {
     $('sources-search-input')?.addEventListener('input', () => this._renderSourcesTree());
     $('btn-sources-expand')?.addEventListener('click', () => {
       this.collapsedSourceGroups.clear();
+      this.collapsedInstances.clear();
       this.sourcesExpanded = true;
       this._renderSourcesTree();
     });
     $('btn-sources-collapse')?.addEventListener('click', () => {
       ALL_SOURCE_GROUP_KEYS.forEach((k) => this.collapsedSourceGroups.add(k));
+      this._allCollapsibleInstanceKeys?.forEach((k) => this.collapsedInstances.add(k));
       this.sourcesExpanded = false;
       this._renderSourcesTree();
     });

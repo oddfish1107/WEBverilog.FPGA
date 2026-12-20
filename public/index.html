@@ -29,7 +29,7 @@
         </span>
       </div>
       <div class="window-bar-right">
-        <span class="window-part-pill" title="Target FPGA Part: Digilent Basys 3 Artix-7">xc7a35tcpg236-1 • Basys 3</span>
+        <span id="top-part-pill" class="window-part-pill" title="Target FPGA Part: Digilent Basys 3 Artix-7">xc7a35tcpg236-1 • Basys 3</span>
         <div class="window-chrome-dots" aria-hidden="true">
           <span>&#8212;</span>
           <span>&#9633;</span>
@@ -168,7 +168,7 @@
             <button type="button" class="menu-trigger" role="menuitem"><u>T</u>ools</button>
             <div class="menu-dropdown" role="menu">
               <button type="button" class="menu-cmd" data-menu-cmd="settings">
-                <span>Settings (xc7a35tcpg236-1)...</span>
+                <span id="menu-settings-part-label">Settings (xc7a35tcpg236-1)...</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="ip-catalog">
                 <span>Manage IP / IP Catalog (Artix-7)...</span>
@@ -179,6 +179,9 @@
               <div class="menu-sep"></div>
               <button type="button" class="menu-cmd" data-menu-cmd="open-io-planning">
                 <span>I/O Pin Planner (cpg236 BGA)</span>
+              </button>
+              <button type="button" class="menu-cmd" data-menu-cmd="run-tcl-script">
+                <span>Run Tcl Script...</span>
               </button>
               <button type="button" class="menu-cmd" data-menu-cmd="focus-tcl">
                 <span>Focus Tcl Console</span><span class="menu-cmd-shortcut">Ctrl+Shift+T</span>
@@ -731,7 +734,7 @@
             PROJECT MANAGER - project_1 <span class="banner-sub">(xc7a35tcpg236-1)</span>
           </div>
           <div class="context-banner-right">
-            <span class="banner-board-tag">Digilent Basys 3 • W5 100 MHz • LVCMOS33</span>
+            <span id="banner-board-tag" class="banner-board-tag">Digilent Basys 3 • W5 100 MHz • LVCMOS33</span>
             <div class="pane-window-controls">
               <button type="button" class="pane-ctrl-btn" data-menu-cmd="about-vivado-web" title="About Vivado Web Studio">?</button>
               <button type="button" class="pane-ctrl-btn" data-pane-target="workspace" data-pane-action="maximize" title="Maximize / Restore Workspace (Esc)">&#9633;</button>
@@ -1106,7 +1109,7 @@
                             </tr>
                             <tr>
                               <td>Board:</td>
-                              <td><span class="summary-kv-val-link" data-flow-action="open-hw-manager">Digilent Basys 3 (cpg236, Speed -1, 100 MHz W5)</span></td>
+                              <td><span id="summary-board" class="summary-kv-val-link" data-flow-action="open-hw-manager">Digilent Basys 3 (cpg236, Speed -1, 100 MHz W5)</span></td>
                             </tr>
                             <tr>
                               <td>Top module name:</td>
@@ -1144,7 +1147,7 @@
                             </tr>
                             <tr>
                               <td>Part:</td>
-                              <td>xc7a35tcpg236-1</td>
+                              <td id="summary-synth-part">xc7a35tcpg236-1</td>
                             </tr>
                             <tr>
                               <td>Strategy:</td>
@@ -1178,7 +1181,7 @@
                             </tr>
                             <tr>
                               <td>Part:</td>
-                              <td>xc7a35tcpg236-1</td>
+                              <td id="summary-impl-part">xc7a35tcpg236-1</td>
                             </tr>
                             <tr>
                               <td>Strategy:</td>
@@ -1652,7 +1655,7 @@
                   <button type="button" class="mini-icon-btn" data-flow-action="generate-bitstream" title="Run All to Bitstream">&#9193;</button>
                   <button type="button" class="mini-icon-btn plus-accent" data-flow-action="settings" title="Configure Design Run">+</button>
                 </div>
-                <span style="font-size:11px;color:var(--viv-text-muted);">Part: xc7a35tcpg236-1 (Artix-7)</span>
+                <span id="design-runs-part-label" style="font-size:11px;color:var(--viv-text-muted);">Part: xc7a35tcpg236-1 (Artix-7)</span>
               </div>
               <div class="design-runs-scroll">
                 <table class="vivado-grid-table" aria-label="Vivado Design Runs">
@@ -1756,6 +1759,7 @@
        ====================================================================== -->
   <input type="file" id="vivado-hidden-file-input" multiple accept=".v,.sv,.vh,.xdc,.mem,.hex,.txt,.xci,.veo" hidden>
   <input type="file" id="vivado-hidden-restore-input" multiple accept=".zip,.json,.xpr,.v,.sv,.vh,.xdc,.xci,.veo" hidden>
+  <input type="file" id="tcl-script-file-input" accept=".tcl,.xdc" hidden>
   <div id="vivado-modal-root"></div>
 
   <script src="./vendor/elk.bundled.js"></script>
