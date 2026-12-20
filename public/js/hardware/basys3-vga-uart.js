@@ -306,6 +306,95 @@ function ensurePeripheralStyles() {
       min-width: 90px;
       font-family: 'JetBrains Mono', Consolas, monospace;
     }
+    .b3p-uart-bridgebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 5px 10px;
+      background: #151b26;
+      border-bottom: 1px solid #232a38;
+    }
+    .b3p-uart-bridge-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .b3p-bridge-pill {
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #232b3a;
+      color: #94a3b8;
+      border: 1px solid #334155;
+    }
+    .b3p-bridge-pill.is-on {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .b3p-uart-notice {
+      padding: 4px 10px;
+      background: rgba(245, 158, 11, 0.12);
+      border-bottom: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fbbf24;
+      font-size: 11px;
+      display: none;
+    }
+    .b3p-uart-notice.is-visible {
+      display: block;
+    }
+    .b3p-python-drawer {
+      display: none;
+      background: #0d121b;
+      border-bottom: 1px solid #263144;
+      padding: 7px 10px;
+    }
+    .b3p-python-drawer.is-open {
+      display: block;
+    }
+    .b3p-python-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+      font-size: 10.5px;
+      color: #93c5fd;
+    }
+    .b3p-python-pre {
+      margin: 0;
+      padding: 7px 8px;
+      background: #070a10;
+      border: 1px solid #1e293b;
+      border-radius: 4px;
+      color: #cbd5e1;
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 10.5px;
+      line-height: 1.45;
+      overflow-x: auto;
+      white-space: pre;
+      user-select: all;
+    }
+    .b3p-uart-ext-line {
+      display: inline-block;
+      margin: 1px 0;
+      padding: 0 5px;
+      border-radius: 3px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #7dd3fc;
+      font-size: 10.5px;
+    }
+    .b3p-uart-ext-tag {
+      font-weight: 700;
+      color: #38bdf8;
+      margin-right: 4px;
+    }
     .b3p-pmod-tabs {
       display: flex;
       align-items: center;
@@ -800,11 +889,31 @@ export class Basys3VgaMonitor {
 export class Basys3UartTerminal {
   /**
    * @param {HTMLElement|null} containerEl
-   * @param {{ onSendBytes?: (bytes: Uint8Array, baudRate: number) => void, defaultBaud?: number }} options
+   * @param {{
+   *   onSendBytes?: (bytes: Uint8Array, baudRate: number) => void,
+   *   defaultBaud?: number,
+   *   onToggleTcpBridge?: (enable: boolean, port: number) => Promise<{ running?: boolean, host?: string, tcpPort?: number, tcpClients?: number }>,
+   *   onRequestBridgeStatus?: () => Promise<{ running?: boolean, host?: string, tcpPort?: number, tcpClients?: number }>,
+   *   onWebSerialRxBytes?: (bytes: Uint8Array, baudRate: number) => void,
+   *   onExternalTxByte?: (byteVal: number) => void,
+   *   tcpBridgePort?: number,
+   * }} options
    */
-  constructor(containerEl = null, { onSendBytes = null, defaultBaud = 115200 } = {}) {
+  constructor(containerEl = null, {
+    onSendBytes = null,
+    defaultBaud = 115200,
+    onToggleTcpBridge = null,
+    onRequestBridgeStatus = null,
+    onWebSerialRxBytes = null,
+    onExternalTxByte = null,
+    tcpBridgePort = 7777,
+  } = {}) {
     this.containerEl = containerEl;
     this.onSendBytes = typeof onSendBytes === 'function' ? onSendBytes : null;
+    this.onToggleTcpBridge = typeof onToggleTcpBridge === 'function' ? onToggleTcpBridge : null;
+    this.onRequestBridgeStatus = typeof onRequestBridgeStatus === 'function' ? onRequestBridgeStatus : null;
+    this.onWebSerialRxBytes = typeof onWebSerialRxBytes === 'function' ? onWebSerialRxBytes : null;
+    this.onExternalTxByte = typeof onExternalTxByte === 'function' ? onExternalTxByte : null;
     this.baudRate = Number(defaultBaud) > 0 ? Number(defaultBaud) : 115200;
     this.baudScale = 1; // Turbo/Scaled Baud multiplier (1x, 10x, 100x, 1000x)
     this.displayMode = 'ascii'; // 'ascii' | 'hex'
@@ -816,8 +925,24 @@ export class Basys3UartTerminal {
     this._rxBlinkTimer = null;
     this._dom = null;
 
+    // External WebSerial & Local TCP Python/PuTTY Bridge state
+    this._serialPort = null;
+    this._serialReader = null;
+    this._serialWriter = null;
+    this._serialConnected = false;
+    this._serialClosing = false;
+    this._pythonDrawerOpen = false;
+    this._bridgeBusy = false;
+    this._bridgeStatus = {
+      running: false,
+      host: '127.0.0.1',
+      tcpPort: Number(tcpBridgePort) > 0 ? Number(tcpBridgePort) : 7777,
+      tcpClients: 0,
+    };
+
     // Persistent terminal buffers & decoder state
     this._rxFromFpgaBytes = [];
+    this._displayEntries = []; // Interleaved DOM-only log: { kind: 'tx', text } | { kind: 'ext', source, text }
     this.txByteCount = 0; // FPGA -> PC (RsTx A18)
     this.rxByteCount = 0; // PC -> FPGA (RsRx B18)
     this.framingErrors = 0;
@@ -827,6 +952,16 @@ export class Basys3UartTerminal {
     if (containerEl && typeof document !== 'undefined') {
       ensurePeripheralStyles();
       this._buildDom(containerEl);
+      if (this.onRequestBridgeStatus) {
+        Promise.resolve()
+          .then(() => this.onRequestBridgeStatus())
+          .then((status) => {
+            if (status && typeof status === 'object') {
+              this.setTcpBridgeStatus(status);
+            }
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -944,6 +1079,87 @@ export class Basys3UartTerminal {
     controls.append(baudSelect, scaleSelect, btnMode, btnKeyCap, btnClear);
     header.append(titleGroup, controls);
 
+    // ---- External Hardware Bridge Toolbar (WebSerial COM + Local Python/PuTTY TCP) ----
+    const bridgeBar = document.createElement('div');
+    bridgeBar.className = 'b3p-uart-bridgebar';
+
+    const bridgeLeft = document.createElement('div');
+    bridgeLeft.className = 'b3p-uart-bridge-group';
+
+    const btnWebSerial = document.createElement('button');
+    btnWebSerial.type = 'button';
+    btnWebSerial.className = 'b3p-btn';
+    btnWebSerial.textContent = 'WebSerial (COM)';
+    btnWebSerial.title = 'Connect a physical COM / USB-UART device directly to FPGA RsTx & RsRx';
+    btnWebSerial.addEventListener('click', () => {
+      this._toggleWebSerial();
+    });
+
+    const btnTcpBridge = document.createElement('button');
+    btnTcpBridge.type = 'button';
+    btnTcpBridge.className = 'b3p-btn';
+    btnTcpBridge.textContent = 'Python / PuTTY Bridge';
+    btnTcpBridge.title = 'Start/stop local TCP UART bridge for Python scripts & PuTTY Raw TCP';
+    btnTcpBridge.addEventListener('click', () => {
+      this._toggleTcpBridge();
+    });
+
+    const btnPythonCode = document.createElement('button');
+    btnPythonCode.type = 'button';
+    btnPythonCode.className = 'b3p-btn';
+    btnPythonCode.textContent = 'Python Code';
+    btnPythonCode.title = 'Show copyable Python / PuTTY Raw TCP connection snippet';
+    btnPythonCode.addEventListener('click', () => {
+      this._pythonDrawerOpen = !this._pythonDrawerOpen;
+      btnPythonCode.classList.toggle('is-active', this._pythonDrawerOpen);
+      pythonDrawer.classList.toggle('is-open', this._pythonDrawerOpen);
+    });
+
+    bridgeLeft.append(btnWebSerial, btnTcpBridge, btnPythonCode);
+
+    const bridgeStatusPill = document.createElement('span');
+    bridgeStatusPill.className = 'b3p-bridge-pill';
+    bridgeStatusPill.textContent = 'Bridge: OFF';
+
+    bridgeBar.append(bridgeLeft, bridgeStatusPill);
+
+    const noticeBar = document.createElement('div');
+    noticeBar.className = 'b3p-uart-notice';
+
+    const pythonDrawer = document.createElement('div');
+    pythonDrawer.className = 'b3p-python-drawer';
+
+    const pyHead = document.createElement('div');
+    pyHead.className = 'b3p-python-head';
+
+    const pyLabel = document.createElement('span');
+    pyLabel.textContent = 'VoiceBridge Python / PuTTY Raw TCP Snippet (127.0.0.1:7777)';
+
+    const btnCopyPy = document.createElement('button');
+    btnCopyPy.type = 'button';
+    btnCopyPy.className = 'b3p-btn';
+    btnCopyPy.textContent = 'Copy';
+    btnCopyPy.addEventListener('click', async () => {
+      const code = this._buildPythonSnippet();
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(code);
+          btnCopyPy.textContent = 'Copied!';
+          setTimeout(() => { btnCopyPy.textContent = 'Copy'; }, 1200);
+        }
+      } catch {
+        // Ignore clipboard denial; snippet has user-select: all
+      }
+    });
+
+    pyHead.append(pyLabel, btnCopyPy);
+
+    const pythonPre = document.createElement('pre');
+    pythonPre.className = 'b3p-python-pre';
+    pythonPre.textContent = this._buildPythonSnippet();
+
+    pythonDrawer.append(pyHead, pythonPre);
+
     const screen = document.createElement('div');
     screen.className = 'b3p-uart-screen';
     screen.tabIndex = 0;
@@ -1021,7 +1237,7 @@ export class Basys3UartTerminal {
     const bitClkEl = document.createElement('span');
     footer.append(statsEl, bitClkEl);
 
-    card.append(header, screen, txBar, footer);
+    card.append(header, bridgeBar, noticeBar, pythonDrawer, screen, txBar, footer);
     containerEl.appendChild(card);
 
     this._dom = {
@@ -1033,10 +1249,280 @@ export class Basys3UartTerminal {
       rxDot,
       statsEl,
       bitClkEl,
+      btnWebSerial,
+      btnTcpBridge,
+      btnPythonCode,
+      bridgeStatusPill,
+      noticeBar,
+      pythonDrawer,
+      pythonPre,
+      pyLabel,
     };
 
+    this._syncBridgeDom();
     this._renderScreen();
     this._updateFooterDom();
+  }
+
+  _buildPythonSnippet() {
+    const host = this._bridgeStatus.host || '127.0.0.1';
+    const port = this._bridgeStatus.tcpPort || 7777;
+    return [
+      'import socket',
+      `# VoiceBridge Python / PuTTY (Raw TCP) -> Virtual Basys 3 UART`,
+      `with socket.create_connection(("${host}", ${port})) as sock:`,
+      '    sock.settimeout(2.0)',
+      '    sock.sendall(b"HELLO BASYS3\\r\\n")',
+      '    data = sock.recv(256)',
+      '    print("FPGA RsTx:", data.decode("utf-8", errors="replace"))',
+    ].join('\n');
+  }
+
+  _showNotice(message, durationMs = 4500) {
+    if (!this._dom?.noticeBar) return;
+    this._dom.noticeBar.textContent = message;
+    this._dom.noticeBar.classList.add('is-visible');
+    if (this._noticeTimer) clearTimeout(this._noticeTimer);
+    if (durationMs > 0) {
+      this._noticeTimer = setTimeout(() => {
+        if (this._dom?.noticeBar) {
+          this._dom.noticeBar.classList.remove('is-visible');
+        }
+      }, durationMs);
+    }
+  }
+
+  _syncBridgeDom() {
+    if (!this._dom) return;
+    const { running, host, tcpPort, tcpClients } = this._bridgeStatus;
+    const { btnTcpBridge, bridgeStatusPill, pythonPre, pyLabel, btnWebSerial } = this._dom;
+
+    if (btnTcpBridge) {
+      btnTcpBridge.classList.toggle('is-active', Boolean(running));
+      btnTcpBridge.textContent = running ? 'Stop TCP Bridge' : 'Python / PuTTY Bridge';
+    }
+    if (bridgeStatusPill) {
+      bridgeStatusPill.classList.toggle('is-on', Boolean(running));
+      bridgeStatusPill.textContent = running
+        ? `Bridge: ${host || '127.0.0.1'}:${tcpPort || 7777} (${Number(tcpClients) || 0} clients)`
+        : 'Bridge: OFF';
+    }
+    if (pythonPre) {
+      pythonPre.textContent = this._buildPythonSnippet();
+    }
+    if (pyLabel) {
+      pyLabel.textContent = `VoiceBridge Python / PuTTY Raw TCP Snippet (${host || '127.0.0.1'}:${tcpPort || 7777})`;
+    }
+    if (btnWebSerial) {
+      btnWebSerial.classList.toggle('is-active', this._serialConnected);
+      btnWebSerial.textContent = this._serialConnected
+        ? `COM Connected (${this.baudRate})`
+        : 'WebSerial (COM)';
+    }
+  }
+
+  async _toggleTcpBridge() {
+    if (this._bridgeBusy) return;
+    if (!this.onToggleTcpBridge) {
+      this._showNotice('Local Python / PuTTY TCP bridge requires the Node.js backend server.');
+      return;
+    }
+
+    this._bridgeBusy = true;
+    try {
+      const nextEnable = !this._bridgeStatus.running;
+      const res = await this.onToggleTcpBridge(nextEnable, this._bridgeStatus.tcpPort);
+      if (res && typeof res === 'object') {
+        this.setTcpBridgeStatus(res);
+      }
+    } catch (err) {
+      this._showNotice(`TCP Bridge error: ${err?.message || String(err)}`);
+    } finally {
+      this._bridgeBusy = false;
+    }
+  }
+
+  async _toggleWebSerial() {
+    if (this._serialConnected) {
+      await this._disconnectWebSerial();
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !('serial' in navigator)) {
+      this._showNotice('WebSerial is not supported in this browser. Use Chrome or Edge over localhost/HTTPS.');
+      return;
+    }
+
+    try {
+      const port = await navigator.serial.requestPort();
+      await port.open({ baudRate: this.baudRate });
+      this._serialPort = port;
+      this._serialConnected = true;
+      this._serialClosing = false;
+      this._serialWriter = port.writable ? port.writable.getWriter() : null;
+      this._syncBridgeDom();
+      this._showNotice(`WebSerial COM port opened @ ${this.baudRate} baud (8N1).`, 3000);
+      this._runWebSerialReadLoop(port);
+    } catch (err) {
+      if (err?.name !== 'NotFoundError') {
+        this._showNotice(`WebSerial connection failed: ${err?.message || String(err)}`);
+      }
+      await this._disconnectWebSerial();
+    }
+  }
+
+  async _runWebSerialReadLoop(port) {
+    if (!port || !port.readable) return;
+    try {
+      const reader = port.readable.getReader();
+      this._serialReader = reader;
+      while (this._serialConnected && !this._serialClosing) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.length > 0) {
+          const chunk = value instanceof Uint8Array ? value : Uint8Array.from(value);
+          if (this.onWebSerialRxBytes) {
+            this._recordExternalRxBadge(chunk, 'COM');
+            this.rxByteCount += chunk.length;
+            this._blinkLed('rx');
+            this._updateFooterDom();
+            this._renderScreen();
+            this.onWebSerialRxBytes(chunk, this.baudRate);
+          } else {
+            this.injectExternalRxBytes(chunk, 'COM');
+          }
+        }
+      }
+    } catch (err) {
+      if (!this._serialClosing) {
+        this._showNotice(`WebSerial read stopped: ${err?.message || String(err)}`);
+      }
+    } finally {
+      if (this._serialReader) {
+        try {
+          this._serialReader.releaseLock();
+        } catch {
+          // Ignore
+        }
+        this._serialReader = null;
+      }
+      if (!this._serialClosing && this._serialConnected) {
+        await this._disconnectWebSerial();
+      }
+    }
+  }
+
+  async _disconnectWebSerial() {
+    this._serialClosing = true;
+    this._serialConnected = false;
+
+    if (this._serialReader) {
+      try {
+        await this._serialReader.cancel();
+      } catch {
+        // Ignore
+      }
+      try {
+        this._serialReader.releaseLock();
+      } catch {
+        // Ignore
+      }
+      this._serialReader = null;
+    }
+
+    if (this._serialWriter) {
+      try {
+        this._serialWriter.releaseLock();
+      } catch {
+        // Ignore
+      }
+      this._serialWriter = null;
+    }
+
+    if (this._serialPort) {
+      try {
+        await this._serialPort.close();
+      } catch {
+        // Ignore
+      }
+      this._serialPort = null;
+    }
+
+    this._syncBridgeDom();
+  }
+
+  /**
+   * Updates the Python / PuTTY Local TCP Bridge status badge and controls.
+   * @param {{ running?: boolean, host?: string, tcpPort?: number, tcpClients?: number }} status
+   */
+  setTcpBridgeStatus({ running = false, host = '127.0.0.1', tcpPort = 7777, tcpClients = 0 } = {}) {
+    this._bridgeStatus = {
+      running: Boolean(running),
+      host: host || this._bridgeStatus.host || '127.0.0.1',
+      tcpPort: Number(tcpPort) > 0 ? Number(tcpPort) : (this._bridgeStatus.tcpPort || 7777),
+      tcpClients: Number.isFinite(Number(tcpClients)) ? Number(tcpClients) : 0,
+    };
+    this._syncBridgeDom();
+  }
+
+  _recordExternalRxBadge(payload, sourceLabel = 'Bridge') {
+    let text = '';
+    for (let i = 0; i < payload.length; i++) {
+      const b = payload[i];
+      if (b >= 0x20 && b <= 0x7e) text += String.fromCharCode(b);
+      else if (b === 0x0d) text += '\\r';
+      else if (b === 0x0a) text += '\\n';
+      else text += `\\x${b.toString(16).toUpperCase().padStart(2, '0')}`;
+    }
+    this._displayEntries.push({
+      kind: 'ext',
+      source: String(sourceLabel || 'Bridge'),
+      text,
+    });
+    if (this._displayEntries.length > 512) {
+      this._displayEntries.splice(0, this._displayEntries.length - 512);
+    }
+  }
+
+  /**
+   * Injects external RX bytes (e.g. from Local Python/PuTTY TCP Bridge or WebSerial COM),
+   * displays them in the terminal with a subtle source badge, and forwards them to FPGA RsRx.
+   *
+   * @param {Uint8Array|ArrayLike<number>|string} uint8Array
+   * @param {string} [sourceLabel='Bridge']
+   */
+  injectExternalRxBytes(uint8Array, sourceLabel = 'Bridge') {
+    let payload;
+    if (typeof uint8Array === 'string') {
+      payload = typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(uint8Array)
+        : Uint8Array.from(Array.from(uint8Array, (ch) => ch.charCodeAt(0) & 0xff));
+    } else if (uint8Array instanceof Uint8Array) {
+      payload = uint8Array;
+    } else {
+      payload = Uint8Array.from(uint8Array || []);
+    }
+    if (payload.length === 0) return;
+
+    this._recordExternalRxBadge(payload, sourceLabel);
+    this.sendBytes(payload);
+    this._renderScreen();
+  }
+
+  /**
+   * Forwards one decoded FPGA RsTx byte to any connected WebSerial COM port
+   * and notifies `this.onExternalTxByte(byteVal)` (e.g. for TCP Python/PuTTY Bridge).
+   *
+   * @param {number} byteVal
+   */
+  forwardTxByteToExternal(byteVal) {
+    const b = byteVal & 0xff;
+    if (this._serialConnected && this._serialWriter) {
+      this._serialWriter.write(new Uint8Array([b])).catch(() => {});
+    }
+    if (typeof this.onExternalTxByte === 'function') {
+      this.onExternalTxByte(b);
+    }
   }
 
   /**
@@ -1084,6 +1570,7 @@ export class Basys3UartTerminal {
    */
   clearScreen() {
     this._rxFromFpgaBytes.length = 0;
+    this._displayEntries.length = 0;
     this.txByteCount = 0;
     this.rxByteCount = 0;
     this.framingErrors = 0;
@@ -1193,8 +1680,30 @@ export class Basys3UartTerminal {
     }
 
     if (decodedNow.length > 0) {
+      let chunkText = '';
       for (let i = 0; i < decodedNow.length; i++) {
-        this._rxFromFpgaBytes.push(decodedNow[i]);
+        const b = decodedNow[i];
+        this._rxFromFpgaBytes.push(b);
+        this.forwardTxByteToExternal(b);
+        if (b === 0x0d) {
+          if (decodedNow[i + 1] !== 0x0a) chunkText += '\n';
+        } else if (b === 0x0a || b === 0x09 || (b >= 0x20 && b <= 0x7e)) {
+          chunkText += String.fromCharCode(b);
+        } else {
+          chunkText += `\\x${b.toString(16).toUpperCase().padStart(2, '0')}`;
+        }
+      }
+      if (chunkText) {
+        const prev = this._displayEntries[this._displayEntries.length - 1];
+        if (prev && prev.kind === 'tx') {
+          prev.text += chunkText;
+          if (prev.text.length > 16384) prev.text = prev.text.slice(-16384);
+        } else {
+          this._displayEntries.push({ kind: 'tx', text: chunkText });
+          if (this._displayEntries.length > 512) {
+            this._displayEntries.splice(0, this._displayEntries.length - 512);
+          }
+        }
       }
       // Cap retained display buffer to 16 KB so long runs stay snappy
       if (this._rxFromFpgaBytes.length > 16384) {
@@ -1272,7 +1781,7 @@ export class Basys3UartTerminal {
     const { screen } = this._dom;
     screen.classList.toggle('is-hex', this.displayMode === 'hex');
 
-    if (this._rxFromFpgaBytes.length === 0) {
+    if (this._rxFromFpgaBytes.length === 0 && this._displayEntries.length === 0) {
       screen.textContent = this.displayMode === 'hex'
         ? '// Waiting for 8N1 frames on RsTx (A18)...'
         : 'Waiting for UART output on RsTx (A18)...';
@@ -1280,7 +1789,26 @@ export class Basys3UartTerminal {
     }
 
     if (this.displayMode === 'hex') {
-      screen.textContent = this._formatHexDump(this._rxFromFpgaBytes);
+      screen.textContent = this._rxFromFpgaBytes.length > 0
+        ? this._formatHexDump(this._rxFromFpgaBytes)
+        : '// Waiting for 8N1 frames on RsTx (A18)...';
+    } else if (this._displayEntries.some((e) => e.kind === 'ext')) {
+      screen.innerHTML = '';
+      for (let i = 0; i < this._displayEntries.length; i++) {
+        const entry = this._displayEntries[i];
+        if (entry.kind === 'tx') {
+          screen.appendChild(document.createTextNode(entry.text));
+        } else {
+          const line = document.createElement('span');
+          line.className = 'b3p-uart-ext-line';
+          const tag = document.createElement('span');
+          tag.className = 'b3p-uart-ext-tag';
+          tag.textContent = `[${entry.source} → RsRx]`;
+          line.append(tag, document.createTextNode(entry.text));
+          screen.appendChild(line);
+          screen.appendChild(document.createTextNode('\n'));
+        }
+      }
     } else {
       screen.textContent = this.getDecodedText();
     }
@@ -1341,6 +1869,10 @@ export class Basys3UartTerminal {
   destroy() {
     if (this._txBlinkTimer) clearTimeout(this._txBlinkTimer);
     if (this._rxBlinkTimer) clearTimeout(this._rxBlinkTimer);
+    if (this._noticeTimer) clearTimeout(this._noticeTimer);
+    if (this._serialConnected || this._serialPort) {
+      this._disconnectWebSerial().catch(() => {});
+    }
     if (this.containerEl) {
       this.containerEl.innerHTML = '';
     }

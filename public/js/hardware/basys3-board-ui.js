@@ -9,6 +9,8 @@
  * Virtual ILA waveform analyzer strip, and expansion mounts for VGA/UART/PMOD.
  */
 
+import { exportIlaSamplesToVcd } from './hardware-debug-studio.js';
+
 const SW_PINS = [
   'V17', 'V16', 'W16', 'W17', 'W15', 'V15', 'W14', 'W13',
   'V2',  'T3',  'T2',  'R3',  'W2',  'U1',  'T1',  'R2',
@@ -152,6 +154,8 @@ export class VirtualBasys3Board {
    * @param {(connState: object) => void} [callbacks.onConnectionChange]
    * @param {(msg: string, level?: string) => void} [callbacks.onLog]
    * @param {(snapshot: object) => void} [callbacks.onSnapshot]
+   * @param {(vcdText: string, name?: string) => void} [callbacks.onExportIlaVcd]
+   * @param {(qspiInfo: { flashed: boolean, designName: string }) => void} [callbacks.onUsbReconnectedForQspiBoot]
    */
   constructor(containerEl, callbacks = {}) {
     this.containerEl = containerEl || null;
@@ -160,7 +164,7 @@ export class VirtualBasys3Board {
     // Attached simulator & peripherals
     this.sim = null;
     this.synthesisResult = null;
-    this.peripherals = { vga: null, uart: null, pmod: null };
+    this.peripherals = { vga: null, uart: null, pmod: null, debugStudio: null, virtualPmods: null };
 
     // Plug-and-play hardware connection state (Micro-USB unplugged & powered OFF by default)
     this.usbConnected = false;
@@ -169,6 +173,8 @@ export class VirtualBasys3Board {
     this.bitfileLoaded = false;
     this.pendingBitfile = null;
     this.designName = '';
+    this.qspiFlashed = false;
+    this.qspiDesignName = '';
     this.running = false;
     this.speedPreset = 'max_rt';
     this.turboMode = false;
@@ -231,11 +237,19 @@ export class VirtualBasys3Board {
     }));
     this.ilaCycleStamps = new Float64Array(ILA_CAPACITY);
 
-    // Mount element references for Agent 06 peripherals
+    // Mount element references for Hardware Debug Studio, Virtual PMOD Rack, and Agent 06 peripherals
+    this.debugStudioMount = null;
+    this.virtualPmodMount = null;
     this.vgaMount = null;
     this.uartMount = null;
     this.pmodMount = null;
-    this.mounts = { vgaMount: null, uartMount: null, pmodMount: null };
+    this.mounts = {
+      vgaMount: null,
+      uartMount: null,
+      pmodMount: null,
+      debugStudioMount: null,
+      virtualPmodMount: null,
+    };
 
     // DOM references & cleanup registry
     this.dom = {};
@@ -296,6 +310,8 @@ export class VirtualBasys3Board {
     this._renderProbePopoverList();
     this._updateRibbonStatus();
     this._drawIlaCanvas();
+    this.peripherals.debugStudio?.setSimulator?.(this.sim);
+    this._syncDebugStudioConnection();
     this._emitStateChange();
   }
 
@@ -313,6 +329,7 @@ export class VirtualBasys3Board {
     const nextPowered = Boolean(this.usbConnected);
     this.powerOn = nextPowered;
 
+    let triggerQspiAutoBoot = false;
     if (prevPowered && !nextPowered) {
       if (this.running) {
         this.pause();
@@ -330,16 +347,59 @@ export class VirtualBasys3Board {
         'Micro-USB (J4) connected — board powered ON, JTAG target enumerated: localhost:3121 / xc7a35t_0.',
         'info'
       );
+      if (this.qspiFlashed) {
+        triggerQspiAutoBoot = true;
+        this._log(
+          `QSPI Flash (S25FL032P) auto-boot detected (${this.qspiDesignName || this.designName || 'design'}.mcs) — loading bitstream to xc7a35t_0.`,
+          'info'
+        );
+      }
     } else if (prevUsb && !nextUsb) {
       this._log('Micro-USB (J4) disconnected.', 'info');
     }
 
     this._syncHardwareConnectionDom();
+    this._syncDebugStudioConnection();
     if (prevUsb !== nextUsb || prevPowered !== nextPowered || prevBitfile !== this.bitfileLoaded) {
       this._emitConnectionChange();
     }
     this._emitStateChange();
+
+    if (triggerQspiAutoBoot) {
+      if (typeof this.callbacks.onUsbReconnectedForQspiBoot === 'function') {
+        this.callbacks.onUsbReconnectedForQspiBoot({
+          flashed: true,
+          designName: this.qspiDesignName || this.designName || '',
+        });
+      } else if (this.sim) {
+        this.setBitfileLoaded(true, this.qspiDesignName || this.designName || '');
+      }
+    }
     return this.usbConnected;
+  }
+
+  /**
+   * Update Spansion S25FL032P QSPI Flash non-volatile auto-boot state.
+   */
+  setQspiState(flashed, designName = '', { silent = false } = {}) {
+    const nextFlashed = Boolean(flashed);
+    const nextDesignName = nextFlashed
+      ? String(designName || this.designName || '')
+      : '';
+    const changed = this.qspiFlashed !== nextFlashed || this.qspiDesignName !== nextDesignName;
+    this.qspiFlashed = nextFlashed;
+    this.qspiDesignName = nextDesignName;
+    this._syncDebugStudioConnection();
+    if (!changed || silent) return this.qspiFlashed;
+    this._log(
+      this.qspiFlashed
+        ? `QSPI Flash (S25FL032P) programmed with "${this.qspiDesignName || 'design'}.mcs" — auto-boot armed for Micro-USB J4 power-on.`
+        : 'QSPI Flash (S25FL032P) erased — volatile JTAG boot restored.',
+      'info'
+    );
+    this._emitConnectionChange();
+    this._emitStateChange();
+    return this.qspiFlashed;
   }
 
   isUsbConnected() {
@@ -365,6 +425,8 @@ export class VirtualBasys3Board {
       powerSwitchOn: Boolean(this.powerSwitchOn),
       isPowered,
       bitfileLoaded: Boolean(isPowered && this.bitfileLoaded),
+      qspiFlashed: Boolean(this.qspiFlashed),
+      qspiDesignName: this.qspiDesignName,
       targetLabel: this._getTargetLabel(),
     };
   }
@@ -391,6 +453,7 @@ export class VirtualBasys3Board {
       }
       this._clearVisualOutputs();
       this._syncHardwareConnectionDom();
+      this._syncDebugStudioConnection();
       this._log('Target xc7a35t_0 unprogrammed — DONE low.', 'info');
       if (prevBitfile !== this.bitfileLoaded) {
         this._emitConnectionChange();
@@ -404,6 +467,7 @@ export class VirtualBasys3Board {
       this.pendingBitfile = { designName: this.designName || String(designName || '') };
       this._clearVisualOutputs();
       this._syncHardwareConnectionDom();
+      this._syncDebugStudioConnection();
       this._log(
         `Cannot program xc7a35t_0: Micro-USB (J4) is disconnected. Bitstream "${this.designName || 'design'}.bit" staged.`,
         'warn'
@@ -419,6 +483,7 @@ export class VirtualBasys3Board {
     this._nudgeCombinationalPreview();
 
     this._syncHardwareConnectionDom();
+    this._syncDebugStudioConnection();
     this._log(
       `Bitstream programmed to xc7a35t_0${this.designName ? ` (${this.designName})` : ''} — DONE high.`,
       'info'
@@ -497,6 +562,7 @@ export class VirtualBasys3Board {
 
     this.peripherals.vga?.reset?.();
     this.peripherals.uart?.reset?.();
+    this.peripherals.virtualPmods?.reset?.();
 
     this._resetTelemetryCounters();
     this._clearIlaBuffer();
@@ -575,14 +641,23 @@ export class VirtualBasys3Board {
   }
 
   /**
-   * Return peripheral expansion mount containers for Agent 06 components.
+   * Return peripheral expansion mount containers for Debug Studio, Virtual PMOD Rack, and Agent 06 components.
    */
   getMounts() {
     return {
       vgaMount: this.vgaMount,
       uartMount: this.uartMount,
       pmodMount: this.pmodMount,
+      debugStudioMount: this.debugStudioMount,
+      virtualPmodMount: this.virtualPmodMount,
     };
+  }
+
+  /**
+   * Alias exposing all Hardware Manager peripheral rack mounts.
+   */
+  getPeripheralMounts() {
+    return this.getMounts();
   }
 
   /**
@@ -685,12 +760,46 @@ export class VirtualBasys3Board {
 
   /**
    * Optional direct peripheral binding so VirtualBasys3Board automatically streams
-   * VGA pixel samples, UART TX transitions, and PMOD outputs every frame.
+   * VGA pixel samples, UART TX transitions, PMOD outputs, Debug Studio snapshots,
+   * and Virtual PMOD Rack snapshots every frame.
    */
   attachPeripherals(peripherals = {}) {
     this.peripherals.vga = peripherals.vgaMonitor || peripherals.vga || this.peripherals.vga;
     this.peripherals.uart = peripherals.uartTerminal || peripherals.uart || this.peripherals.uart;
     this.peripherals.pmod = peripherals.pmodInspector || peripherals.pmod || this.peripherals.pmod;
+    this.peripherals.debugStudio =
+      peripherals.debugStudio || peripherals.hardwareDebugStudio || this.peripherals.debugStudio;
+    this.peripherals.virtualPmods =
+      peripherals.virtualPmods || peripherals.virtualPmodRack || this.peripherals.virtualPmods;
+
+    if (this.peripherals.debugStudio) {
+      if (this.sim) {
+        this.peripherals.debugStudio.setSimulator?.(this.sim);
+      }
+      this._syncDebugStudioConnection();
+    }
+  }
+
+  /**
+   * Export the built-in Virtual ILA ring buffer as an IEEE-1364 VCD string.
+   */
+  exportIlaVcd() {
+    const n = this.ilaCapturedCount;
+    const cycleStamps = new Array(n);
+    const samples = this.ilaChannels.map(() => new Array(n));
+    for (let i = 0; i < n; i++) {
+      cycleStamps[i] = this._getIlaCycleAt(i);
+      for (let c = 0; c < this.ilaChannels.length; c++) {
+        samples[c][i] = this._getIlaSampleAt(this.ilaChannels[c], i);
+      }
+    }
+    return exportIlaSamplesToVcd({
+      channels: this.ilaChannels.map((ch) => ({ name: ch.name, width: ch.width })),
+      samples,
+      cycleStamps,
+      timescale: '10ns',
+      moduleName: this.designName ? `${this.designName}_ila` : 'basys3_ila',
+    });
   }
 
   /**
@@ -790,6 +899,8 @@ export class VirtualBasys3Board {
       isPowered,
       powerOn: isPowered,
       bitfileLoaded: Boolean(isPowered && this.bitfileLoaded),
+      qspiFlashed: Boolean(this.qspiFlashed),
+      qspiDesignName: this.qspiDesignName,
       targetLabel: this._getTargetLabel(),
       designName: this.designName,
       running: this.running,
@@ -882,9 +993,19 @@ export class VirtualBasys3Board {
     // 3. Built-in Virtual ILA Live Logic Analyzer Strip
     root.appendChild(this._buildIlaStrip());
 
-    // 4. Integrated Live Peripheral Expansion Dock (Agent 06 Mounts)
+    // 4. Integrated Live Peripheral Expansion Dock (Debug Studio, Virtual PMOD Rack & Agent 06 Mounts)
     const dock = document.createElement('div');
     dock.className = 'vb3-expansion-dock';
+
+    const debugStudioMount = document.createElement('div');
+    debugStudioMount.id = 'basys3-debug-studio-mount';
+    debugStudioMount.className = 'vb3-peripheral-mount vb3-peripheral-mount-wide';
+    debugStudioMount.style.gridColumn = '1 / -1';
+
+    const virtualPmodMount = document.createElement('div');
+    virtualPmodMount.id = 'basys3-virtual-pmod-mount';
+    virtualPmodMount.className = 'vb3-peripheral-mount vb3-peripheral-mount-wide';
+    virtualPmodMount.style.gridColumn = '1 / -1';
 
     const vgaMount = document.createElement('div');
     vgaMount.id = 'basys3-vga-mount';
@@ -898,13 +1019,21 @@ export class VirtualBasys3Board {
     pmodMount.id = 'basys3-pmod-mount';
     pmodMount.className = 'vb3-peripheral-mount';
 
-    dock.append(vgaMount, uartMount, pmodMount);
+    dock.append(debugStudioMount, virtualPmodMount, vgaMount, uartMount, pmodMount);
     root.appendChild(dock);
 
+    this.debugStudioMount = debugStudioMount;
+    this.virtualPmodMount = virtualPmodMount;
     this.vgaMount = vgaMount;
     this.uartMount = uartMount;
     this.pmodMount = pmodMount;
-    this.mounts = { vgaMount, uartMount, pmodMount };
+    this.mounts = {
+      vgaMount,
+      uartMount,
+      pmodMount,
+      debugStudioMount,
+      virtualPmodMount,
+    };
 
     this.containerEl.appendChild(root);
   }
@@ -1806,6 +1935,13 @@ export class VirtualBasys3Board {
     ilaClearBtn.textContent = 'Clear';
     this.dom.ilaClearBtn = ilaClearBtn;
 
+    const ilaExportVcdBtn = document.createElement('button');
+    ilaExportVcdBtn.type = 'button';
+    ilaExportVcdBtn.className = 'vb3-btn';
+    ilaExportVcdBtn.textContent = '〰 Open in Surfer / .vcd';
+    ilaExportVcdBtn.title = 'Export captured ILA samples as IEEE-1364 .vcd and open in Surfer Waveform Viewer';
+    this.dom.ilaExportVcdBtn = ilaExportVcdBtn;
+
     const probesBtn = document.createElement('button');
     probesBtn.type = 'button';
     probesBtn.className = 'vb3-btn';
@@ -1816,7 +1952,7 @@ export class VirtualBasys3Board {
     popover.className = 'vb3-probe-popover';
     this.dom.probePopover = popover;
 
-    controls.append(ilaPauseBtn, ilaClearBtn, probesBtn, popover);
+    controls.append(ilaPauseBtn, ilaClearBtn, ilaExportVcdBtn, probesBtn, popover);
     header.append(title, cursorReadout, controls);
 
     const canvasWrap = document.createElement('div');
@@ -2091,6 +2227,28 @@ export class VirtualBasys3Board {
     this._on(this.dom.ilaClearBtn, 'click', () => {
       this._clearIlaBuffer();
       this._drawIlaCanvas();
+    });
+
+    this._on(this.dom.ilaExportVcdBtn, 'click', () => {
+      const vcdText = this.exportIlaVcd();
+      const fileName = `${this.designName || 'basys3'}_hw_ila.vcd`;
+      if (typeof this.callbacks.onExportIlaVcd === 'function') {
+        this.callbacks.onExportIlaVcd(vcdText, fileName);
+      } else if (typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        try {
+          const blob = new Blob([vcdText], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+        } catch (_err) {
+          // ignore
+        }
+      }
     });
 
     this._on(this.dom.probesBtn, 'click', (e) => {
@@ -2482,6 +2640,18 @@ export class VirtualBasys3Board {
     }
     if (snapshot.pmod) {
       this.peripherals.pmod?.updateOutputs?.(snapshot.pmod);
+    }
+
+    // Stream live snapshots to Vivado Hardware Debug Studio & Virtual PMOD Rack
+    if (this.peripherals.debugStudio?.ingestSnapshot) {
+      this.peripherals.debugStudio.ingestSnapshot({
+        ...snapshot,
+        swMask: this.switchesWord & 0xffff,
+        btnMask: this._currentButtonsMask(),
+      });
+    }
+    if (this.peripherals.virtualPmods?.ingestSnapshot) {
+      this.peripherals.virtualPmods.ingestSnapshot(snapshot);
     }
 
     this.callbacks.onSnapshot?.(snapshot);
@@ -3249,6 +3419,16 @@ export class VirtualBasys3Board {
       }
     }
     this.dom.uartActivityPip?.classList.remove('txrx-on');
+  }
+
+  _syncDebugStudioConnection() {
+    this.peripherals.debugStudio?.setConnectionState?.({
+      usbConnected: Boolean(this.usbConnected),
+      bitfileLoaded: Boolean(this.isPoweredAndConnected() && this.bitfileLoaded),
+      designName: this.designName,
+      qspiFlashed: Boolean(this.qspiFlashed),
+      qspiDesignName: this.qspiDesignName,
+    });
   }
 
   _log(message, level = 'info') {

@@ -26,7 +26,9 @@ import {
   lintWithToolchain,
   synthesizeWithToolchain,
   simulateWithToolchain,
-  buildVivadoExportBundle
+  buildVivadoExportBundle,
+  buildPhysicalBitstreamWithVivado,
+  programPhysicalBoardWithVivado
 } from './toolchains.js';
 
 import {
@@ -782,6 +784,41 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
   const wss = new WebSocketServer({ noServer: true });
   let jobSequence = 0;
 
+  // Bounded cache of last generated physical .bit files (max 3 entries)
+  const MAX_CACHED_BITSTREAMS = 3;
+  const bitstreamCache = new Map();
+  const cacheBitstream = (jobId, entry) => {
+    if (bitstreamCache.has(jobId)) {
+      bitstreamCache.delete(jobId);
+    }
+    bitstreamCache.set(jobId, entry);
+    while (bitstreamCache.size > MAX_CACHED_BITSTREAMS) {
+      const oldestKey = bitstreamCache.keys().next().value;
+      bitstreamCache.delete(oldestKey);
+    }
+  };
+
+  // Bidirectional Localhost-Only TCP <-> WebSocket Serial Bridge (Python / PuTTY)
+  const serialBridge = {
+    running: false,
+    host: '127.0.0.1',
+    tcpPort: 0,
+    server: null,
+    tcpClients: new Set(),
+    rxBytes: 0,
+    txBytes: 0
+  };
+
+  const getSerialBridgeStatus = () => ({
+    ok: true,
+    running: serialBridge.running,
+    host: serialBridge.host,
+    tcpPort: serialBridge.tcpPort,
+    tcpClients: serialBridge.tcpClients.size,
+    rxBytes: serialBridge.rxBytes,
+    txBytes: serialBridge.txBytes
+  });
+
   const broadcastWs = (payload) => {
     const encoded = JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -798,6 +835,146 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
     }
   };
 
+  const stopSerialBridge = () =>
+    new Promise((resolve) => {
+      const wasRunning = serialBridge.running || Boolean(serialBridge.server);
+      const srv = serialBridge.server;
+
+      serialBridge.running = false;
+      serialBridge.tcpPort = 0;
+      serialBridge.server = null;
+
+      for (const client of serialBridge.tcpClients) {
+        try {
+          client.destroy();
+        } catch {
+          // Ignore
+        }
+      }
+      serialBridge.tcpClients.clear();
+
+      const finish = () => {
+        if (wasRunning) {
+          broadcastWs({
+            type: 'serial-bridge-status',
+            ...getSerialBridgeStatus()
+          });
+        }
+        resolve(getSerialBridgeStatus());
+      };
+
+      if (!srv) {
+        finish();
+        return;
+      }
+
+      try {
+        if (srv.listening) {
+          srv.close(() => finish());
+        } else {
+          finish();
+        }
+      } catch {
+        finish();
+      }
+    });
+
+  const startSerialBridge = async (requestedPort = 7777) => {
+    const targetPort = Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535
+      ? requestedPort
+      : 7777;
+
+    if (serialBridge.running && serialBridge.server) {
+      if (targetPort === 0 || targetPort === serialBridge.tcpPort) {
+        return getSerialBridgeStatus();
+      }
+      await stopSerialBridge();
+    }
+
+    const bindTcpServer = (portToBind) =>
+      new Promise((resolve, reject) => {
+        const tcpServer = net.createServer((socket) => {
+          socket.setNoDelay(true);
+          serialBridge.tcpClients.add(socket);
+          broadcastWs({
+            type: 'serial-bridge-status',
+            ...getSerialBridgeStatus()
+          });
+
+          socket.on('data', (chunk) => {
+            if (!chunk || chunk.length === 0) return;
+            serialBridge.rxBytes += chunk.length;
+            broadcastWs({
+              type: 'uart-rx',
+              dataBase64: chunk.toString('base64'),
+              byteLength: chunk.length
+            });
+          });
+
+          const onClientDone = () => {
+            if (serialBridge.tcpClients.delete(socket)) {
+              broadcastWs({
+                type: 'serial-bridge-status',
+                ...getSerialBridgeStatus()
+              });
+            }
+          };
+
+          socket.on('close', onClientDone);
+          socket.on('error', onClientDone);
+        });
+
+        const onStartupError = (err) => {
+          tcpServer.off('listening', onListening);
+          try {
+            tcpServer.close();
+          } catch {
+            // Ignore
+          }
+          reject(err);
+        };
+
+        const onListening = () => {
+          tcpServer.off('error', onStartupError);
+          tcpServer.on('error', () => {
+            // Prevent unhandled runtime TCP server error crash
+          });
+          resolve(tcpServer);
+        };
+
+        tcpServer.once('error', onStartupError);
+        tcpServer.once('listening', onListening);
+        // Strictly bind to localhost (127.0.0.1) for security
+        tcpServer.listen(portToBind, '127.0.0.1');
+      });
+
+    let tcpServer;
+    try {
+      tcpServer = await bindTcpServer(targetPort);
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE' && targetPort !== 0) {
+        tcpServer = await bindTcpServer(0);
+      } else {
+        throw err;
+      }
+    }
+
+    const addr = tcpServer.address();
+    serialBridge.running = true;
+    serialBridge.host = '127.0.0.1';
+    serialBridge.tcpPort = addr && typeof addr === 'object' ? addr.port : targetPort;
+    serialBridge.server = tcpServer;
+    serialBridge.rxBytes = 0;
+    serialBridge.txBytes = 0;
+
+    broadcastWs({
+      type: 'serial-bridge-status',
+      ...getSerialBridgeStatus()
+    });
+
+    return getSerialBridgeStatus();
+  };
+
   wss.on('connection', async (ws) => {
     try {
       const toolchains = await detectToolchains();
@@ -809,6 +986,7 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
             version: '2025.2.0',
             part: 'xc7a35tcpg236-1',
             engines: toolchains.engines,
+            serialBridge: getSerialBridgeStatus(),
             timestamp: new Date().toISOString()
           })
         );
@@ -822,6 +1000,20 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         const msg = JSON.parse(stripBom(raw.toString('utf8')));
         if (msg?.type === 'ping' && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+        } else if (msg?.type === 'uart-tx' && typeof msg.dataBase64 === 'string' && msg.dataBase64.length > 0) {
+          const payloadBuf = Buffer.from(msg.dataBase64, 'base64');
+          if (payloadBuf.length > 0) {
+            serialBridge.txBytes += payloadBuf.length;
+            for (const tcpClient of serialBridge.tcpClients) {
+              if (!tcpClient.destroyed && tcpClient.writable) {
+                try {
+                  tcpClient.write(payloadBuf);
+                } catch {
+                  // Ignore broken pipe
+                }
+              }
+            }
+          }
         }
       } catch {
         // Ignore non-JSON frames
@@ -994,6 +1186,180 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           fileCount: bundle.files.length
         });
         sendJson(res, 200, bundle);
+        return;
+      }
+
+      // ======================================================================
+      // LOCAL TCP <-> WEBSOCKET SERIAL BRIDGE API (PYTHON & PUTTY)
+      // ======================================================================
+      if (decodedPathname === '/api/serial-bridge/status' && (method === 'GET' || method === 'HEAD')) {
+        sendJson(res, 200, getSerialBridgeStatus());
+        return;
+      }
+
+      if (decodedPathname === '/api/serial-bridge/start' && method === 'POST') {
+        const body = await readJsonBody(req);
+        let requestedPort = 7777;
+        if (body.port !== undefined && body.port !== null && body.port !== '') {
+          const parsedPort = Number(body.port);
+          if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+            sendJson(res, 400, { ok: false, error: 'Invalid TCP port. Expected integer between 0 and 65535.' });
+            return;
+          }
+          requestedPort = parsedPort;
+        }
+        const status = await startSerialBridge(requestedPort);
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (decodedPathname === '/api/serial-bridge/stop' && method === 'POST') {
+        const status = await stopSerialBridge();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      // ======================================================================
+      // REAL AMD VIVADO CLI BITSTREAM BUILD & JTAG PROGRAMMER API
+      // ======================================================================
+      if (decodedPathname === '/api/vivado/bitstream' && method === 'POST') {
+        const jobId = `vivado_bit_${++jobSequence}`;
+        const body = await readJsonBody(req);
+        broadcastWs({
+          type: 'build-start',
+          jobId,
+          endpoint: '/api/vivado/bitstream',
+          stage: 'vivado-cli',
+          message: 'Starting AMD Vivado CLI bitstream build (xc7a35tcpg236-1)...'
+        });
+
+        const result = await buildPhysicalBitstreamWithVivado({
+          projectName: body.projectName || body.topModule || 'basys3_design',
+          files: body.files || [],
+          xdcText: body.xdcText || '',
+          topModule: body.topModule || '',
+          settings: body.settings || null,
+          timeoutMs: body.timeoutMs,
+          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId, endpoint: '/api/vivado/bitstream', ...ev })
+        });
+
+        if (result?.ok && result.bitBase64) {
+          const bitBuf = Buffer.from(result.bitBase64, 'base64');
+          const bitFilename = result.bitFilename || `${result.topModule || 'design'}.bit`;
+          cacheBitstream(jobId, {
+            buffer: bitBuf,
+            bitFilename,
+            bitSizeBytes: bitBuf.length,
+            topModule: result.topModule || '',
+            createdAt: new Date().toISOString()
+          });
+        }
+
+        broadcastWs({
+          type: 'build-complete',
+          jobId,
+          endpoint: '/api/vivado/bitstream',
+          ok: Boolean(result?.ok),
+          engine: result?.engine || 'amd-vivado-cli',
+          topModule: result?.topModule || '',
+          bitFilename: result?.bitFilename || null,
+          bitSizeBytes: result?.bitSizeBytes || 0,
+          durationMs: result?.durationMs || 0
+        });
+
+        sendJson(res, 200, {
+          ok: Boolean(result?.ok),
+          engine: result?.engine || 'amd-vivado-cli',
+          jobId,
+          topModule: result?.topModule || '',
+          bitFilename: result?.bitFilename || null,
+          bitSizeBytes: result?.bitSizeBytes || 0,
+          downloadUrl: result?.ok ? `/api/vivado/bitstream/${jobId}` : null,
+          bitBase64: result?.bitBase64 || null,
+          utilizationReport: result?.utilizationReport || '',
+          timingReport: result?.timingReport || '',
+          log: Array.isArray(result?.log) ? result.log : [],
+          durationMs: result?.durationMs || 0,
+          error: result?.error || null
+        });
+        return;
+      }
+
+      if (decodedPathname.startsWith('/api/vivado/bitstream/') && (method === 'GET' || method === 'HEAD')) {
+        const jobId = decodedPathname.slice('/api/vivado/bitstream/'.length);
+        if (!jobId || jobId.includes('/')) {
+          sendJson(res, 400, { ok: false, error: 'Invalid bitstream job ID.' });
+          return;
+        }
+        const cached = bitstreamCache.get(jobId);
+        if (!cached) {
+          sendJson(res, 404, { ok: false, error: `Cached bitstream "${jobId}" not found or evicted.` });
+          return;
+        }
+        const safeDownloadName = String(cached.bitFilename || `${jobId}.bit`).replace(/[^A-Za-z0-9._-]/g, '_');
+        res.writeHead(200, {
+          ...COMMON_SECURITY_HEADERS,
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${safeDownloadName}"`,
+          'Cache-Control': 'no-store',
+          'Content-Length': cached.buffer.length
+        });
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(cached.buffer);
+        }
+        return;
+      }
+
+      if (decodedPathname === '/api/vivado/program' && method === 'POST') {
+        const progJobId = `vivado_prog_${++jobSequence}`;
+        const body = await readJsonBody(req);
+
+        let resolvedBitBase64 = typeof body.bitBase64 === 'string' ? body.bitBase64 : '';
+        let resolvedBitFilename = body.bitFilename || 'design.bit';
+
+        if (!resolvedBitBase64 && typeof body.jobId === 'string' && body.jobId.trim()) {
+          const cached = bitstreamCache.get(body.jobId.trim());
+          if (!cached) {
+            sendJson(res, 404, {
+              ok: false,
+              engine: 'amd-vivado-cli',
+              error: `Cached bitstream job "${body.jobId.trim()}" not found.`
+            });
+            return;
+          }
+          resolvedBitBase64 = cached.buffer.toString('base64');
+          resolvedBitFilename = body.bitFilename || cached.bitFilename || 'design.bit';
+        }
+
+        broadcastWs({
+          type: 'build-start',
+          jobId: progJobId,
+          endpoint: '/api/vivado/program',
+          stage: 'vivado-program',
+          message: `Programming Basys 3 over JTAG (${body.hwServerUrl || 'localhost:3121'})...`
+        });
+
+        const result = await programPhysicalBoardWithVivado({
+          bitBase64: resolvedBitBase64,
+          bitFilename: resolvedBitFilename,
+          hwServerUrl: body.hwServerUrl || 'localhost:3121',
+          timeoutMs: body.timeoutMs,
+          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId: progJobId, endpoint: '/api/vivado/program', ...ev })
+        });
+
+        broadcastWs({
+          type: 'build-complete',
+          jobId: progJobId,
+          endpoint: '/api/vivado/program',
+          ok: Boolean(result?.ok),
+          engine: result?.engine || 'amd-vivado-cli',
+          hwServerUrl: result?.hwServerUrl || 'localhost:3121',
+          durationMs: result?.durationMs || 0
+        });
+
+        sendJson(res, 200, result);
         return;
       }
 
@@ -1187,7 +1553,7 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
 
   const closeGracefully = (callback) => {
     if (!closePromise) {
-      closePromise = new Promise((resolve) => {
+      closePromise = (async () => {
         for (const client of wss.clients) {
           try {
             client.terminate();
@@ -1200,6 +1566,7 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         } catch {
           // Ignore
         }
+        await stopSerialBridge();
         for (const socket of sockets) {
           try {
             socket.destroy();
@@ -1210,11 +1577,10 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         sockets.clear();
 
         if (!server.listening) {
-          resolve();
           return;
         }
-        rawClose(() => resolve());
-      });
+        await new Promise((resolve) => rawClose(() => resolve()));
+      })();
     }
     if (typeof callback === 'function') {
       closePromise.then(() => callback());
@@ -1227,6 +1593,12 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
   server.wss = wss;
   server.broadcast = broadcastWs;
   server.close = closeGracefully;
+  server.stopSerialBridge = stopSerialBridge;
+  server.serialBridge = {
+    getStatus: getSerialBridgeStatus,
+    start: startSerialBridge,
+    stop: stopSerialBridge
+  };
 
   Object.defineProperty(server, 'port', {
     configurable: true,

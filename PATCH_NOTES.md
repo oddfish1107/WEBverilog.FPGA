@@ -4,6 +4,25 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.6.0 - 2026-12-21 (Dot 3 Hardware Manager Pro, VoiceBridge Virtual Pmods, Cau Noi Python/PuTTY Serial Bridge & Vivado CLI Sinh Bitstream That)
+
+### Tinh nang & Nang cap lon
+- **Hardware Manager Pro: Hardware Device Tree, ILA Trigger That, VIO, XADC, QSPI Flash & PS/2 (`public/js/hardware/hardware-debug-studio.js`, `public/js/hardware/basys3-board-ui.js`, `public/js/core/jit-sim-engine.js`):**
+  - Bo sung cay thiet bi phan cung chuan Vivado (`localhost:3121 -> Digilent Basys 3 -> xc7a35t_0 -> hw_ila_1 / hw_vio_1 / XADC / s25fl032p QSPI / USB-HID PS2`).
+  - **ILA Trigger that (`hw_ila_1`)**: ho tro bo so sanh (`==`, `!=`, `>`, `<`, `R` canh len, `F` canh xuong, `B` moi thay doi), vi tri trigger `10%–90%`, `Run Trigger (Arm)`, `Trigger Immediate`, luu 256 mau pre/post-trigger, xuat **`.vcd` / `.csv`** va mo truc tiep tren **Surfer WASM** (`Open in Surfer`).
+  - **VIO (`hw_vio_1`)**: bang probe song cho phep doc va ep gia tri thanh ghi/tin hieu noi bo (Hex/Bin/UDec/ASCII) khong ton cong tac vat ly.
+  - **XADC System Monitor**: theo doi nhiet do die, `VCCINT`/`VCCAUX`/`VCCBRAM` kem do thi sparkline va 4 thanh truot dien ap analog `0.000–1.000 V` cho `JXADC` (`VAUX6/14/7/15`).
+  - **QSPI Flash (`S25FL032P`) & USB-HID PS/2 (`C17`/`B17`)**: luu cau hinh `.mcs` tu dong khoi dong lai khi rut/cam cap Micro-USB `J4`, va ban phim ao gui khung 11-bit PS/2 Set-2 scancode that.
+- **Khay Pmod Ao Cho Cuoc Thi VoiceBridge (`public/js/hardware/pmod-peripherals.js`):**
+  - **Pmod LCD1602 3.3V I2C (`PCF8574 @ 0x27`, mac dinh `JB`: `JB1=SCL`, `JB2=SDA`)**: bo giai ma I2C tung bit + HD44780 4-bit that, man hinh 16x2 ky tu co nut `Self-Test` va dem khung I2C.
+  - **VoiceBridge I2S Audio Kit (INMP441 Mic + MAX98357 Loa — Web Audio API)**: ho tro ca **Micro that cua trinh duyet** lan **Bo phat tin hieu Test 440 Hz / Voice Burst** de test VAD/I2S RX, do muc VU dB, va giai ma I2S phat ra loa kem oscilloscope mini.
+  - Bo sung **Pmod KYPD (ban phim ma tran 4x4)** va **Pmod OLEDrgb (man hinh SPI 96x64)** cam nong vao `JA`/`JB`/`JC`.
+- **Cau noi WebSerial (COM), Python/PuTTY Local TCP Bridge & Vivado CLI Sinh `.bit` That (`public/js/hardware/basys3-vga-uart.js`, `server/toolchains.js`, `server/index.js`, `public/index.html`, `public/js/ui/app-main.js`):**
+  - Bo sung nut **`WebSerial (COM)`**, **`Python / PuTTY Bridge` (`127.0.0.1:7777` <-> WebSocket `/ws`)** va doan code Python mau ngay tren thanh cong cu UART Terminal, cho phep script Python hoac PuTTY Raw TCP giao tiep 2 chieu voi Basys 3 ao.
+  - Bo sung route `/api/vivado/bitstream`, `/api/vivado/program` va 2 lenh moi trong Flow Navigator (`Build Physical .bit (Vivado CLI)`, `Flash Physical Basys 3 (JTAG)`) de goi truc tiep AMD Vivado tren may chu sinh file `.bit` that va nap xuong mach Basys 3 vat ly.
+
+---
+
 ## v2025.5.0 - 2026-12-21 (Dot 2 Engine EDA Perfection: Ho Tro .coe/.mem/.hex, Mo Phong Da Che Do Post-Synth/Post-Impl Timing + xsim Force + .wcfg, XDC STA Multi-Corner + phys_opt_design + Pblocks + VCD Power & 18 IP Artix-7/VoiceBridge)
 
 ### Tinh nang & Nang cap lon

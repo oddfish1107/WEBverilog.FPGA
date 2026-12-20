@@ -31,6 +31,8 @@ import {
   Basys3UartTerminal,
   Basys3PmodInspector,
 } from '../hardware/basys3-vga-uart.js';
+import { VivadoHardwareDebugStudio } from '../hardware/hardware-debug-studio.js';
+import { VirtualPmodRack } from '../hardware/pmod-peripherals.js';
 import { VivadoSchematicViewer } from './schematic-viewer.js';
 import { VivadoWaveformViewer } from './waveform-viewer.js';
 import {
@@ -75,6 +77,7 @@ import {
 
 const STORAGE_KEY_PREFIX = 'webverilog_fpga_v2025_2_';
 const RUN_CACHE_STORAGE_PREFIX = 'webverilog_run_cache_v1_';
+const QSPI_FLASH_STORAGE_KEY = 'webverilog_qspi_flash_v1';
 const CLOSABLE_DOCK_IDS = ['dock-drc', 'dock-methodology', 'dock-power', 'dock-timing'];
 const THEME_STORAGE_KEY = 'webverilog_fpga_theme';
 const UI_LAYOUT_STORAGE_KEY = 'webverilog_fpga_ui_layout_v1';
@@ -301,7 +304,14 @@ class VivadoWebStudioApp {
     this.vgaMonitor = null;
     this.uartTerminal = null;
     this.pmodInspector = null;
+    this.hwDebugStudio = null;
+    this.virtualPmodRack = null;
     this.jitSim = null;
+    this._serialBridgeRunning = false;
+    this._serialBridgeStatus = { running: false, host: '127.0.0.1', tcpPort: 7777, tcpClients: 0 };
+    this._lastPhysicalBitJobId = null;
+    this._lastPhysicalBitMeta = null;
+    this._lastHwServerUrl = 'localhost:3121';
     this.contextMenu = null;
     this.projectStore = new ProjectWorkspaceStore();
     this.startPage = null;
@@ -806,6 +816,7 @@ class VivadoWebStudioApp {
     this.vgaMonitor?.reset?.();
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
+    this.hwDebugStudio?.setSimulator?.(null);
     this.synthesisResult = null;
     this.implResult = null;
     this.implComplete = false;
@@ -848,6 +859,7 @@ class VivadoWebStudioApp {
     this._renderAllProjectViews();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
+    this._syncHardwareDebugState();
     if (!restored) {
       this._updateTopStatusBadge('Ready', 'neutral');
     }
@@ -976,11 +988,13 @@ class VivadoWebStudioApp {
       const simEl = $('summary-simulator');
       if (simEl) simEl.textContent = 'Icarus Verilog (WASM / Native) + Surfer';
       this._connectWebSocket();
+      this._fetchSerialBridgeStatus();
     } else {
       if (badgeEl) badgeEl.textContent = 'Engine: 100% Browser WebAssembly (Offline / GitHub Pages)';
       const simEl = $('summary-simulator');
       if (simEl) simEl.textContent = 'Icarus Verilog (WASM / Native) + Surfer';
     }
+    this._syncHardwareDebugState();
   }
 
   _connectWebSocket() {
@@ -992,6 +1006,22 @@ class VivadoWebStudioApp {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'log' && msg.line) {
             this._appendCompilerLog(msg.line);
+          } else if (msg.type === 'uart-rx' && typeof msg.dataBase64 === 'string') {
+            const bin = atob(msg.dataBase64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) {
+              bytes[i] = bin.charCodeAt(i) & 0xff;
+            }
+            this.uartTerminal?.injectExternalRxBytes?.(bytes, 'Python/TCP');
+          } else if (msg.type === 'serial-bridge-status') {
+            this._serialBridgeRunning = Boolean(msg.running);
+            this._serialBridgeStatus = {
+              running: Boolean(msg.running),
+              host: msg.host || '127.0.0.1',
+              tcpPort: Number(msg.tcpPort) || 7777,
+              tcpClients: Number(msg.tcpClients) || 0,
+            };
+            this.uartTerminal?.setTcpBridgeStatus?.(this._serialBridgeStatus);
           }
         } catch {
           /* ignore non-JSON frames */
@@ -1657,6 +1687,9 @@ class VivadoWebStudioApp {
         onConnectionChange: (connState) => {
           this._handleBoardConnectionChange(connState);
         },
+        onUsbChange: (connected) => {
+          this._handleBoardConnectionChange({ connected: Boolean(connected), ready: Boolean(connected) });
+        },
         onProgramDevice: () => {
           this.programDeviceFlow();
         },
@@ -1665,7 +1698,7 @@ class VivadoWebStudioApp {
         },
       });
 
-      const mounts = this.virtualBoard.getMounts?.() || {};
+      const mounts = this.virtualBoard.getPeripheralMounts?.() || this.virtualBoard.getMounts?.() || {};
       if (mounts.vgaMount) {
         this.vgaMonitor = new Basys3VgaMonitor(mounts.vgaMount);
       }
@@ -1677,6 +1710,18 @@ class VivadoWebStudioApp {
               this.jitSim.enqueueUartRxBytes(bytes, baudRate || 115200, 100_000_000);
             }
           },
+          onToggleTcpBridge: (enable, port = 7777) => {
+            return this._toggleSerialTcpBridge(enable, port);
+          },
+          onRequestBridgeStatus: () => {
+            return this._fetchSerialBridgeStatus();
+          },
+          onExternalTxByte: (byteVal) => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN && this._serialBridgeRunning) {
+              const dataBase64 = btoa(String.fromCharCode(Number(byteVal) & 0xff));
+              this.ws.send(JSON.stringify({ type: 'uart-tx', dataBase64 }));
+            }
+          },
         });
       }
       if (mounts.pmodMount) {
@@ -1686,14 +1731,65 @@ class VivadoWebStudioApp {
           },
         });
       }
+      if (mounts.debugStudioMount) {
+        this.hwDebugStudio = new VivadoHardwareDebugStudio(mounts.debugStudioMount, {
+          onArmIla: (cfg) => {
+            this.tclConsole?.print(
+              `INFO: [Labtools 27-3403] Armed hw_ila_1 (${cfg?.probes?.length || 0} probe(s), trigger: ${cfg?.triggerSignal || 'immediate'}).`,
+              'info'
+            );
+          },
+          onOpenIlaInSurfer: (vcdText, name) => {
+            this._openIlaCaptureInWaveform(vcdText, name);
+          },
+          onDriveVioProbe: (name, val) => {
+            this.jitSim?.setVioProbeValue?.(name, val);
+          },
+          onXadcChange: (ch, v) => {
+            this.jitSim?.setXadcVoltage?.(ch, v);
+          },
+          onProgramQspi: () => {
+            this._programQspiFlash();
+          },
+          onEraseQspi: () => {
+            this._eraseQspiFlash();
+          },
+          onSendPs2Key: (scancode, label) => {
+            this.jitSim?.sendPs2Scancode?.(scancode);
+            const hex = '0x' + (Number(scancode) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+            this.tclConsole?.print(
+              `INFO: [USB-HID PS/2] Queued scancode ${hex}${label ? ` (${label})` : ''} on C17/B17.`,
+              'info'
+            );
+          },
+          onBuildRealBit: () => {
+            this.buildPhysicalBitstreamFlow();
+          },
+          onFlashRealBoard: () => {
+            this.flashPhysicalBoardFlow();
+          },
+        });
+      }
+      if (mounts.virtualPmodMount) {
+        this.virtualPmodRack = new VirtualPmodRack(mounts.virtualPmodMount, {
+          onSetPmodInputBit: (header, bitIndex, val) => {
+            this.jitSim?.setPmodInput?.(header, bitIndex, val);
+          },
+          onAudioActivity: () => {},
+        });
+      }
 
       if (typeof this.virtualBoard.attachPeripherals === 'function') {
         this.virtualBoard.attachPeripherals({
           vgaMonitor: this.vgaMonitor,
           uartTerminal: this.uartTerminal,
           pmodInspector: this.pmodInspector,
+          debugStudio: this.hwDebugStudio,
+          virtualPmods: this.virtualPmodRack,
         });
       }
+
+      this._syncHardwareDebugState();
     }
   }
 
@@ -2111,6 +2207,7 @@ class VivadoWebStudioApp {
     this.vgaMonitor?.reset?.();
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
+    this.hwDebugStudio?.setSimulator?.(null);
     this.synthesisResult = null;
     this.implResult = null;
     this.implComplete = false;
@@ -2148,6 +2245,7 @@ class VivadoWebStudioApp {
     this._renderAllProjectViews();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
+    this._syncHardwareDebugState();
     if (!restored) {
       this._updateTopStatusBadge('Ready', 'neutral');
     }
@@ -3663,6 +3761,8 @@ class VivadoWebStudioApp {
     this.bitstreamReady = false;
     this.pendingBitstream = false;
     this.virtualBoard?.setBitfileLoaded?.(false, '');
+    this.hwDebugStudio?.setSimulator?.(null);
+    this._syncHardwareDebugState();
     this.netlistTree?.clear?.();
     this._updateTopStatusBadge('Ready', 'neutral');
     this._renderAllProjectViews();
@@ -4681,24 +4781,222 @@ class VivadoWebStudioApp {
     this.tclConsole?.print(`INFO: [Hardware] ${hint}`, 'info');
   }
 
-  _programPendingBitstreamToBoard() {
+  _programPendingBitstreamToBoard({ fromQspi = false } = {}) {
     if (!this.jitSim || !this.virtualBoard || !this.project) return false;
     this.virtualBoard.attachSimulator?.(this.jitSim, this.synthesisResult);
+    this.hwDebugStudio?.setSimulator?.(this.jitSim);
     this.virtualBoard.setBitfileLoaded?.(true, this.project.topModule);
     this.virtualBoard.setTurboMode?.(Boolean(this.project.recommendedTurbo));
     this.virtualBoard.start?.();
     this.pendingBitstream = false;
-    this._updateTopStatusBadge('Device Programmed', 'ok');
+    this._syncHardwareDebugState();
+    this._updateTopStatusBadge(fromQspi ? 'Booted from QSPI' : 'Device Programmed', 'ok');
     this._renderAllProjectViews();
     this._setStatusHint(
-      `Virtual Basys 3 running "${this.project.topModule}.bit" — flip switches, press buttons, or observe 7-Seg / VGA / UART!`,
+      fromQspi
+        ? `Virtual Basys 3 auto-booted "${this.project.topModule}.bit" from QSPI Flash S25FL032P!`
+        : `Virtual Basys 3 running "${this.project.topModule}.bit" — flip switches, press buttons, or observe 7-Seg / VGA / UART!`,
       'ok'
     );
     this.tclConsole?.print(
-      `INFO: [Labtools 27-3164] End of startup status: HIGH — Programmed "${this.project.topModule}.bit" onto xc7a35t_0.`,
+      fromQspi
+        ? `INFO: [Labtools 27-3165] Auto-booted "${this.project.topModule}.bit" from QSPI Flash S25FL032P on USB J4 power-up.`
+        : `INFO: [Labtools 27-3164] End of startup status: HIGH — Programmed "${this.project.topModule}.bit" onto xc7a35t_0.`,
       'info'
     );
     return true;
+  }
+
+  _loadQspiFlashMeta() {
+    try {
+      const raw = localStorage.getItem(QSPI_FLASH_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _saveQspiFlashMeta(meta) {
+    try {
+      localStorage.setItem(QSPI_FLASH_STORAGE_KEY, JSON.stringify(meta));
+    } catch {
+      /* ignore quota */
+    }
+  }
+
+  _clearQspiFlashMeta() {
+    try {
+      localStorage.removeItem(QSPI_FLASH_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _syncHardwareDebugState() {
+    if (this._syncingHardwareDebugState) return;
+    this._syncingHardwareDebugState = true;
+    try {
+      const qspi = this._loadQspiFlashMeta();
+      const usbConnected = this._isVirtualBoardPoweredAndConnected();
+      const bitfileLoaded = Boolean(this.virtualBoard?.bitfileLoaded);
+      const designName = this.project?.topModule || this.project?.name || '';
+      const vivadoCliAvailable = Boolean(this.backendInfo?.engines?.vivado);
+
+      this.virtualBoard?.setQspiState?.(Boolean(qspi), qspi?.topModule || '', { silent: true });
+      this.hwDebugStudio?.setConnectionState?.({
+        usbConnected,
+        bitfileLoaded,
+        designName,
+        qspiFlashed: Boolean(qspi),
+        qspiDesignName: qspi?.topModule || '',
+        vivadoCliAvailable,
+      });
+    } finally {
+      this._syncingHardwareDebugState = false;
+    }
+  }
+
+  _programQspiFlash() {
+    if (!this.project) return;
+    const topMod = this.project.topModule || this.project.name || 'top';
+    const meta = {
+      projectId: this.project.id || this.project.name || 'project_1',
+      topModule: topMod,
+      flashedAt: new Date().toISOString(),
+    };
+    this._saveQspiFlashMeta(meta);
+    this._syncHardwareDebugState();
+    this.tclConsole?.print(
+      `INFO: [Labtools 27-3164] QSPI Flash S25FL032P programmed with "${topMod}.mcs" (non-volatile auto-boot enabled).`,
+      'info'
+    );
+    this._setStatusHint(`QSPI Flash S25FL032P programmed with "${topMod}" — will auto-boot on USB J4 reconnect.`, 'ok');
+  }
+
+  _eraseQspiFlash() {
+    this._clearQspiFlashMeta();
+    this._syncHardwareDebugState();
+    this.tclConsole?.print(
+      'INFO: [Labtools 27-3166] Erased QSPI Flash S25FL032P configuration memory.',
+      'info'
+    );
+    this._setStatusHint('Erased QSPI Flash S25FL032P.', 'neutral');
+  }
+
+  _openIlaCaptureInWaveform(vcdText, name = 'hw_ila_1') {
+    if (!vcdText) {
+      this.tclConsole?.print('WARNING: [Labtools 27-3406] No ILA capture VCD data available to open.', 'warning');
+      return;
+    }
+    const captureName = String(name || 'hw_ila_1').trim();
+    const parsed = parseVcd(vcdText);
+    const sigCount = parsed?.signals?.length || 0;
+
+    this.simResult = {
+      ok: true,
+      engine: 'hw_ila',
+      simTop: captureName,
+      vcdText,
+      waveform: parsed,
+    };
+
+    this.waveformViewer?.loadWaveform?.(parsed, vcdText);
+    this._surferLoadedVcdRef = vcdText;
+    this.surferViewer?.loadVcd?.(vcdText, {
+      topScope: captureName,
+      scopes: Array.isArray(parsed?.scopes) ? parsed.scopes : undefined,
+      filename: `${captureName}.vcd`,
+      isDark: this._isDarkTheme(),
+    });
+
+    this.activateWorkspacePanel('panel-waveform');
+    this._updateContextBanner('simulation');
+
+    const modeBadge = $('wf-sim-mode-badge');
+    if (modeBadge) {
+      modeBadge.textContent = 'ILA Hardware Capture';
+      modeBadge.title = `Hardware ILA Capture: ${captureName}`;
+      modeBadge.className = 'wf-sim-mode-badge mode-ila';
+    }
+    this._updateWaveformEngineBadge(`Engine: Hardware ILA • ${sigCount} probe(s)`, 'ok');
+    this._setStatusHint(`Opened ILA capture "${captureName}" (${sigCount} probes) in Waveform Viewer.`, 'ok');
+    this.tclConsole?.print(
+      `INFO: [Labtools 27-3405] Loaded ILA capture "${captureName}" (${sigCount} signals) into Surfer & Classic Waveform Viewers.`,
+      'info'
+    );
+  }
+
+  async _fetchSerialBridgeStatus() {
+    if (!this.backendInfo?.available) {
+      const offline = { running: false, host: '127.0.0.1', tcpPort: 7777, tcpClients: 0 };
+      this._serialBridgeRunning = false;
+      this._serialBridgeStatus = offline;
+      this.uartTerminal?.setTcpBridgeStatus?.(offline);
+      return offline;
+    }
+    try {
+      const resp = await fetch('/api/serial-bridge/status');
+      if (resp.ok) {
+        const data = await resp.json();
+        this._serialBridgeRunning = Boolean(data.running);
+        this._serialBridgeStatus = {
+          running: Boolean(data.running),
+          host: data.host || '127.0.0.1',
+          tcpPort: Number(data.tcpPort) || 7777,
+          tcpClients: Number(data.tcpClients) || 0,
+        };
+        this.uartTerminal?.setTcpBridgeStatus?.(this._serialBridgeStatus);
+        return this._serialBridgeStatus;
+      }
+    } catch {
+      /* ignore offline error */
+    }
+    return this._serialBridgeStatus;
+  }
+
+  async _toggleSerialTcpBridge(enable, port = 7777) {
+    if (!this.backendInfo?.available) {
+      const msg = 'TCP Serial Bridge requires the local Node hybrid server (run "npm start").';
+      this._setStatusHint(msg, 'warn');
+      this.tclConsole?.print(`WARNING: [Serial Bridge] ${msg}`, 'warning');
+      this.uartTerminal?.setTcpBridgeStatus?.({ running: false, host: '127.0.0.1', tcpPort: Number(port) || 7777, tcpClients: 0 });
+      return null;
+    }
+
+    const shouldStart = typeof enable === 'boolean' ? enable : !this._serialBridgeRunning;
+    const tcpPort = Number(port) || 7777;
+    try {
+      const resp = await fetch(shouldStart ? '/api/serial-bridge/start' : '/api/serial-bridge/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(shouldStart ? { port: tcpPort } : {}),
+      });
+      const data = await resp.json();
+      this._serialBridgeRunning = Boolean(data.running);
+      this._serialBridgeStatus = {
+        running: Boolean(data.running),
+        host: data.host || '127.0.0.1',
+        tcpPort: Number(data.tcpPort) || tcpPort,
+        tcpClients: Number(data.tcpClients) || 0,
+      };
+      this.uartTerminal?.setTcpBridgeStatus?.(this._serialBridgeStatus);
+      if (this._serialBridgeRunning) {
+        this.tclConsole?.print(
+          `INFO: [Serial Bridge] TCP UART bridge listening on ${this._serialBridgeStatus.host}:${this._serialBridgeStatus.tcpPort} (Python/pyserial socket:// ready).`,
+          'info'
+        );
+        this._setStatusHint(`UART TCP Bridge active on ${this._serialBridgeStatus.host}:${this._serialBridgeStatus.tcpPort}.`, 'ok');
+      } else {
+        this.tclConsole?.print('INFO: [Serial Bridge] TCP UART bridge stopped.', 'info');
+        this._setStatusHint('UART TCP Bridge stopped.');
+      }
+      return this._serialBridgeStatus;
+    } catch (err) {
+      this.tclConsole?.print(`ERROR: [Serial Bridge] ${err?.message || err}`, 'error');
+      return null;
+    }
   }
 
   _handleBoardConnectionChange(connState = {}) {
@@ -4709,7 +5007,18 @@ class VivadoWebStudioApp {
         : this._isVirtualBoardPoweredAndConnected();
 
     if (ready) {
+      const qspi = this._loadQspiFlashMeta();
+      const qspiMatchesCurrent = Boolean(
+        qspi &&
+        this.project &&
+        (qspi.projectId === this.project.id || qspi.topModule === this.project.topModule)
+      );
+
       if (this.bitstreamReady && this.jitSim && (this.pendingBitstream || !this.virtualBoard?.bitfileLoaded)) {
+        if (qspiMatchesCurrent) {
+          this._programPendingBitstreamToBoard({ fromQspi: true });
+          return;
+        }
         this._updateTopStatusBadge('Basys 3 Ready to Program', 'ok');
         this._setStatusHint(
           `Basys 3 Connected (xc7a35t_0 detected) — Click Program Device to load "${this.project?.topModule || 'top'}.bit".`,
@@ -4719,9 +5028,36 @@ class VivadoWebStudioApp {
           `INFO: [Hardware] Target xc7a35t_0 connected (Micro-USB J4). Click Program Device to program "${this.project?.topModule || 'top'}.bit".`,
           'info'
         );
+      } else if (qspiMatchesCurrent && !this.bitstreamReady && this.synthesisResult?.simJson && !this.isBusy) {
+        try {
+          const topPorts = this._getTopPorts();
+          const parsedXdc = parseXdc(this._getProjectXdcText(), topPorts);
+          const pinMap = {};
+          for (const [portBit, cfg] of Object.entries(parsedXdc.ports || {})) {
+            if (cfg.pin) pinMap[portBit] = cfg.pin;
+          }
+          const sim = new Basys3JitSimulator();
+          sim.compile(
+            this.synthesisResult.simJson,
+            this.synthesisResult.topModule || this.project.topModule,
+            pinMap
+          );
+          this.jitSim = sim;
+          this.bitstreamReady = true;
+          this._programPendingBitstreamToBoard({ fromQspi: true });
+          return;
+        } catch {
+          /* fall through to standard connected message */
+        }
       } else if (!this.bitstreamReady) {
-        this._setStatusHint('Virtual Basys 3 connected (Micro-USB J4) — Click Generate Bitstream or Program Device.', 'ok');
+        this._setStatusHint(
+          qspi
+            ? `Virtual Basys 3 connected (QSPI Flash holds "${qspi.topModule}") — Click Generate Bitstream or Program Device.`
+            : 'Virtual Basys 3 connected (Micro-USB J4) — Click Generate Bitstream or Program Device.',
+          'ok'
+        );
       }
+      this._syncHardwareDebugState();
       return;
     }
 
@@ -4738,6 +5074,7 @@ class VivadoWebStudioApp {
       );
       this._renderProjectSummary();
     }
+    this._syncHardwareDebugState();
   }
 
   async runGenerateBitstreamFlow() {
@@ -4811,6 +5148,7 @@ class VivadoWebStudioApp {
     this.bitstreamReady = true;
 
     this.virtualBoard?.attachSimulator?.(sim, this.synthesisResult);
+    this.hwDebugStudio?.setSimulator?.(sim);
     this.virtualBoard?.setTurboMode?.(Boolean(this.project.recommendedTurbo));
 
     const nGates = sim.info?.numCombCells ?? sim.info?.cells ?? 0;
@@ -4823,6 +5161,7 @@ class VivadoWebStudioApp {
     if (!this._isVirtualBoardPoweredAndConnected()) {
       this.pendingBitstream = true;
       this.virtualBoard?.setBitfileLoaded?.(false, '');
+      this._syncHardwareDebugState();
       this.activateWorkspacePanel('panel-hardware');
       this._updateContextBanner('hardware');
       requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
@@ -4834,6 +5173,7 @@ class VivadoWebStudioApp {
     this.pendingBitstream = false;
     this.virtualBoard?.setBitfileLoaded?.(true, this.project.topModule);
     this.virtualBoard?.start?.();
+    this._syncHardwareDebugState();
     this._updateTopStatusBadge('Bitstream Programmed', 'ok');
     this._renderAllProjectViews();
     this._setStatusHint(
@@ -4881,6 +5221,275 @@ class VivadoWebStudioApp {
         return;
       }
       this._programPendingBitstreamToBoard();
+    }
+  }
+
+  async buildPhysicalBitstreamFlow() {
+    if (!this.project) return null;
+    if (this.isBusy) {
+      this._setStatusHint('Another Vivado toolchain flow is currently running — please wait.', 'warn');
+      return null;
+    }
+    this._syncProjectTopModules({ log: true });
+
+    if (!this.backendInfo?.available) {
+      this._openModal(
+        'Build Physical .bit (Vivado CLI)',
+        `<div class="viv-hw-cli-summary">
+          <p style="margin:0;">Building a real Artix-7 physical <code>.bit</code> file requires the local Node hybrid server with <strong>AMD Vivado CLI</strong> installed on your machine.</p>
+          <p style="margin:0;color:var(--viv-text-secondary);">In browser-only mode, you can download a self-contained Vivado 2025.2 Tcl build script and run <code>vivado -mode batch -source ...</code> locally.</p>
+        </div>`,
+        [
+          { label: 'Close' },
+          {
+            label: 'Export Vivado 2025.2 Tcl Script',
+            primary: true,
+            onClick: () => this.exportToRealVivadoFlow(),
+          },
+        ]
+      );
+      return null;
+    }
+
+    this.isBusy = true;
+    const topMod = this.project.topModule || 'top';
+    this._updateTopStatusBadge('Building Physical .bit...', 'running');
+    this._setStatusHint(`Running AMD Vivado CLI batch synthesis & write_bitstream for "${topMod}" (${BASYS3_PART.part})...`);
+    this.tclConsole?.print(
+      `launch_runs impl_1 -to_step write_bitstream -part ${BASYS3_PART.part} -top ${topMod} # [Vivado CLI Physical Build]`,
+      'info'
+    );
+    this._appendCompilerLog(`=== AMD Vivado CLI Physical Bitstream Build: ${topMod} (${BASYS3_PART.part}) ===`, true);
+    this.activateDockPanel('dock-log');
+
+    try {
+      const resp = await fetch('/api/vivado/bitstream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectName: this.project.name || 'project_1',
+          files: this.project.files || [],
+          xdcText: this._getProjectXdcText(),
+          topModule: topMod,
+          settings: this.project.settings,
+        }),
+      });
+      const data = await resp.json();
+
+      if (data?.log) {
+        this._appendCompilerLog(String(data.log), false);
+      }
+
+      if (resp.ok && data?.ok) {
+        this._lastPhysicalBitJobId = data.jobId || null;
+        this._lastPhysicalBitMeta = data;
+        const fname = data.bitFilename || `${topMod}.bit`;
+        const sizeLabel = formatFileSize(data.bitSizeBytes || 0);
+        const durSec = ((Number(data.durationMs) || 0) / 1000).toFixed(2);
+
+        this._updateTopStatusBadge('Physical .bit Ready', 'ok');
+        this._setStatusHint(`Physical bitstream "${fname}" built (${sizeLabel}) in ${durSec}s.`, 'ok');
+        this.tclConsole?.print(
+          `INFO: [Vivado CLI] write_bitstream complete — "${fname}" (${sizeLabel}, jobId=${data.jobId || 'n/a'}, ${durSec}s).`,
+          'info'
+        );
+
+        const downloadBit = () => {
+          if (data.downloadUrl) {
+            const a = document.createElement('a');
+            a.href = data.downloadUrl;
+            a.download = fname;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => a.remove(), 250);
+          } else if (data.bitBase64) {
+            const bin = atob(data.bitBase64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
+            downloadBinaryFile(fname, bytes, 'application/octet-stream');
+          }
+        };
+
+        this._openModal(
+          'Physical Bitstream Built (AMD Vivado CLI)',
+          `<div class="viv-hw-cli-summary">
+            <div class="viv-hw-cli-meta">
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(fname)}</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Size</span><span class="viv-hw-cli-meta-val">${escapeHtml(sizeLabel)}</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Duration</span><span class="viv-hw-cli-meta-val">${escapeHtml(durSec)} s</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Job ID</span><span class="viv-hw-cli-meta-val">${escapeHtml(data.jobId || '—')}</span></div>
+            </div>
+            ${data.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
+          </div>`,
+          [
+            { label: 'Close' },
+            { label: 'Download .bit', onClick: () => { downloadBit(); return true; } },
+            {
+              label: 'Flash Physical Basys 3 (JTAG)...',
+              primary: true,
+              onClick: () => {
+                setTimeout(() => this.flashPhysicalBoardFlow(), 20);
+              },
+            },
+          ]
+        );
+        return data;
+      }
+
+      const errMsg = data?.error || `HTTP ${resp.status} — Vivado CLI bitstream build failed.`;
+      this._updateTopStatusBadge('Physical .bit Failed', 'err');
+      this._setStatusHint(errMsg, 'warn');
+      this.tclConsole?.print(`ERROR: [Vivado CLI] ${errMsg}`, 'error');
+      this._openModal(
+        'Physical Bitstream Build Failed',
+        `<div class="viv-hw-cli-summary">
+          <p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p>
+          ${data?.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
+        </div>`,
+        [
+          { label: 'Close' },
+          { label: 'Export Vivado Tcl Instead', primary: true, onClick: () => this.exportToRealVivadoFlow() },
+        ]
+      );
+      return data;
+    } catch (err) {
+      const msg = err?.message || String(err);
+      this._updateTopStatusBadge('Vivado CLI Error', 'err');
+      this._setStatusHint(`Physical .bit build error: ${msg}`, 'warn');
+      this.tclConsole?.print(`ERROR: [Vivado CLI] ${msg}`, 'error');
+      return null;
+    } finally {
+      this.isBusy = false;
+    }
+  }
+
+  async flashPhysicalBoardFlow() {
+    if (!this.project) return null;
+    if (!this.backendInfo?.available) {
+      this._openModal(
+        'Flash Physical Basys 3 (JTAG)',
+        `<p style="margin:0;">Flashing a physical Digilent Basys 3 over JTAG requires the local Node hybrid backend with <strong>AMD Vivado CLI &amp; hw_server</strong>.</p>`,
+        [{ label: 'Close', primary: true }]
+      );
+      return null;
+    }
+
+    const bitMeta = this._lastPhysicalBitMeta;
+    const hasBit = Boolean(this._lastPhysicalBitJobId || bitMeta?.bitBase64);
+
+    if (!hasBit) {
+      this._openModal(
+        'Flash Physical Basys 3 (JTAG)',
+        `<div class="viv-hw-cli-summary">
+          <p style="margin:0;">No physical <code>.bit</code> bitstream has been built in this session yet.</p>
+          <p style="margin:0;color:var(--viv-text-secondary);">Run <strong>Build Physical .bit (Vivado CLI)</strong> first to synthesize and generate a hardware bitstream for <code>${escapeHtml(BASYS3_PART.part)}</code>.</p>
+        </div>`,
+        [
+          { label: 'Cancel' },
+          {
+            label: 'Build Physical .bit Now',
+            primary: true,
+            onClick: () => {
+              setTimeout(() => this.buildPhysicalBitstreamFlow(), 20);
+            },
+          },
+        ]
+      );
+      return null;
+    }
+
+    this._openModal(
+      'Flash Physical Basys 3 (JTAG — Vivado hw_server)',
+      `<div class="viv-hw-cli-summary">
+        <div class="viv-hw-cli-meta">
+          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(bitMeta?.bitFilename || `${this.project.topModule}.bit`)}</span></div>
+          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Job ID</span><span class="viv-hw-cli-meta-val">${escapeHtml(this._lastPhysicalBitJobId || 'inline')}</span></div>
+          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Target Device</span><span class="viv-hw-cli-meta-val">${escapeHtml(BASYS3_PART.device)}</span></div>
+        </div>
+        <label class="viv-hw-cli-field">
+          <span>Vivado Hardware Server URL (optional, default <code>localhost:3121</code>):</span>
+          <input id="vivado-hw-server-url-input" type="text" class="viv-hw-cli-input" value="${escapeHtml(this._lastHwServerUrl || 'localhost:3121')}" placeholder="localhost:3121" />
+        </label>
+      </div>`,
+      [
+        { label: 'Cancel' },
+        {
+          label: 'Program Physical Basys 3',
+          primary: true,
+          onClick: () => {
+            const hwServerUrl = ($('vivado-hw-server-url-input')?.value || '').trim() || 'localhost:3121';
+            this._lastHwServerUrl = hwServerUrl;
+            this._executePhysicalBoardFlash(hwServerUrl);
+          },
+        },
+      ]
+    );
+    return true;
+  }
+
+  async _executePhysicalBoardFlash(hwServerUrl = 'localhost:3121') {
+    if (this.isBusy) return null;
+    this.isBusy = true;
+    const bitMeta = this._lastPhysicalBitMeta || {};
+    const bitFilename = bitMeta.bitFilename || `${this.project?.topModule || 'top'}.bit`;
+
+    this._updateTopStatusBadge('Flashing Physical JTAG...', 'running');
+    this._setStatusHint(`Programming physical Basys 3 (${BASYS3_PART.device}) via ${hwServerUrl}...`);
+    this.tclConsole?.print(
+      `open_hw_manager; connect_hw_server -url ${hwServerUrl}; program_hw_devices [get_hw_devices ${BASYS3_PART.device}] # ${bitFilename}`,
+      'info'
+    );
+    this._appendCompilerLog(`=== Vivado CLI JTAG Program: ${bitFilename} -> ${hwServerUrl} ===`, false);
+    this.activateDockPanel('dock-log');
+
+    try {
+      const resp = await fetch('/api/vivado/program', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: this._lastPhysicalBitJobId,
+          bitBase64: bitMeta.bitBase64,
+          bitFilename,
+          hwServerUrl,
+        }),
+      });
+      const data = await resp.json();
+
+      if (data?.log) {
+        this._appendCompilerLog(String(data.log), false);
+      }
+
+      if (resp.ok && data?.ok) {
+        this._updateTopStatusBadge('Physical Basys 3 Flashed', 'ok');
+        this._setStatusHint(`Successfully programmed physical Basys 3 via ${data.hwServerUrl || hwServerUrl}!`, 'ok');
+        this.tclConsole?.print(
+          `INFO: [Labtools 27-3164] Physical Basys 3 (${BASYS3_PART.device}) programmed with "${bitFilename}" via ${data.hwServerUrl || hwServerUrl} (${data.durationMs || 0} ms).`,
+          'info'
+        );
+        return data;
+      }
+
+      const errMsg = data?.error || `HTTP ${resp.status} — JTAG programming failed.`;
+      this._updateTopStatusBadge('JTAG Flash Failed', 'err');
+      this._setStatusHint(errMsg, 'warn');
+      this.tclConsole?.print(`ERROR: [Labtools] ${errMsg}`, 'error');
+      this._openModal(
+        'Physical Basys 3 JTAG Flash Failed',
+        `<div class="viv-hw-cli-summary">
+          <p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p>
+          ${data?.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
+        </div>`,
+        [{ label: 'Close', primary: true }]
+      );
+      return data;
+    } catch (err) {
+      const msg = err?.message || String(err);
+      this._updateTopStatusBadge('JTAG Flash Error', 'err');
+      this._setStatusHint(`JTAG flash error: ${msg}`, 'warn');
+      this.tclConsole?.print(`ERROR: [Labtools] ${msg}`, 'error');
+      return null;
+    } finally {
+      this.isBusy = false;
     }
   }
 
@@ -5789,6 +6398,8 @@ class VivadoWebStudioApp {
       { label: 'Generate Bitstream', sub: 'Run DRC & compile Virtual Basys 3 bitstream', cat: 'Flow', run: () => this.runGenerateBitstreamFlow() },
       { label: 'Open Hardware Manager (Virtual Basys 3)', sub: 'Interact with switches, LEDs, 7-Seg, VGA, UART', cat: 'Flow', shortcut: 'F12', run: () => this.openHardwareManagerFlow() },
       { label: 'Program Device (xc7a35t_0)', sub: 'Load .bit onto Virtual Basys 3 board', cat: 'Flow', run: () => this.programDeviceFlow() },
+      { label: 'Build Physical .bit (Vivado CLI)', sub: 'Run local AMD Vivado CLI batch build for Basys 3', cat: 'Flow', run: () => this.buildPhysicalBitstreamFlow() },
+      { label: 'Flash Physical Basys 3 (JTAG)', sub: 'Program real xc7a35t_0 board via Vivado hw_server', cat: 'Flow', run: () => this.flashPhysicalBoardFlow() },
       { label: 'Open Block Design (IP Integrator)', sub: 'Interactive Block Design Studio & HDL Wrapper', cat: 'Flow', run: () => this.activateWorkspacePanel('panel-block-design') },
       { label: 'IP Catalog / Manage IP', sub: 'Customize Artix-7 Clocking, BRAM, FIFO, UART IPs', cat: 'Flow', run: () => this._openIpCatalog() },
       { label: 'Language Templates', sub: 'Insert Verilog / SystemVerilog / XDC templates', cat: 'Flow', run: () => this._openTemplates() },
@@ -6094,6 +6705,8 @@ class VivadoWebStudioApp {
           case 'generate-bitstream': return this.runGenerateBitstreamFlow();
           case 'open-hw-manager': return this.openHardwareManagerFlow();
           case 'program-device': return this.programDeviceFlow();
+          case 'build-physical-bit': return this.buildPhysicalBitstreamFlow();
+          case 'flash-physical-board': return this.flashPhysicalBoardFlow();
           default: break;
         }
       });

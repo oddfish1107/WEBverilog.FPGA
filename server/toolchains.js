@@ -2694,3 +2694,398 @@ export async function buildVivadoExportBundle({
     tarBase64: tarBuffer.toString('base64')
   };
 }
+
+// ============================================================================
+// 7. REAL AMD VIVADO CLI BITSTREAM BUILDER & JTAG HARDWARE PROGRAMMER
+// ============================================================================
+
+function formatVivadoTclBraceSafe(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '/')
+    .replace(/[{}\r\n\0]/g, '');
+}
+
+function formatVivadoGenericArg(name, value) {
+  if (!isValidVerilogIdentifier(name)) return null;
+  const cleanVal = String(value ?? '')
+    .replace(/[{}\[\]$;\r\n\0"`]/g, '')
+    .trim();
+  if (!cleanVal) return null;
+  return `-generic {${name}=${cleanVal}}`;
+}
+
+/**
+ * Runs real AMD Vivado CLI in non-project batch mode to synthesize, place, route,
+ * and generate a physical `.bit` bitstream for Digilent Basys 3 (xc7a35tcpg236-1).
+ */
+export async function buildPhysicalBitstreamWithVivado({
+  projectName = 'basys3_design',
+  files = [],
+  xdcText = '',
+  topModule = '',
+  settings = null,
+  onProgress = null,
+  timeoutMs = 300000
+} = {}) {
+  const startTime = performance.now();
+  const toolchains = await detectToolchains();
+  if (!toolchains.engines.vivado || !toolchains.binaries.vivado?.path) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      error: 'AMD Vivado CLI not detected on this server. Use Export Vivado (.tar) to build on a PC with Vivado installed.',
+      log: []
+    };
+  }
+
+  const log = [];
+  const emitProgress = (message) => {
+    const clean = String(message ?? '').trimEnd();
+    if (!clean) return;
+    log.push(clean);
+    if (typeof onProgress === 'function') {
+      onProgress({ stage: 'vivado-cli', message: clean });
+    }
+  };
+
+  const safeProjectName = stripBom(String(projectName || 'basys3_design'))
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'basys3_design';
+
+  const normalized = normalizeFilesInput(files);
+  const cleanRequestedTop = stripBom(topModule || '').trim();
+  const designFiles = normalized.filter(
+    (f) => f.type !== 'sim' && f.type !== 'xdc' && f.type !== 'data' && f.type !== 'ip'
+  );
+  const dataFiles = normalized.filter((f) => f.type === 'data');
+
+  if (designFiles.length === 0) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      projectName: safeProjectName,
+      topModule: cleanRequestedTop || 'top',
+      error: 'No synthesizable Verilog/SystemVerilog design files provided.',
+      log,
+      durationMs: Math.round(performance.now() - startTime)
+    };
+  }
+
+  const yosysCompile = await loadYosysCompile();
+  const basys3Db = await loadBasys3Db();
+  const scan = quickScanVerilogModules(designFiles);
+  const resolvedTop = isValidVerilogIdentifier(cleanRequestedTop)
+    ? cleanRequestedTop
+    : (isValidVerilogIdentifier(scan.topModule) ? scan.topModule : 'top');
+
+  const topModMeta = (scan.modules || []).find((m) => m.name === resolvedTop);
+  const topPorts = topModMeta?.ports || [];
+
+  let finalXdc = extractXdcText(normalized, xdcText).trim();
+  if (!finalXdc && basys3Db && typeof basys3Db.autoAssignBasys3Pins === 'function' && typeof basys3Db.generateXdc === 'function') {
+    const autoPins = basys3Db.autoAssignBasys3Pins(topPorts);
+    const hasClk = topPorts.find((p) => /^(clk|clock)$/i.test(p.name));
+    const clocks = hasClk ? [{ name: 'sys_clk_pin', port: hasClk.name, periodNs: 10.0 }] : [];
+    finalXdc = basys3Db.generateXdc(autoPins, clocks).trim();
+  }
+  if (!finalXdc) {
+    finalXdc = [
+      '## Digilent Basys 3 (xc7a35tcpg236-1) Default Constraints',
+      'set_property CFGBVS VCCO [current_design]',
+      'set_property CONFIG_VOLTAGE 3.3 [current_design]'
+    ].join('\n');
+  }
+
+  const synthSettings = normalizeSynthSettings(settings);
+  const rawSynthObj = settings && typeof settings === 'object'
+    ? (settings.synthesis && typeof settings.synthesis === 'object' ? settings.synthesis : settings)
+    : null;
+  const rawImplObj = settings && typeof settings === 'object'
+    ? (settings.implementation && typeof settings.implementation === 'object' ? settings.implementation : settings)
+    : null;
+  const enablePhysOpt = Boolean(
+    rawImplObj && (rawImplObj.physOptDesign || rawImplObj.phys_opt_design || rawImplObj.enablePhysOpt || rawImplObj.physOpt)
+  );
+
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'webverilog-vivado-bit-'));
+  try {
+    emitProgress(`Preparing Vivado CLI non-project build for '${resolvedTop}' (xc7a35tcpg236-1)...`);
+
+    const hdlReadLines = [];
+    const includeDirs = new Set();
+    const writtenRelLower = new Set();
+
+    for (const file of designFiles) {
+      const destPath = path.join(tmpDir, ...file.path.split('/'));
+      await fsp.mkdir(path.dirname(destPath), { recursive: true });
+      await fsp.writeFile(destPath, file.content, 'utf8');
+      writtenRelLower.add(file.path.toLowerCase());
+
+      const dirRel = path.posix.dirname(file.path);
+      if (dirRel && dirRel !== '.') {
+        includeDirs.add(dirRel);
+      }
+
+      if (file.type !== 'header') {
+        const safeRel = formatVivadoTclBraceSafe(file.path);
+        const isSv = /\.sv$/i.test(file.path);
+        hdlReadLines.push(isSv ? `read_verilog -sv {${safeRel}}` : `read_verilog {${safeRel}}`);
+      }
+    }
+
+    await writeDataFilesToDir(tmpDir, dataFiles, yosysCompile, writtenRelLower);
+    await fsp.writeFile(path.join(tmpDir, 'constraints.xdc'), `${finalXdc}\n`, 'utf8');
+
+    const synthArgs = [`-top ${resolvedTop}`, '-part xc7a35tcpg236-1'];
+    if (includeDirs.size > 0) {
+      const incList = [...includeDirs].map((d) => formatVivadoTclBraceSafe(d)).filter(Boolean);
+      if (incList.length > 0) {
+        synthArgs.push(`-include_dirs {${incList.join(' ')}}`);
+      }
+    }
+    if (rawSynthObj && (rawSynthObj.flattenHierarchy || rawSynthObj.flatten_hierarchy)) {
+      synthArgs.push(`-flatten_hierarchy ${synthSettings.flattenHierarchy}`);
+    }
+    if (synthSettings.retiming) {
+      synthArgs.push('-retiming');
+    }
+    if (synthSettings.fsmExtraction && synthSettings.fsmExtraction !== 'auto') {
+      synthArgs.push(`-fsm_extraction ${synthSettings.fsmExtraction}`);
+    }
+    for (const g of synthSettings.generics) {
+      const genArg = formatVivadoGenericArg(g.name, g.value);
+      if (genArg) synthArgs.push(genArg);
+    }
+
+    const bitFilename = `${resolvedTop}.bit`;
+    const tclLines = [
+      `# WEBverilog.FPGA — Vivado CLI Non-Project Bitstream Build (${safeProjectName})`,
+      ...hdlReadLines,
+      'read_xdc {constraints.xdc}',
+      `synth_design ${synthArgs.join(' ')}`,
+      'opt_design',
+      'place_design',
+      ...(enablePhysOpt ? ['phys_opt_design'] : []),
+      'route_design',
+      'report_utilization -file util.rpt',
+      'report_timing_summary -file timing.rpt',
+      'set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]',
+      'set_property CFGBVS VCCO [current_design]',
+      'set_property CONFIG_VOLTAGE 3.3 [current_design]',
+      `write_bitstream -force {${formatVivadoTclBraceSafe(bitFilename)}}`,
+      ''
+    ];
+    await fsp.writeFile(path.join(tmpDir, 'build_bit.tcl'), tclLines.join('\n'), 'utf8');
+
+    const effectiveTimeout = Math.max(5000, Number(timeoutMs) || 300000);
+    const procRes = await runProcessWithTimeout(
+      toolchains.binaries.vivado.path,
+      ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'build_bit.tcl'],
+      {
+        cwd: tmpDir,
+        timeoutMs: effectiveTimeout,
+        onLine: (line) => emitProgress(line)
+      }
+    );
+
+    const utilizationReport = await fsp.readFile(path.join(tmpDir, 'util.rpt'), 'utf8').catch(() => '');
+    const timingReport = await fsp.readFile(path.join(tmpDir, 'timing.rpt'), 'utf8').catch(() => '');
+    const bitPath = path.join(tmpDir, bitFilename);
+
+    if (procRes.code === 0 && !procRes.timedOut && fs.existsSync(bitPath)) {
+      const bitBuf = await fsp.readFile(bitPath);
+      return {
+        ok: true,
+        engine: 'amd-vivado-cli',
+        projectName: safeProjectName,
+        topModule: resolvedTop,
+        bitFilename,
+        bitSizeBytes: bitBuf.length,
+        bitBase64: bitBuf.toString('base64'),
+        utilizationReport,
+        timingReport,
+        log,
+        durationMs: Math.round(performance.now() - startTime)
+      };
+    }
+
+    const firstErrorLine = log.find((line) => /^ERROR:/i.test(line.trim()));
+    const errorMsg = procRes.timedOut
+      ? `AMD Vivado CLI bitstream build timed out after ${Math.round(effectiveTimeout / 1000)}s.`
+      : (firstErrorLine || `AMD Vivado CLI failed with exit code ${procRes.code}${!fs.existsSync(bitPath) ? ` (${bitFilename} not generated)` : ''}.`);
+
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      projectName: safeProjectName,
+      topModule: resolvedTop,
+      utilizationReport,
+      timingReport,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: errorMsg
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      projectName: safeProjectName,
+      topModule: resolvedTop,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: err?.message || 'Unexpected error running AMD Vivado CLI bitstream build.'
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Programs a connected physical Digilent Basys 3 (xc7a35t) board over JTAG using AMD Vivado CLI Hardware Manager.
+ */
+export async function programPhysicalBoardWithVivado({
+  bitBase64 = '',
+  bitFilename = 'design.bit',
+  hwServerUrl = 'localhost:3121',
+  onProgress = null,
+  timeoutMs = 90000
+} = {}) {
+  const startTime = performance.now();
+  const safeHwServerUrl = stripBom(String(hwServerUrl || 'localhost:3121')).trim() || 'localhost:3121';
+
+  const toolchains = await detectToolchains();
+  if (!toolchains.engines.vivado || !toolchains.binaries.vivado?.path) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log: [],
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'AMD Vivado CLI not detected on this server. Install AMD Vivado to program physical Basys 3 hardware over JTAG.'
+    };
+  }
+
+  if (!/^[A-Za-z0-9._:\-\[\]]+$/.test(safeHwServerUrl)) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log: [],
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'Invalid hwServerUrl format. Expected host:port such as localhost:3121.'
+    };
+  }
+
+  const cleanBase64 = stripBom(String(bitBase64 || '')).replace(/\s+/g, '');
+  if (!cleanBase64) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log: [],
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'Missing bitstream data (bitBase64). Build or upload a .bit file before programming.'
+    };
+  }
+
+  const bitBuf = Buffer.from(cleanBase64, 'base64');
+  if (bitBuf.length === 0) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log: [],
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'Invalid base64 bitstream payload.'
+    };
+  }
+
+  const rawBase = path.posix.basename(stripBom(String(bitFilename || 'design.bit')).replace(/\\/g, '/'));
+  const sanitizedStem = rawBase.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '') || 'design.bit';
+  const safeBitFilename = sanitizedStem.toLowerCase().endsWith('.bit') ? sanitizedStem : `${sanitizedStem}.bit`;
+
+  const log = [];
+  const emitProgress = (message) => {
+    const clean = String(message ?? '').trimEnd();
+    if (!clean) return;
+    log.push(clean);
+    if (typeof onProgress === 'function') {
+      onProgress({ stage: 'vivado-program', message: clean });
+    }
+  };
+
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'webverilog-vivado-prog-'));
+  try {
+    const bitAbsPath = path.join(tmpDir, safeBitFilename);
+    await fsp.writeFile(bitAbsPath, bitBuf);
+
+    const tclBitPath = formatVivadoTclBraceSafe(bitAbsPath);
+    const programTcl = [
+      '# WEBverilog.FPGA — Vivado CLI JTAG Hardware Programmer (Basys 3 xc7a35t)',
+      'open_hw_manager',
+      `connect_hw_server -url {${safeHwServerUrl}}`,
+      'open_hw_target',
+      'set dev [lindex [get_hw_devices xc7a35t*] 0]',
+      'if {$dev eq ""} {',
+      '  close_hw_manager',
+      '  error "ERROR: No Artix-7 xc7a35t device detected on JTAG chain."',
+      '}',
+      'current_hw_device $dev',
+      `set_property PROGRAM.FILE {${tclBitPath}} $dev`,
+      'program_hw_devices $dev',
+      'close_hw_manager',
+      ''
+    ].join('\n');
+    await fsp.writeFile(path.join(tmpDir, 'program_board.tcl'), programTcl, 'utf8');
+
+    emitProgress(`Connecting to Vivado hw_server at ${safeHwServerUrl} to program ${safeBitFilename}...`);
+
+    const effectiveTimeout = Math.max(5000, Number(timeoutMs) || 90000);
+    const procRes = await runProcessWithTimeout(
+      toolchains.binaries.vivado.path,
+      ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'program_board.tcl'],
+      {
+        cwd: tmpDir,
+        timeoutMs: effectiveTimeout,
+        onLine: (line) => emitProgress(line)
+      }
+    );
+
+    if (procRes.code === 0 && !procRes.timedOut) {
+      return {
+        ok: true,
+        engine: 'amd-vivado-cli',
+        hwServerUrl: safeHwServerUrl,
+        log,
+        durationMs: Math.round(performance.now() - startTime),
+        error: null
+      };
+    }
+
+    const firstErrorLine = log.find((line) => /^ERROR:/i.test(line.trim()));
+    const errorMsg = procRes.timedOut
+      ? `Vivado JTAG programming timed out after ${Math.round(effectiveTimeout / 1000)}s.`
+      : (firstErrorLine || `Vivado JTAG programming failed with exit code ${procRes.code}.`);
+
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: errorMsg
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      engine: 'amd-vivado-cli',
+      hwServerUrl: safeHwServerUrl,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: err?.message || 'Unexpected error running Vivado JTAG hardware programmer.'
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}

@@ -843,6 +843,111 @@ await test('16. Dot 2 Engine EDA (.coe/.hex synth, Post-Synth/Impl Timing Sim, X
   assert.equal(parsedWcfg.cursor2Ps, 50000);
 });
 
+// 17. v2025.6.0 Dot 3 Hardware Manager Pro (ILA Trigger + VCD, VIO, XADC, PS/2), VoiceBridge Virtual Pmods (LCD1602 I2C) & Server TCP Serial Bridge
+await test('17. Dot 3 Hardware Debug Studio (ILA Trigger/VCD, VIO, XADC, PS/2), LCD1602 I2C Decoder & Server TCP Serial Bridge', async () => {
+  const net = await import('node:net');
+  const { evaluateIlaTrigger, exportIlaSamplesToVcd } = await import('../public/js/hardware/hardware-debug-studio.js');
+  const { VirtualLcd1602I2c, VirtualPmodRack } = await import('../public/js/hardware/pmod-peripherals.js');
+
+  // 17a. ILA Trigger evaluator & VCD export
+  assert.equal(evaluateIlaTrigger(0, 1, { op: 'R', targetVal: 0 }), true);
+  assert.equal(evaluateIlaTrigger(1, 0, { op: 'F', targetVal: 0 }), true);
+  assert.equal(evaluateIlaTrigger(3, 5, { op: '==', targetVal: 5 }), true);
+  assert.equal(evaluateIlaTrigger(3, 5, { op: '!=', targetVal: 5 }), false);
+  const ilaVcd = exportIlaSamplesToVcd({
+    channels: [{ name: 'led', width: 16 }, { name: 'sw', width: 16 }],
+    samples: [[0, 1, 3], [1, 1, 2]],
+    cycleStamps: [0, 10, 20],
+  });
+  assert.ok(ilaVcd.includes('$scope module hw_ila_1') && ilaVcd.includes('$dumpvars'), 'Expected valid ILA VCD export');
+
+  // 17b. Bit-level I2C + PCF8574 + HD44780 4-bit LCD1602 decoding ("HI")
+  const lcd = new VirtualLcd1602I2c();
+  const i2cByte = (byteVal) => {
+    for (let b = 7; b >= 0; b--) {
+      const bit = (byteVal >> b) & 1;
+      lcd.feedI2cPins(0, bit);
+      lcd.feedI2cPins(1, bit);
+      lcd.feedI2cPins(0, bit);
+    }
+    // ACK clock pulse
+    lcd.feedI2cPins(0, 1);
+    lcd.feedI2cPins(1, 1);
+    lcd.feedI2cPins(0, 1);
+  };
+  const sendPcfByte = (val, rs) => {
+    const hi = (val & 0xf0) | 0x08 | (rs ? 1 : 0);
+    const lo = ((val << 4) & 0xf0) | 0x08 | (rs ? 1 : 0);
+    // START
+    lcd.feedI2cPins(1, 1);
+    lcd.feedI2cPins(1, 0);
+    lcd.feedI2cPins(0, 0);
+    i2cByte(0x27 << 1);
+    i2cByte(hi | 0x04);
+    i2cByte(hi);
+    i2cByte(lo | 0x04);
+    i2cByte(lo);
+    // STOP
+    lcd.feedI2cPins(0, 0);
+    lcd.feedI2cPins(1, 0);
+    lcd.feedI2cPins(1, 1);
+  };
+  sendPcfByte(0x01, 0); // Clear
+  sendPcfByte(0x48, 1); // 'H'
+  sendPcfByte(0x49, 1); // 'I'
+  assert.ok(lcd.getLines()[0].startsWith('HI'), `Expected LCD1602 line 0 to start with "HI", got "${lcd.getLines()[0]}"`);
+  assert.equal(typeof VirtualPmodRack.prototype.ingestSnapshot, 'function');
+
+  // 17c. JIT PS/2, XADC, VIO & Pmod mask APIs
+  const sim = new Basys3JitSimulator();
+  const aluDemo = DEMO_PROJECTS.find((p) => p.id === 'basys3_alu_7seg');
+  const synthAlu = await runFullSynthesis(
+    aluDemo.files.filter((f) => f.type === 'verilog'),
+    aluDemo.files.find((f) => f.type === 'xdc')?.content || '',
+    { topModule: aluDemo.topModule, forceLocalWasm: true, preferBackend: false }
+  );
+  const parsedXdc = parseXdc(aluDemo.files.find((f) => f.type === 'xdc')?.content || '', synthAlu.topPorts);
+  const pinMap = {};
+  for (const [k, v] of Object.entries(parsedXdc.ports || {})) if (v.pin) pinMap[k] = v.pin;
+  sim.compile(synthAlu.simJson, aluDemo.topModule, pinMap);
+  sim.setXadcVoltage(0, 0.75);
+  assert.equal(sim.getXadcState().auxVoltages[0], 0.75);
+  assert.ok(sim.getVioProbes().length > 0, 'Expected VIO probes list');
+  sim.setPmodInputMask('JB', 0b101);
+
+  // 17d. Live Server Serial Bridge API (start -> TCP connect -> status -> stop) & Vivado CLI routes
+  const srv = await startVivadoWebServer({ host: '127.0.0.1', port: 0, quiet: true });
+  try {
+    const startRes = await fetch(`${srv.url}/api/serial-bridge/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ port: 0 }),
+    });
+    const startJson = await startRes.json();
+    assert.equal(startJson.ok, true);
+    assert.equal(startJson.running, true);
+    assert.ok(startJson.tcpPort > 0, 'Expected active localhost TCP bridge port');
+
+    const sock = await new Promise((resolve, reject) => {
+      const s = net.connect(startJson.tcpPort, '127.0.0.1', () => resolve(s));
+      s.on('error', reject);
+    });
+    sock.write('PING_VB\n');
+    await new Promise((r) => setTimeout(r, 40));
+    const stRes = await fetch(`${srv.url}/api/serial-bridge/status`);
+    const stJson = await stRes.json();
+    assert.equal(stJson.running, true);
+    assert.ok(stJson.rxBytes >= 8, `Expected rxBytes >= 8, got ${stJson.rxBytes}`);
+    sock.destroy();
+
+    const stopRes = await fetch(`${srv.url}/api/serial-bridge/stop`, { method: 'POST' });
+    const stopJson = await stopRes.json();
+    assert.equal(stopJson.running, false);
+  } finally {
+    await srv.close();
+  }
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

@@ -3668,3 +3668,98 @@ body[data-theme="dark"] #theme-toggle-btn .icon-sun {
   border-color: var(--viv-accent);
   color: #ffffff;
 }
+
+/* ============================================================================
+ * 16. Patch v2025.6.0 — ILA Hardware Capture Badge & Physical Vivado CLI Modal
+ * ============================================================================ */
+
+.wf-sim-mode-badge.mode-ila {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+:root[data-theme="dark"] .wf-sim-mode-badge.mode-ila,
+#vivado-app[data-theme="dark"] .wf-sim-mode-badge.mode-ila {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.viv-hw-cli-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viv-hw-cli-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-panel-alt);
+  font-size: 11.5px;
+}
+
+.viv-hw-cli-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.viv-hw-cli-meta-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--viv-text-muted);
+  font-weight: 600;
+}
+
+.viv-hw-cli-meta-val {
+  font-family: var(--viv-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--viv-text-primary);
+}
+
+.viv-hw-cli-log {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--viv-border);
+  border-radius: 3px;
+  background: var(--viv-bg-code);
+  color: var(--viv-text-primary);
+  font-family: var(--viv-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.viv-hw-cli-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--viv-text-secondary);
+}
+
+.viv-hw-cli-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--viv-border-strong);
+  border-radius: 2px;
+  background: var(--viv-bg-input);
+  color: var(--viv-text-primary);
+  font-family: var(--viv-font-mono);
+  font-size: 12px;
+}
+
+.viv-hw-cli-input:focus {
+  outline: none;
+  border-color: var(--viv-accent);
+}

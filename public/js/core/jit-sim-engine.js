@@ -1638,6 +1638,22 @@ export class Basys3JitSimulator {
     this._uartRxHead = 0;
     this._uartRxTailCycle = 0;
 
+    // PS/2 USB-HID (C17 = PS2Clk, B17 = PS2Data) frame event queue
+    this._ps2Queue = [];
+    this._ps2Head = 0;
+    this._ps2TailCycle = 0;
+
+    // XADC Analog Voltage & Die Telemetry State
+    this._xadcState = {
+      tempC: 36.4,
+      vccint: 1.002,
+      vccaux: 1.801,
+      vccbram: 1.001,
+      auxVoltages: [0.25, 0.5, 0.75, 0.1],
+    };
+    this._xadcActivityEma = 0;
+    this._prevLedMaskForXadc = 0;
+
     // Mechanical button bounce state
     this._bounceEvents = [];
     this._bounceSeed = 0x5a17c3d1;
@@ -1666,6 +1682,8 @@ export class Basys3JitSimulator {
     this.vgaConnected = false;
     this.rsRxNet = -1;
     this.rsTxNet = -1;
+    this.ps2ClkNet = -1;
+    this.ps2DataNet = -1;
     this.pmodNets = {
       JA: new Int32Array(8).fill(-1),
       JB: new Int32Array(8).fill(-1),
@@ -2292,6 +2310,8 @@ export class Basys3JitSimulator {
         vga: this.vgaConnected,
         uartRx: this.rsRxNet >= 2,
         uartTx: this.rsTxNet >= 2,
+        ps2Clk: this.ps2ClkNet >= 2,
+        ps2Data: this.ps2DataNet >= 2,
         pmod: this.hasPmod,
       },
       turboCounters: this._turboCounters.map((c) => ({ name: c.name, width: c.width })),
@@ -2452,6 +2472,10 @@ export class Basys3JitSimulator {
     if (idx === null && /^(rsrx|rs_?rx|uart_?rxd?|rxd|rx|serial_?rx)$/i.test(clean)) return byCanonical('RsRx');
     if (idx === null && /^(rstx|rs_?tx|uart_?txd?|txd|tx|serial_?tx)$/i.test(clean)) return byCanonical('RsTx');
 
+    // USB-HID PS/2 (C17 = PS2Clk, B17 = PS2Data)
+    if (idx === null && /^(ps2_?clk|ps2c|ps2_?clock)$/i.test(clean)) return byCanonical('PS2Clk');
+    if (idx === null && /^(ps2_?data|ps2d|ps2_?dat)$/i.test(clean)) return byCanonical('PS2Data');
+
     // PMODs
     if (/^(ja|pmod_?ja)$/.test(stem)) return pickIndexed('JA', 8);
     if (/^(jb|pmod_?jb)$/.test(stem)) return pickIndexed('JB', 8);
@@ -2490,6 +2514,9 @@ export class Basys3JitSimulator {
     } else if (g === 'UART') {
       if (cp === 'RsRx') { if (overwrite || this.rsRxNet < 2) this.rsRxNet = net; }
       else if (cp === 'RsTx') { if (overwrite || this.rsTxNet < 2) this.rsTxNet = net; }
+    } else if (g === 'USB_HID') {
+      if (cp === 'PS2Clk' || pinInfo.pin === 'C17') { if (overwrite || this.ps2ClkNet < 2) this.ps2ClkNet = net; }
+      else if (cp === 'PS2Data' || pinInfo.pin === 'B17') { if (overwrite || this.ps2DataNet < 2) this.ps2DataNet = net; }
     } else if ((g === 'JA' || g === 'JB' || g === 'JC' || g === 'JXADC') && idx !== null && idx >= 0 && idx < 8) {
       if (overwrite || this.pmodNets[g][idx] < 2) {
         this.pmodNets[g][idx] = net;
@@ -2550,6 +2577,11 @@ export class Basys3JitSimulator {
     this._uartRxEvents.length = 0;
     this._uartRxHead = 0;
     this._uartRxTailCycle = 0;
+    this._ps2Queue.length = 0;
+    this._ps2Head = 0;
+    this._ps2TailCycle = 0;
+    this._xadcActivityEma = 0;
+    this._prevLedMaskForXadc = 0;
 
     // Reset 7-segment physics
     this._segPersist.fill(0);
@@ -2566,9 +2598,11 @@ export class Basys3JitSimulator {
       tc.streak = 0;
     }
 
-    // Re-apply physical board inputs (switches, buttons, PMOD inputs, UART RsRx idle high)
+    // Re-apply physical board inputs (switches, buttons, PMOD inputs, UART RsRx & PS/2 idle high)
     if (this.clkNet >= 2) this.nets[this.clkNet] = 0;
     if (this.rsRxNet >= 2) this.nets[this.rsRxNet] = 1; // UART idle HIGH
+    if (this.ps2ClkNet >= 2) this.nets[this.ps2ClkNet] = 1; // PS/2 clock idle HIGH
+    if (this.ps2DataNet >= 2) this.nets[this.ps2DataNet] = 1; // PS/2 data idle HIGH
     this._applyBoardInputsToNets();
 
     // Initial combinational settle
@@ -2721,6 +2755,214 @@ export class Basys3JitSimulator {
       this.nets[net] = bVal;
       this._combDirty = true;
     }
+  }
+
+  setPmodInputMask(header, mask) {
+    const hdr = String(header || '').toUpperCase();
+    if (!(hdr in this.pmodInputs)) return;
+    const cleanMask = (Number(mask) || 0) & 0xff;
+    this.pmodInputs[hdr] = cleanMask;
+
+    const nets = this.pmodNets[hdr];
+    const dirs = this.pmodDirs[hdr];
+    for (let b = 0; b < 8; b++) {
+      const net = nets[b];
+      if (net >= 2 && (dirs[b] === 'input' || dirs[b] === 'inout')) {
+        this.nets[net] = (cleanMask >>> b) & 1;
+      }
+    }
+    this._combDirty = true;
+  }
+
+  getPmodOutputMask(header) {
+    const hdr = String(header || '').toUpperCase();
+    if (!(hdr in this.pmodNets)) return 0;
+    if (this.compiled && this._combDirty) {
+      this._evalComb(this.nets);
+      this._combDirty = false;
+    }
+    const v = this.nets;
+    const nets = this.pmodNets[hdr];
+    let mask = 0;
+    for (let b = 0; b < 8; b++) {
+      if (nets[b] >= 2 && v[nets[b]]) mask |= (1 << b);
+    }
+    return mask & 0xff;
+  }
+
+  /**
+   * Queues an authentic 11-bit PS/2 frame on C17 (PS2Clk) and B17 (PS2Data):
+   *   start=0, 8 LSB-first data bits, odd parity bit, stop=1
+   * Data is driven valid while PS2Clk=1, then PS2Clk falls to 0 (receiver samples on falling edge).
+   */
+  sendPs2Scancode(byteVal, halfBitCycles = 128) {
+    const bytes = Array.isArray(byteVal) || byteVal instanceof Uint8Array
+      ? Array.from(byteVal, (x) => Number(x) & 0xff)
+      : [Number(byteVal) & 0xff];
+    if (bytes.length === 0) return 0;
+
+    const half = Math.max(4, Math.floor(Number(halfBitCycles) || 128));
+
+    if (this._ps2Head > 256 && this._ps2Head >= this._ps2Queue.length) {
+      this._ps2Queue.length = 0;
+      this._ps2Head = 0;
+    }
+
+    let cursor = Math.max(this.totalCycles + 1, this._ps2TailCycle);
+    let queuedFrames = 0;
+
+    for (let k = 0; k < bytes.length; k++) {
+      const b = bytes[k] & 0xff;
+      let ones = 0;
+      const frameBits = [0]; // start bit = 0
+      for (let i = 0; i < 8; i++) {
+        const bit = (b >>> i) & 1;
+        frameBits.push(bit);
+        ones += bit;
+      }
+      const oddParity = (ones & 1) === 0 ? 1 : 0; // total 1s across 8 data + parity is odd
+      frameBits.push(oddParity);
+      frameBits.push(1); // stop bit = 1
+
+      for (let bitIdx = 0; bitIdx < 11; bitIdx++) {
+        const bitVal = frameBits[bitIdx];
+        // Data setup while PS2Clk HIGH
+        this._ps2Queue.push({ cycle: cursor, clk: 1, data: bitVal });
+        // PS2Clk falling edge (receiver samples PS2Data)
+        this._ps2Queue.push({ cycle: cursor + half, clk: 0, data: bitVal });
+        cursor += half * 2;
+      }
+
+      // Return both lines to idle HIGH with inter-frame gap
+      this._ps2Queue.push({ cycle: cursor, clk: 1, data: 1 });
+      cursor += half * 2;
+      queuedFrames++;
+    }
+
+    this._ps2TailCycle = cursor;
+    return queuedFrames;
+  }
+
+  /**
+   * Sets simulated XADC auxiliary analog input channel voltage (channels 0..3, clamped 0.0..1.0 V).
+   */
+  setXadcVoltage(channelIdx, volts) {
+    const ch = Number(channelIdx);
+    if (!Number.isInteger(ch) || ch < 0 || ch >= this._xadcState.auxVoltages.length) return 0;
+    const raw = Number(volts);
+    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(1.0, raw)) : 0;
+    this._xadcState.auxVoltages[ch] = Number(clamped.toFixed(4));
+    return this._xadcState.auxVoltages[ch];
+  }
+
+  /**
+   * Returns current XADC die temperature & rail voltages with subtle switching-activity variation.
+   */
+  getXadcState() {
+    const ffLoad = Math.min(1, ((this.info?.numFfCells || 0) / 4096));
+    const act = Math.max(0, Math.min(1, this._xadcActivityEma || 0));
+    const ripple = Math.sin((this.totalCycles || 0) * 0.00017) * 0.14;
+    const auxAvg = this._xadcState.auxVoltages.reduce((a, b) => a + b, 0) / this._xadcState.auxVoltages.length;
+
+    const tempC = Number((36.4 + ffLoad * 3.2 + act * 4.8 + auxAvg * 0.4 + ripple).toFixed(2));
+    const vccint = Number((1.002 - act * 0.004 - ffLoad * 0.002 + ripple * 0.003).toFixed(4));
+    const vccaux = Number((1.801 - act * 0.003 + ripple * 0.002).toFixed(4));
+    const vccbram = Number((1.001 - act * 0.002 + ripple * 0.002).toFixed(4));
+
+    this._xadcState.tempC = tempC;
+    this._xadcState.vccint = vccint;
+    this._xadcState.vccaux = vccaux;
+    this._xadcState.vccbram = vccbram;
+
+    return {
+      tempC,
+      vccint,
+      vccaux,
+      vccbram,
+      auxVoltages: [...this._xadcState.auxVoltages],
+    };
+  }
+
+  /**
+   * Returns up to 24 named VIO probes (ports + clean internal signals) with live values from `this.nets`.
+   */
+  getVioProbes(limit = 24) {
+    if (!this.compiled) return [];
+    if (this._combDirty) {
+      this._evalComb(this.nets);
+      this._combDirty = false;
+    }
+    const maxProbes = Math.max(1, Math.min(64, Number(limit) || 24));
+    const portsList = [];
+    const internalList = [];
+
+    for (const sig of this.signals.values()) {
+      if (!sig || !sig.bits || sig.bits.length === 0) continue;
+      if (!sig.isPort && isInternalYosysName(sig.name)) continue;
+
+      let writable = false;
+      for (let i = 0; i < sig.bits.length; i++) {
+        if (sig.bits[i] >= 2) {
+          writable = true;
+          break;
+        }
+      }
+      const rawVal = this._readBitsUnsigned(sig.bits);
+      const value = typeof rawVal === 'bigint' ? Number(rawVal & 0xffffffffn) : rawVal;
+      const entry = {
+        name: sig.name,
+        width: sig.width,
+        value,
+        isPort: Boolean(sig.isPort),
+        writable,
+      };
+      if (sig.isPort) portsList.push(entry);
+      else internalList.push(entry);
+    }
+
+    return [...portsList, ...internalList].slice(0, maxProbes);
+  }
+
+  /**
+   * Writes an integer value directly into `this.nets` for a VIO probe signal,
+   * safely skipping constant nets 0 and 1, and marks combinational logic dirty.
+   */
+  setVioProbeValue(signalName, intVal) {
+    if (!this.compiled || !signalName) return false;
+    const spec = this._resolveSignalSpec(String(signalName).trim());
+    if (!spec || !spec.bits || spec.bits.length === 0) return false;
+
+    const bits = spec.bits;
+    let bigVal = 0n;
+    if (typeof intVal === 'bigint') {
+      bigVal = intVal;
+    } else if (typeof intVal === 'string') {
+      const s = intVal.trim();
+      try {
+        bigVal = s ? BigInt(s) : 0n;
+      } catch {
+        bigVal = BigInt(Math.trunc(Number(s) || 0));
+      }
+    } else {
+      bigVal = BigInt(Math.trunc(Number(intVal) || 0));
+    }
+
+    let wroteAny = false;
+    for (let i = 0; i < bits.length; i++) {
+      const netIdx = bits[i];
+      if (netIdx >= 2 && netIdx < this.nets.length) {
+        this.nets[netIdx] = Number((bigVal >> BigInt(i)) & 1n);
+        wroteAny = true;
+      }
+    }
+    // Enforce constant net invariants
+    this.nets[0] = 0;
+    this.nets[1] = 1;
+
+    if (wroteAny) {
+      this._combDirty = true;
+    }
+    return wroteAny;
   }
 
   enqueueUartRxBytes(bytesOrStr, baudRate = 115200, clockHz = DEFAULT_CLOCK_HZ) {
@@ -2931,6 +3173,9 @@ export class Basys3JitSimulator {
     if (this._uartRxHead < this._uartRxEvents.length && this._uartRxEvents[this._uartRxHead].cycle < next) {
       next = this._uartRxEvents[this._uartRxHead].cycle;
     }
+    if (this._ps2Head < this._ps2Queue.length && this._ps2Queue[this._ps2Head].cycle < next) {
+      next = this._ps2Queue[this._ps2Head].cycle;
+    }
     return next;
   }
 
@@ -2954,9 +3199,26 @@ export class Basys3JitSimulator {
       }
     }
 
+    while (this._ps2Head < this._ps2Queue.length && this._ps2Queue[this._ps2Head].cycle <= curCycle) {
+      const ev = this._ps2Queue[this._ps2Head++];
+      if (this.ps2DataNet >= 2 && ev.data !== undefined && v[this.ps2DataNet] !== ev.data) {
+        v[this.ps2DataNet] = ev.data;
+        changed = true;
+      }
+      if (this.ps2ClkNet >= 2 && ev.clk !== undefined && v[this.ps2ClkNet] !== ev.clk) {
+        v[this.ps2ClkNet] = ev.clk;
+        changed = true;
+      }
+    }
+
     if (this._uartRxHead > 256 && this._uartRxHead >= this._uartRxEvents.length) {
       this._uartRxEvents.length = 0;
       this._uartRxHead = 0;
+    }
+
+    if (this._ps2Head > 256 && this._ps2Head >= this._ps2Queue.length) {
+      this._ps2Queue.length = 0;
+      this._ps2Head = 0;
     }
 
     return changed;
@@ -3127,6 +3389,7 @@ export class Basys3JitSimulator {
       vgaSamples: null,
       uartTxTransitions: [],
       pmod: this._readPmodSnapshot(),
+      xadc: this.getXadcState(),
       ilaSamples,
     };
   }
@@ -3182,6 +3445,7 @@ export class Basys3JitSimulator {
       vgaSamples: null,
       uartTxTransitions: [],
       pmod: { JA: 0, JB: 0, JC: 0, JXADC: 0 },
+      xadc: this.getXadcState(),
       ilaSamples: null,
     };
   }
@@ -3483,6 +3747,17 @@ export class Basys3JitSimulator {
       persist.slice(24, 32),
     ];
 
+    // Update XADC thermal/switching activity EMA from LED toggle rate & active cycles
+    let ledToggles = 0;
+    let diffMask = (ledMask ^ this._prevLedMaskForXadc) & 0xffff;
+    this._prevLedMaskForXadc = ledMask;
+    while (diffMask) {
+      diffMask &= (diffMask - 1);
+      ledToggles++;
+    }
+    const batchActivity = Math.min(1, 0.12 + (ledToggles / 16) * 0.55 + (uartTxTransitions.length > 0 ? 0.15 : 0) + (vgaConnected ? 0.18 : 0));
+    this._xadcActivityEma = this._xadcActivityEma * 0.85 + batchActivity * 0.15;
+
     return {
       cycles: this.totalCycles,
       simTimeNs: this.totalCycles * NS_PER_CYCLE,
@@ -3498,6 +3773,7 @@ export class Basys3JitSimulator {
       vgaSamples: vgaConnected ? vgaBuf.subarray(0, vgaIdx) : null,
       uartTxTransitions,
       pmod: this._readPmodSnapshot(),
+      xadc: this.getXadcState(),
       ilaSamples,
     };
   }
