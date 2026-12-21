@@ -4,6 +4,19 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.10.1 - 2026-12-22 (Va Nhanh: Hoan Tac Ctrl+Z / Ctrl+Y Day Du Ca Vi Tri & Day Noi, Day Luon Di Theo Cong Khi Keo Mach)
+
+### Sua loi & Cai tien
+- **Va dut diem phim tat `Ctrl+Z` (Undo) & bo sung `Ctrl+Y` / `Ctrl+Shift+Z` (Redo) (`public/js/hardware/virtual-breadboard-ui.js`):**
+  - Sua loi khong nhan `Ctrl+Z` khi bam/keo tren `<svg>` (bo dieu kien doi `document.activeElement` nam ben trong SVG, them `tabindex="0"` va bat su kien o pha capture khi bang Breadboard dang hien thi).
+  - Nang cap ngan xep Undo/Redo luu dong thoi ca **trang thai day/cam mach** lan **toa do vi tri tat ca module, Basys 3 va Breadboard** (ho tro hoan tac ca thao tac keo tha linh kien, keo doan day, doi mau, xoa day, ap preset va Reset Layout) kem nut `Redo` ngay canh `Undo`.
+- **Va loi day khong di theo cong khi keo mach (`public/js/hardware/virtual-breadboard-ui.js`):**
+  - Gan `window` `pointermove` ket hop `setPointerCapture` trong luc keo tha de khong bao gio rot cap nhat toa do day khi keo nhanh hoac keo ra sat vien khung SVG.
+  - Tu dong dich chuyen cung toa do `waypoints` cho cac day noi 2 dau tren cung bo dang keo (nhu day noi bo tren Breadboard) va tu dong dinh tuyen lai sach se cac day noi 1 dau vao cong dang di chuyen de day luon bam sat chan linh kien.
+  - Khi truot module dang cam tren Breadboard (`INMP441`, `MAX98357A`) sang cot moi tren Breadboard, tu dong doi cac dau day jumper tren cot cu sang dung cot moi de khong bi dut mach.
+
+---
+
 ## v2025.10.0 - 2026-12-22 (Mo Phong FPGA & Breadboard Da Nhan Tren Web Worker Muot 60 FPS Ke Ca Khi Mach Dang Chay, Bo Dinh Tuyen Chong De Day Chuan EDA, Cau Nhay Ban Nguyet Arc Bridge, Keo Nan Doan Day 90 Do, Net Focus & Che Do Eco Mode Cho May Yeu)
 
 ### Tinh nang & Nang cap lon

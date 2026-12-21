@@ -1497,6 +1497,7 @@ export class VirtualBreadboardStudio {
     this._hoveredWireId = null;
     this._wiring = null; // { from, waypoints: [{x,y}], cursor: {x,y} }
     this._undoStack = [];
+    this._redoStack = [];
     this._psuEnabled = true;
     this._lcdBacklight = DEFAULT_LCD_BACKLIGHT;
     this._lcdContrast = DEFAULT_LCD_CONTRAST;
@@ -1709,6 +1710,7 @@ export class VirtualBreadboardStudio {
    * LCD contrast & backlight jumper — WITHOUT losing user code, projects, or wires.
    */
   resetLayout() {
+    this._pushUndoSnapshot();
     // 1. Clear stuck interactive states & pending drag rAF
     this._cancelPendingDragRaf();
     if (this._dragging) {
@@ -2163,25 +2165,184 @@ export class VirtualBreadboardStudio {
     return [];
   }
 
-  _pushUndoSnapshot() {
+  _clonePositions(src = this._positions) {
+    const out = {};
+    for (const [k, v] of Object.entries(src || {})) {
+      if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) {
+        out[k] = { x: v.x, y: v.y };
+      }
+    }
+    return out;
+  }
+
+  _getEndpointEntity(pinId) {
+    if (typeof pinId !== 'string' || !pinId) return null;
+    if (pinId.startsWith('bb:')) return 'breadboard';
+    const ref = this._entityPinOffsets.get(pinId);
+    if (ref?.entityId) return ref.entityId;
+    if (pinId.startsWith('basys3_')) return 'basys3_board';
+    const colon = pinId.indexOf(':');
+    return colon > 0 ? pinId.slice(0, colon) : null;
+  }
+
+  _isWorkbenchVisible() {
+    const root = this._dom?.root;
+    if (!root || !root.isConnected) return false;
+    if (root.hidden) return false;
+    if (typeof root.getBoundingClientRect === 'function') {
+      const r = root.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return true;
+    }
+    return root.offsetParent !== null;
+  }
+
+  _makeHistorySnapshot(positionsOverride = null) {
+    return {
+      circuit: JSON.parse(JSON.stringify(this.circuit.serialize())),
+      positions: this._clonePositions(positionsOverride || this._positions),
+    };
+  }
+
+  _applyHistorySnapshot(snap, reason) {
+    if (!snap) return;
+    const circuitData = snap.circuit && typeof snap.circuit === 'object' ? snap.circuit : snap;
+    this._selectedWireId = null;
+    this._hoveredWireId = null;
+    this._cancelWiring();
+    this.circuit.deserialize(circuitData);
+    this._syncStateFromCircuit();
+    if (snap.positions && typeof snap.positions === 'object') {
+      for (const [k, v] of Object.entries(snap.positions)) {
+        if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) {
+          this._positions[k] = { x: v.x, y: v.y };
+        }
+      }
+      this._applyAllEntityTransforms();
+      this._savePositions();
+    } else {
+      this._syncMountedComponentPositions(true);
+    }
+    this._onCircuitMutated(reason);
+  }
+
+  _pushUndoSnapshot(positionsOverride = null) {
     try {
-      const snap = JSON.parse(JSON.stringify(this.circuit.serialize()));
+      const snap = this._makeHistorySnapshot(positionsOverride);
       this._undoStack.push(snap);
       if (this._undoStack.length > MAX_UNDO) this._undoStack.shift();
+      this._redoStack.length = 0;
     } catch {
       // Ignore
     }
   }
 
   _undo() {
-    if (this._undoStack.length === 0) return;
+    if (this._undoStack.length === 0) return false;
+    try {
+      this._redoStack.push(this._makeHistorySnapshot());
+      if (this._redoStack.length > MAX_UNDO) this._redoStack.shift();
+    } catch {
+      // Ignore
+    }
     const prev = this._undoStack.pop();
-    this._selectedWireId = null;
-    this._cancelWiring();
-    this.circuit.deserialize(prev);
-    this._syncStateFromCircuit();
-    this._syncMountedComponentPositions(true);
-    this._onCircuitMutated('Undid last breadboard change');
+    this._applyHistorySnapshot(prev, 'Undid last breadboard action (Ctrl+Z)');
+    return true;
+  }
+
+  _redo() {
+    if (this._redoStack.length === 0) return false;
+    try {
+      this._undoStack.push(this._makeHistorySnapshot());
+      if (this._undoStack.length > MAX_UNDO) this._undoStack.shift();
+    } catch {
+      // Ignore
+    }
+    const next = this._redoStack.pop();
+    this._applyHistorySnapshot(next, 'Redid breadboard action (Ctrl+Y)');
+    return true;
+  }
+
+  /**
+   * Public programmatic Undo / Redo helpers (also invoked by Ctrl+Z / Ctrl+Y).
+   */
+  undo() {
+    return this._undo();
+  }
+
+  redo() {
+    return this._redo();
+  }
+
+  /**
+   * When a breadboard-mounted module (INMP441 / MAX98357A) is slid from one breadboard
+   * column/row to another, migrates breadboard jumper wire endpoints plugged into that
+   * module's old strips so its connections stay cleanly attached.
+   */
+  _migrateMountedBreadboardWires(modId, prevMount, newMount) {
+    if (!prevMount || !newMount || typeof computeMountedPinHoles !== 'function') return;
+    if (prevMount.col === newMount.col && prevMount.row === newMount.row) return;
+
+    const oldHoles = computeMountedPinHoles(modId, prevMount);
+    const newHoles = computeMountedPinHoles(modId, newMount);
+    if (!oldHoles || !newHoles) return;
+
+    // Map old breadboard stripId -> { dCol, targetHalf }
+    const stripShiftMap = new Map();
+    const parseHole = (h) => {
+      const m = /^bb:c(\d+)_([a-j])$/.exec(h);
+      return m ? { col: Number(m[1]), row: m[2] } : null;
+    };
+    for (const [pinId, oldH] of Object.entries(oldHoles)) {
+      const newH = newHoles[pinId];
+      if (!newH) continue;
+      const oldStrip = getBreadboardStripId(oldH);
+      const oParsed = parseHole(oldH);
+      const nParsed = parseHole(newH);
+      if (oldStrip && oParsed && nParsed) {
+        stripShiftMap.set(oldStrip, {
+          dCol: nParsed.col - oParsed.col,
+          oldRow: oParsed.row,
+          newRow: nParsed.row,
+        });
+      }
+    }
+    if (stripShiftMap.size === 0) return;
+
+    const topSet = new Set(BB_TOP_ROWS);
+    const remapEndpoint = (ep) => {
+      if (typeof ep !== 'string' || !ep.startsWith('bb:c')) return ep;
+      const strip = getBreadboardStripId(ep);
+      const shift = strip ? stripShiftMap.get(strip) : null;
+      if (!shift) return ep;
+      const parsed = parseHole(ep);
+      if (!parsed) return ep;
+      const nextCol = parsed.col + shift.dCol;
+      if (nextCol < 1 || nextCol > 63) return ep;
+      let nextRow = parsed.row;
+      // If module changed halves (top a-e <-> bot f-j), keep jumper on matching open half
+      const oldInTop = topSet.has(shift.oldRow);
+      const newInTop = topSet.has(shift.newRow);
+      if (oldInTop !== newInTop) {
+        const idx = oldInTop ? BB_TOP_ROWS.indexOf(parsed.row) : BB_BOT_ROWS.indexOf(parsed.row);
+        const mappedList = newInTop ? BB_TOP_ROWS : BB_BOT_ROWS;
+        nextRow = mappedList[clamp(idx, 0, mappedList.length - 1)] || shift.newRow;
+      }
+      return `bb:c${nextCol}_${nextRow}`;
+    };
+
+    const wires = this._getWires();
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      const nextFrom = remapEndpoint(w.from);
+      const nextTo = remapEndpoint(w.to);
+      if (nextFrom !== w.from || nextTo !== w.to) {
+        w.from = nextFrom;
+        w.to = nextTo;
+        if (Array.isArray(w.waypoints) && w.waypoints.length > 0) {
+          w.waypoints = [];
+        }
+      }
+    }
   }
 
   _attachCycleHook() {
@@ -2340,10 +2501,20 @@ export class VirtualBreadboardStudio {
 
     const btnUndo = document.createElement('button');
     btnUndo.type = 'button';
+    btnUndo.id = 'vbb-btn-undo';
     btnUndo.className = 'vbb-btn';
     btnUndo.textContent = 'Undo';
-    btnUndo.title = 'Undo last wiring/mount action (Ctrl+Z)';
+    btnUndo.title = 'Undo last action (Ctrl+Z)';
     btnUndo.addEventListener('click', () => this._undo());
+
+    const btnRedo = document.createElement('button');
+    btnRedo.type = 'button';
+    btnRedo.id = 'vbb-btn-redo';
+    btnRedo.className = 'vbb-btn';
+    btnRedo.textContent = 'Redo';
+    btnRedo.title = 'Redo undone action (Ctrl+Y / Ctrl+Shift+Z)';
+    btnRedo.disabled = true;
+    btnRedo.addEventListener('click', () => this._redo());
 
     const btnDeleteWire = document.createElement('button');
     btnDeleteWire.type = 'button';
@@ -2353,7 +2524,7 @@ export class VirtualBreadboardStudio {
     btnDeleteWire.title = 'Delete selected wire (Del / Backspace)';
     btnDeleteWire.addEventListener('click', () => this._deleteSelectedWire());
 
-    editGroup.append(presetSelect, btnApplyPreset, btnClearWires, btnUndo, btnDeleteWire);
+    editGroup.append(presetSelect, btnApplyPreset, btnClearWires, btnUndo, btnRedo, btnDeleteWire);
 
     // Zoom + Reset Layout controls
     const zoomGroup = document.createElement('div');
@@ -2521,7 +2692,9 @@ export class VirtualBreadboardStudio {
       class: 'vbb-svg',
       viewBox: `0 0 ${VIEW_W} ${VIEW_H}`,
       preserveAspectRatio: 'xMidYMid meet',
+      tabindex: '0',
     });
+    svg.style.outline = 'none';
 
     // Zero SVG blur primitives in defs! Only lightweight linear gradients.
     const defs = svgEl('defs');
@@ -2601,6 +2774,7 @@ export class VirtualBreadboardStudio {
       btnRoutingMode,
       presetSelect,
       btnUndo,
+      btnRedo,
       btnDeleteWire,
       btnResetLayout,
       zoomReadout,
@@ -2932,7 +3106,7 @@ export class VirtualBreadboardStudio {
 
   _renderToolbarState() {
     if (!this._dom) return;
-    const { swatchBtns, btnRoutingMode, btnUndo, btnDeleteWire, btnPsuToggle, zoomReadout, mountHintPill } = this._dom;
+    const { swatchBtns, btnRoutingMode, btnUndo, btnRedo, btnDeleteWire, btnPsuToggle, zoomReadout, mountHintPill } = this._dom;
 
     for (const sw of swatchBtns) {
       sw.btn.classList.toggle('is-active', sw.hex.toLowerCase() === this._activeColor.toLowerCase());
@@ -2943,6 +3117,7 @@ export class VirtualBreadboardStudio {
     btnRoutingMode.classList.toggle('is-active-mode', isOrtho);
 
     btnUndo.disabled = this._undoStack.length === 0;
+    if (btnRedo) btnRedo.disabled = this._redoStack.length === 0;
     btnDeleteWire.disabled = !this._selectedWireId;
 
     btnPsuToggle.textContent = this._psuEnabled ? '5V PSU: ON' : '5V PSU: OFF';
@@ -3917,10 +4092,12 @@ export class VirtualBreadboardStudio {
       if (grp) grp.setAttribute('transform', `translate(${nx}, ${ny})`);
 
       // If dragging the breadboard, smoothly carry all mounted components with it!
+      const movingEntities = new Set([drag.id]);
       if (drag.id === 'breadboard' && (dx !== 0 || dy !== 0)) {
         const mounts = this.circuit.mounts || {};
         for (const modId of MOUNTABLE_MODULES) {
           if (mounts[modId] && this._positions[modId]) {
+            movingEntities.add(modId);
             this._positions[modId] = {
               x: this._positions[modId].x + dx,
               y: this._positions[modId].y + dy,
@@ -3929,6 +4106,29 @@ export class VirtualBreadboardStudio {
             if (mGrp) {
               mGrp.setAttribute('transform', `translate(${this._positions[modId].x}, ${this._positions[modId].y})`);
             }
+          }
+        }
+      }
+
+      // Keep ALL wires attached to dragged entity cleanly following its ports (including wires with manual waypoints!)
+      if (dx !== 0 || dy !== 0) {
+        const wires = this._getWires();
+        for (let i = 0; i < wires.length; i++) {
+          const w = wires[i];
+          if (!Array.isArray(w.waypoints) || w.waypoints.length === 0) continue;
+          const fromMoves = movingEntities.has(this._getEndpointEntity(w.from));
+          const toMoves = movingEntities.has(this._getEndpointEntity(w.to));
+          if (fromMoves && toMoves) {
+            // Both ends move together (e.g. breadboard-internal wire): translate rigid waypoints
+            for (let k = 0; k < w.waypoints.length; k++) {
+              w.waypoints[k] = {
+                x: Math.round(w.waypoints[k].x + dx),
+                y: Math.round(w.waypoints[k].y + dy),
+              };
+            }
+          } else if (fromMoves || toMoves) {
+            // One end moves: clear stale frozen waypoints so wire re-routes smoothly glued to moving port
+            w.waypoints = [];
           }
         }
       }
@@ -4185,6 +4385,11 @@ export class VirtualBreadboardStudio {
     // 3. Pointer down: Pan, Pin/Hole Wiring, Waypoint Bend, Segment Drag, Wire Select, or Entity Drag
     svg.addEventListener('pointerdown', (ev) => {
       this._refreshCachedRects();
+      try {
+        svg.focus?.({ preventScroll: true });
+      } catch {
+        // Ignore focus restrictions
+      }
 
       if (ev.button === 1 || (ev.button === 0 && this._spaceDown)) {
         ev.preventDefault();
@@ -4285,14 +4490,22 @@ export class VirtualBreadboardStudio {
         const entityId = dragEl.getAttribute('data-drag-entity');
         const pos = this._positions[entityId];
         if (pos) {
+          try {
+            if (typeof ev.pointerId === 'number') svg.setPointerCapture?.(ev.pointerId);
+          } catch {
+            // Ignore synthetic pointer events
+          }
           this._dragging = {
             id: entityId,
+            pointerId: typeof ev.pointerId === 'number' ? ev.pointerId : null,
             startClientX: ev.clientX,
             startClientY: ev.clientY,
             offsetX: pt.x - pos.x,
             offsetY: pt.y - pos.y,
             origX: pos.x,
             origY: pos.y,
+            origPositions: this._clonePositions(),
+            origCircuit: JSON.parse(JSON.stringify(this.circuit.serialize())),
             active: false,
             moved: false,
             snapCandidate: null,
@@ -4351,6 +4564,14 @@ export class VirtualBreadboardStudio {
       this._refreshCachedRects();
     }, { passive: true });
 
+    // Global window pointermove ensures active drag / pan / segment-slide NEVER drops if cursor crosses SVG edge!
+    add(window, 'pointermove', (ev) => {
+      if (this._panning || this._dragging || this._segDragging) {
+        this._pendingDragEv = { clientX: ev.clientX, clientY: ev.clientY };
+        this._scheduleDragRaf();
+      }
+    });
+
     add(window, 'pointerup', () => {
       // Flush any final coalesced pointer coordinates before finalizing drop
       if (this._pendingDragEv) {
@@ -4396,22 +4617,31 @@ export class VirtualBreadboardStudio {
       if (this._dragging) {
         const drag = this._dragging;
         this._dragging = null;
+        if (typeof drag.pointerId === 'number') {
+          try { this._dom?.svg?.releasePointerCapture?.(drag.pointerId); } catch { /* ignore */ }
+        }
         const grp = this._entityGroups.get(drag.id);
         grp?.classList.remove('is-dragging');
         this._clearSnapPreview();
         this._setInteracting(false);
 
         if (drag.moved) {
+          // Record pre-drag state (circuit + exact positions) so Ctrl+Z always restores the move cleanly!
+          if (drag.origCircuit && drag.origPositions) {
+            this._undoStack.push({ circuit: drag.origCircuit, positions: drag.origPositions });
+            if (this._undoStack.length > MAX_UNDO) this._undoStack.shift();
+            this._redoStack.length = 0;
+          }
+
           // Handle snap-to-breadboard mount / unmount for INMP441 & MAX98357A
           if (MOUNTABLE_MODULES.includes(drag.id)) {
             const wasMounted = Boolean(this.circuit.mounts?.[drag.id]);
-            const prevMount = this.circuit.mounts?.[drag.id];
+            const prevMount = this.circuit.mounts?.[drag.id] ? { ...this.circuit.mounts[drag.id] } : null;
             const snap = drag.snapCandidate;
 
             if (snap) {
-              const mountChanged = !prevMount || prevMount.col !== snap.col || prevMount.row !== snap.row;
-              if (mountChanged) {
-                this._pushUndoSnapshot();
+              if (wasMounted && prevMount) {
+                this._migrateMountedBreadboardWires(drag.id, prevMount, { col: snap.col, row: snap.row });
               }
               if (typeof this.circuit.mountComponent === 'function') {
                 this.circuit.mountComponent(drag.id, { col: snap.col, row: snap.row });
@@ -4421,7 +4651,6 @@ export class VirtualBreadboardStudio {
               this._savePositions();
               this._onCircuitMutated(`Snapped ${drag.id} onto breadboard at col ${snap.col}, row ${snap.row}`);
             } else if (wasMounted) {
-              this._pushUndoSnapshot();
               if (typeof this.circuit.unmountComponent === 'function') {
                 this.circuit.unmountComponent(drag.id);
               }
@@ -4429,9 +4658,15 @@ export class VirtualBreadboardStudio {
               this._onCircuitMutated(`Unmounted ${drag.id} from breadboard`);
             } else {
               this._savePositions();
+              this._saveCircuit();
+              this._updateWireGeometryInPlace();
+              this._renderToolbarState();
             }
           } else {
             this._savePositions();
+            this._saveCircuit();
+            this._updateWireGeometryInPlace();
+            this._renderToolbarState();
           }
         }
         this._updateNetFocusClasses(true);
@@ -4440,7 +4675,12 @@ export class VirtualBreadboardStudio {
 
     add(window, 'keydown', (ev) => {
       const tag = ev.target?.tagName?.toLowerCase?.() || '';
-      const inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || ev.target?.isContentEditable;
+      const inEditable =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(ev.target?.isContentEditable) ||
+        Boolean(ev.target?.closest?.('.cm-editor, .monaco-editor, [contenteditable="true"]'));
 
       if (ev.key === 'Escape' && this._wiring) {
         this._cancelWiring();
@@ -4448,20 +4688,36 @@ export class VirtualBreadboardStudio {
       }
       if (inEditable) return;
 
+      const key = (ev.key || '').toLowerCase();
+      const mod = ev.ctrlKey || ev.metaKey;
+
       if (ev.code === 'Space') {
         this._spaceDown = true;
       }
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && this._selectedWireId) {
         ev.preventDefault();
         this._deleteSelectedWire();
+        return;
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && this._undoStack.length > 0) {
-        if (this._dom?.root?.contains(document.activeElement) || this._selectedWireId) {
-          ev.preventDefault();
-          this._undo();
+      if (mod && !ev.altKey && this._isWorkbenchVisible()) {
+        if (key === 'z' && !ev.shiftKey) {
+          if (this._undoStack.length > 0) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this._undo();
+          }
+          return;
+        }
+        if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+          if (this._redoStack.length > 0) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this._redo();
+          }
+          return;
         }
       }
-    });
+    }, true);
 
     add(window, 'keyup', (ev) => {
       if (ev.code === 'Space') {

@@ -1389,7 +1389,27 @@ await test('21. Patch v2025.10.0 (Multi-Core Web Worker, Zero-Overlap Wire Route
   const totalJumps = Object.values(crossings.jumpsByWireId).reduce((acc, arr) => acc + arr.length, 0);
   assert.ok(totalJumps > 0, 'Expected Arc Bridge jumps at perpendicular different-net crossings');
 
-  // 21d. Zero-reflow pointermove & Eco Mode / Interaction Busy contracts
+  // 21d. Zero-reflow pointermove, Undo/Redo (Ctrl+Z / Ctrl+Y), Wire-Follow & Eco Mode contracts
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+  const vbb = new VirtualBreadboardStudio(null);
+  vbb.applyPreset('voicebridge_full');
+  const origLcdPos = { ...vbb._positions.lcd1602_i2c };
+  vbb._pushUndoSnapshot();
+  vbb._positions.lcd1602_i2c = { x: origLcdPos.x - 100, y: origLcdPos.y + 80 };
+  vbb.circuit.removeWire('w_lcd_scl');
+  assert.equal(vbb.circuit.wires.length, 20);
+  assert.equal(vbb.undo(), true, 'Undo (Ctrl+Z) must restore wire & component position');
+  assert.equal(vbb.circuit.wires.length, 21, 'Undo must restore deleted wire');
+  assert.deepEqual(vbb._positions.lcd1602_i2c, origLcdPos, 'Undo must restore component position');
+  assert.equal(vbb.redo(), true, 'Redo (Ctrl+Y) must re-apply undone change');
+  assert.equal(vbb.circuit.wires.length, 20);
+  assert.equal(vbb.undo(), true);
+  // Sliding mounted MAX98357A from col 36 to col 42 migrates its breadboard wires cleanly
+  vbb._migrateMountedBreadboardWires('max98357a', { col: 36, row: 'f' }, { col: 42, row: 'f' });
+  vbb.circuit.mountComponent('max98357a', { col: 42, row: 'f' });
+  assert.equal(vbb.circuit.solve().devices.max98357a.ok, true, 'MAX98357A must remain OK after sliding columns with migrated wires');
+  vbb.destroy();
+
   const board = new VirtualBasys3Board(null);
   board.setEcoMode(true);
   assert.equal(board.ecoMode, true);
