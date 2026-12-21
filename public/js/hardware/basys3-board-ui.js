@@ -323,6 +323,7 @@ export class VirtualBasys3Board {
     this.peripherals.debugStudio?.setSimulator?.(this.sim);
     this.peripherals.breadboard?.attachSimulator?.(this.sim);
     this._syncDebugStudioConnection();
+    this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
 
@@ -371,6 +372,7 @@ export class VirtualBasys3Board {
 
     this._syncHardwareConnectionDom();
     this._syncDebugStudioConnection();
+    this._pushHwStateToBreadboard();
     if (prevUsb !== nextUsb || prevPowered !== nextPowered || prevBitfile !== this.bitfileLoaded) {
       this._emitConnectionChange();
     }
@@ -465,6 +467,7 @@ export class VirtualBasys3Board {
       this._clearVisualOutputs();
       this._syncHardwareConnectionDom();
       this._syncDebugStudioConnection();
+      this._pushHwStateToBreadboard();
       this._log('Target xc7a35t_0 unprogrammed — DONE low.', 'info');
       if (prevBitfile !== this.bitfileLoaded) {
         this._emitConnectionChange();
@@ -479,6 +482,7 @@ export class VirtualBasys3Board {
       this._clearVisualOutputs();
       this._syncHardwareConnectionDom();
       this._syncDebugStudioConnection();
+      this._pushHwStateToBreadboard();
       this._log(
         `Cannot program xc7a35t_0: Micro-USB (J4) is disconnected. Bitstream "${this.designName || 'design'}.bit" staged.`,
         'warn'
@@ -495,6 +499,7 @@ export class VirtualBasys3Board {
 
     this._syncHardwareConnectionDom();
     this._syncDebugStudioConnection();
+    this._pushHwStateToBreadboard();
     this._log(
       `Bitstream programmed to xc7a35t_0${this.designName ? ` (${this.designName})` : ''} — DONE high.`,
       'info'
@@ -536,6 +541,7 @@ export class VirtualBasys3Board {
     this.fractionalCycleCarry = 0;
 
     this._syncHardwareConnectionDom();
+    this._pushHwStateToBreadboard();
     this._scheduleNextFrame();
     this._log('Hardware clock started (100.000 MHz oscillator W5).', 'info');
     this._emitStateChange();
@@ -552,6 +558,7 @@ export class VirtualBasys3Board {
     this.measuredHz = 0;
     this._updateRibbonStatus();
     this._updateTelemetryDom();
+    this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
 
@@ -593,6 +600,7 @@ export class VirtualBasys3Board {
     } else {
       this._updateTelemetryDom();
       this._drawIlaCanvas();
+      this._pushHwStateToBreadboard();
     }
 
     this._log(
@@ -793,22 +801,37 @@ export class VirtualBasys3Board {
       }
       this._syncDebugStudioConnection();
     }
-    if (this.peripherals.breadboard && this.sim) {
-      this.peripherals.breadboard.attachSimulator?.(this.sim);
+    if (this.peripherals.breadboard) {
+      if (this.sim) {
+        this.peripherals.breadboard.attachSimulator?.(this.sim);
+      }
+      this._pushHwStateToBreadboard();
     }
   }
 
   /**
    * Switch the full-width Breadboard & Quick Pmod expansion view.
+   * In 'breadboard' mode (Unified Basys 3 + Breadboard Lab), collapse the duplicate
+   * standalone board viewport above so only 1 Basys 3 PCB renders at 60 FPS.
    * @param {'breadboard'|'quick'|'both'} [mode='breadboard']
    */
   setPmodLabView(mode = 'breadboard') {
     const normalized = mode === 'quick' || mode === 'both' ? mode : 'breadboard';
+    const prevMode = this.pmodLabView;
     this.pmodLabView = normalized;
 
     const showBreadboard = normalized === 'breadboard' || normalized === 'both';
     const showQuick = normalized === 'quick' || normalized === 'both';
+    const hideStandaloneBoard = normalized === 'breadboard';
 
+    if (this.dom.root) {
+      this.dom.root.classList.toggle('is-unified-compact', hideStandaloneBoard);
+    }
+    if (this.dom.stageViewport) {
+      this.dom.stageViewport.hidden = hideStandaloneBoard;
+      this.dom.stageViewport.style.display = hideStandaloneBoard ? 'none' : '';
+      this.dom.stageViewport.classList.toggle('is-unified-compact', hideStandaloneBoard);
+    }
     if (this.dom.breadboardTabPanel) {
       this.dom.breadboardTabPanel.hidden = !showBreadboard;
     }
@@ -827,7 +850,120 @@ export class VirtualBasys3Board {
       btn.classList.toggle('vb3-btn-run', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     }
+
+    if (!hideStandaloneBoard) {
+      this._syncSwitchesDom();
+      this._syncHardwareConnectionDom();
+      for (const def of BUTTON_DEFS) {
+        const btnEl = this.dom.buttonBodies?.[def.role];
+        if (btnEl) {
+          btnEl.classList.toggle('is-pressed', Boolean(this.buttonActive[def.role]));
+          btnEl.classList.toggle('is-latched', Boolean(this.buttonLatched[def.role]));
+        }
+      }
+      if (this.powerOn && this.bitfileLoaded && this._lastSnapshot) {
+        this._ledCache.fill(-1);
+        this._segCache.fill(-1);
+        this._pmodOutCache = { JA: -1, JB: -1, JC: -1, JXADC: -1 };
+        this._renderLedsFromSnapshot(this._lastSnapshot);
+        this._renderSevenSegFromSnapshot(this._lastSnapshot);
+        this._renderPmodFromSnapshot(this._lastSnapshot);
+        this._renderUartActivity(this._lastSnapshot);
+      } else if (!this.powerOn || !this.bitfileLoaded) {
+        this._clearVisualOutputs();
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (this._destroyed || this.dom.stageViewport?.hidden) return;
+          if (!this._hasInitialStageFit || prevMode === 'breadboard') {
+            this._hasInitialStageFit = true;
+            this.fitBoardView();
+          }
+        });
+      }
+    }
+
+    if (showBreadboard) {
+      this._pushHwStateToBreadboard();
+    }
+
     return this.pmodLabView;
+  }
+
+  /**
+   * Reset ONLY the Hardware Manager layout (Unified Basys 3 + Breadboard Lab view,
+   * zoom/pan transforms, draggable breadboard/module positions, and any stuck drag/latch states)
+   * without touching the rest of the Vivado IDE windows or user code.
+   */
+  resetHardwareLayout() {
+    this.setPmodLabView('breadboard');
+
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this._hasInitialStageFit = false;
+    this._applyStageTransform();
+    if (this.dom.stageViewport && !this.dom.stageViewport.hidden) {
+      this._fitBoardToStage();
+    }
+
+    // Clear any stuck switch-painting or stage-panning drag flags
+    this._isPaintingSwitches = false;
+    this._lastPaintedSwitch = -1;
+    this._isPanningStage = false;
+    this._panPointerId = null;
+    this._spacePanHeld = false;
+    this.dom.stageViewport?.classList.remove('is-panning', 'is-space-pan');
+
+    // Unlatch and release any stuck pushbuttons
+    for (const def of BUTTON_DEFS) {
+      const hadActive =
+        this.buttonMomentary[def.role] ||
+        this.buttonLatched[def.role] ||
+        this.buttonActive[def.role];
+      this.buttonMomentary[def.role] = false;
+      this.buttonLatched[def.role] = false;
+      if (hadActive) {
+        this._recomputeButtonOutput(def.role);
+      }
+    }
+
+    this.peripherals.breadboard?.resetLayout?.();
+    this._pushHwStateToBreadboard();
+    this._log('[HW Manager] Hardware Manager layout reset to defaults.', 'info');
+    this._emitStateChange();
+  }
+
+  /**
+   * Toggle Micro-USB (J4 PROG / UART) cable connection state.
+   */
+  toggleUsbCable() {
+    return this.setUsbConnected(!this.usbConnected);
+  }
+
+  /**
+   * Toggle a single slide switch SW[0..15].
+   */
+  toggleSwitch(idx) {
+    const i = Number(idx);
+    if (!Number.isInteger(i) || i < 0 || i > 15) return false;
+    const currentlyOn = Boolean((this.switchesWord >>> i) & 1);
+    this.setSwitch(i, !currentlyOn);
+    return !currentlyOn;
+  }
+
+  /**
+   * Interactive press/release for pushbuttons invoked from unified Basys 3 views.
+   */
+  setButtonInteractive(role, pressed) {
+    if (!(role in this.buttonActive)) return false;
+    const isPressed = Boolean(pressed);
+    if (!isPressed && this.buttonLatched[role]) {
+      this.buttonLatched[role] = false;
+    }
+    this.buttonMomentary[role] = isPressed;
+    this._recomputeButtonOutput(role);
+    return this.buttonActive[role];
   }
 
   /**
@@ -863,6 +999,7 @@ export class VirtualBasys3Board {
     }
     this._syncSwitchesDom();
     this._nudgeCombinationalPreview();
+    this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
 
@@ -891,6 +1028,7 @@ export class VirtualBasys3Board {
 
     this._syncSwitchesDom();
     this._nudgeCombinationalPreview();
+    this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
 
@@ -1035,6 +1173,7 @@ export class VirtualBasys3Board {
     stageHint.textContent = 'Wheel: Zoom  |  Drag background / Middle-click / Space+Drag: Pan  |  Double-click: Fit';
     stageViewport.appendChild(stageHint);
 
+    this.dom.stage = stageViewport;
     this.dom.stageViewport = stageViewport;
     this.dom.stageTransform = stageTransform;
     this.dom.boardWrap = boardWrap;
@@ -1083,7 +1222,7 @@ export class VirtualBasys3Board {
     pmodTabBreadboardBtn.setAttribute('role', 'tab');
     pmodTabBreadboardBtn.setAttribute('aria-controls', 'vb3-tab-breadboard');
     pmodTabBreadboardBtn.setAttribute('aria-selected', 'true');
-    pmodTabBreadboardBtn.textContent = 'Breadboard & Pin Wiring Lab (Tinkercad Mode)';
+    pmodTabBreadboardBtn.textContent = 'Unified Basys 3 + Breadboard Lab';
 
     const pmodTabQuickBtn = document.createElement('button');
     pmodTabQuickBtn.type = 'button';
@@ -1093,7 +1232,7 @@ export class VirtualBasys3Board {
     pmodTabQuickBtn.setAttribute('role', 'tab');
     pmodTabQuickBtn.setAttribute('aria-controls', 'vb3-tab-quick-pmods');
     pmodTabQuickBtn.setAttribute('aria-selected', 'false');
-    pmodTabQuickBtn.textContent = 'Quick Pmod Rack (LCD1602 / I2S / Keypad / OLED)';
+    pmodTabQuickBtn.textContent = 'Standalone Basys 3 + Quick Pmods';
 
     const pmodTabBothBtn = document.createElement('button');
     pmodTabBothBtn.type = 'button';
@@ -1102,7 +1241,7 @@ export class VirtualBasys3Board {
     pmodTabBothBtn.dataset.pmodView = 'both';
     pmodTabBothBtn.setAttribute('role', 'tab');
     pmodTabBothBtn.setAttribute('aria-selected', 'false');
-    pmodTabBothBtn.textContent = 'Split / Both';
+    pmodTabBothBtn.textContent = 'Dual View (Both)';
 
     pmodTabBar.append(pmodTabBreadboardBtn, pmodTabQuickBtn, pmodTabBothBtn);
     pmodSwitcherHeader.append(pmodSwitcherTitle, pmodTabBar);
@@ -1253,7 +1392,15 @@ export class VirtualBasys3Board {
     resetBtn.title = 'Pulse Global Set/Reset on all FPGA flip-flops';
     this.dom.resetBtn = resetBtn;
 
-    transportGroup.append(runBtn, step1Btn, step1kBtn, resetBtn);
+    const resetHwLayoutBtn = document.createElement('button');
+    resetHwLayoutBtn.type = 'button';
+    resetHwLayoutBtn.id = 'vb3-reset-hw-layout';
+    resetHwLayoutBtn.className = 'vb3-btn';
+    resetHwLayoutBtn.textContent = 'Reset HW Layout';
+    resetHwLayoutBtn.title = 'Reset Hardware Manager layout (Unified Basys 3 + Breadboard zoom, pan, and module positions only)';
+    this.dom.resetHwLayoutBtn = resetHwLayoutBtn;
+
+    transportGroup.append(runBtn, step1Btn, step1kBtn, resetBtn, resetHwLayoutBtn);
 
     // Clock Batch / Speed Selector
     const speedSelect = document.createElement('select');
@@ -2136,6 +2283,7 @@ export class VirtualBasys3Board {
     this._on(this.dom.step1Btn, 'click', () => this.step(1));
     this._on(this.dom.step1kBtn, 'click', () => this.step(1000));
     this._on(this.dom.resetBtn, 'click', () => this.reset());
+    this._on(this.dom.resetHwLayoutBtn, 'click', () => this.resetHardwareLayout());
     this._on(this.dom.pcbProgBtn, 'click', () => this.reset());
 
     this._on(this.dom.speedSelect, 'change', (e) => {
@@ -2766,10 +2914,14 @@ export class VirtualBasys3Board {
     }
 
     if (this.powerOn && this.dom.root) {
-      this._renderLedsFromSnapshot(snapshot);
-      this._renderSevenSegFromSnapshot(snapshot);
-      this._renderPmodFromSnapshot(snapshot);
-      this._renderUartActivity(snapshot);
+      const renderStandaloneBoard =
+        this.pmodLabView !== 'breadboard' && !this.dom.stageViewport?.hidden;
+      if (renderStandaloneBoard) {
+        this._renderLedsFromSnapshot(snapshot);
+        this._renderSevenSegFromSnapshot(snapshot);
+        this._renderPmodFromSnapshot(snapshot);
+        this._renderUartActivity(snapshot);
+      }
       this._updateTelemetryDom(snapshot);
     }
 
@@ -2804,7 +2956,7 @@ export class VirtualBasys3Board {
       this.peripherals.virtualPmods.ingestSnapshot(snapshot);
     }
     if (this.peripherals.breadboard?.ingestSnapshot) {
-      this.peripherals.breadboard.ingestSnapshot(snapshot);
+      this.peripherals.breadboard.ingestSnapshot(snapshot, this._getHwStateForBreadboard());
     }
 
     this.callbacks.onSnapshot?.(snapshot);
@@ -3453,6 +3605,7 @@ export class VirtualBasys3Board {
       this.sim.setButton?.(role, nextActive, { bounce: this.bounceEnabled });
       this._nudgeCombinationalPreview();
     }
+    this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
 
@@ -3573,6 +3726,30 @@ export class VirtualBasys3Board {
       }
     }
     this.dom.uartActivityPip?.classList.remove('txrx-on');
+  }
+
+  _fitBoardToStage() {
+    return this.fitBoardView();
+  }
+
+  _getHwStateForBreadboard() {
+    return {
+      usbConnected: Boolean(this.usbConnected),
+      powerOn: Boolean(this.powerOn),
+      bitfileLoaded: Boolean(this.isPoweredAndConnected() && this.bitfileLoaded),
+      running: Boolean(this.running),
+      designName: this.designName || '',
+      switchesWord: this.switchesWord & 0xffff,
+      buttonActive: { ...this.buttonActive },
+    };
+  }
+
+  _pushHwStateToBreadboard(snapshotOverride = null) {
+    if (!this.peripherals.breadboard?.ingestSnapshot) return;
+    const snap =
+      snapshotOverride ||
+      (this.powerOn && this.bitfileLoaded ? (this._lastSnapshot || {}) : {});
+    this.peripherals.breadboard.ingestSnapshot(snap, this._getHwStateForBreadboard());
   }
 
   _syncDebugStudioConnection() {

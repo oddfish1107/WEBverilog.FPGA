@@ -1930,6 +1930,9 @@ class VivadoWebStudioApp {
           onSetPmodInputBit: (header, bit, val) => {
             this.jitSim?.setPmodInput?.(header, bit, val);
           },
+          onSwitchToggle: (idx) => this.virtualBoard?.toggleSwitch?.(idx),
+          onButtonChange: (role, pressed) => this.virtualBoard?.setButtonInteractive?.(role, pressed),
+          onUsbToggle: () => this.virtualBoard?.toggleUsbCable?.(),
           onCircuitChange: (solution) => {
             if (!solution) return;
             const shorts = Array.isArray(solution.shorts) ? solution.shorts : [];
@@ -1980,6 +1983,7 @@ class VivadoWebStudioApp {
         });
       }
 
+      this.breadboardStudio?.ingestSnapshot?.({}, this.virtualBoard?._getHwStateForBreadboard?.());
       this._syncHardwareDebugState();
     }
   }

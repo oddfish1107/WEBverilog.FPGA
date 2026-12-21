@@ -4,6 +4,27 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.9.0 - 2026-12-22 (Bo Digilent Basys 3 Day Du Trong Ban Breadboard, Cam Thang Module Len Breadboard, Day Vuong Goc 90 Do, LCD1602 Kem Bo Den PCF8574 I2C, MAX98357A Chuan Mach That, Breadboard Keo Tha Tu Do, Reset HW Layout & Toi Uu Chay Muot 60 FPS)
+
+### Tinh nang & Nang cap lon
+- **Gop nguyen bo Digilent Basys 3 that vao ban thi nghiem Breadboard (`public/js/hardware/breadboard-components-svg.js`, `public/js/hardware/virtual-breadboard-ui.js`, `public/js/hardware/basys3-board-ui.js`, `public/js/ui/app-main.js`):**
+  - Thay the 3 khoi Pmod roi bang **nguyen bo mach Digilent Basys 3 day du** nam truc tiep tren ban thi nghiem: 16 cong tac gat `SW15..SW0`, 16 den `LD15..LD0`, 5 nut nhan `BTNC/U/D/L/R`, LED 7 doan 4 so, cap Micro-USB `J4` (khong co nut nguon), chip Artix-7 BGA, va 3 hang chan Pmod `JA`/`JB`/`JC` nam dung vi tri thuc te hai ben mep bo de cam day thang ra Breadboard.
+  - Dong bo 2 chieu tuc thi giua bo Basys 3 tren Breadboard, thanh dieu khien tren cung va mo phong JIT; tu dong an khung bo Basys 3 trung lap o che do mac dinh (`Unified Basys 3 + Breadboard Lab`) de loai bo hoan toan tinh trang render song song 2 bo gay lag.
+- **Cam thang module len Breadboard & Breadboard keo tha tu do (`public/js/hardware/breadboard-engine.js`, `public/js/hardware/virtual-breadboard-ui.js`):**
+  - **Snap-to-Breadboard that su**: Keo `MAX98357A` (7 chan `LRC | BCLK | DIN | GAIN | SD | GND | Vin` buoc chuan `2.54 mm`) hoac `INMP441` (2 hang 3 chan bac ngang ranh giua `e/f`) tha len Breadboard se tu dong hit vao dung lo va noi dien truc tiep vao cac thanh dong tuong ung; nhac ra se ngat ket noi va chay lai ERC ngay lap tuc.
+  - **Mo khoa keo tha Breadboard**: Nguoi dung co the keo di chuyen toan bo Breadboard 830 lo den bat ky vi tri nao tren ban mach; tat ca linh kien dang cam tren Breadboard va day noi di theo muot ma.
+  - **Bo sung nut `Reset HW Layout` rieng cho Hardware Manager (`#vb3-reset-hw-layout`) va `Reset Layout` tren Breadboard (`#vbb-btn-reset-layout`)**: Khoi phuc vi tri bo Basys 3, Breadboard, 5 module, muc zoom/pan va xoa trang thai keo bi ket ma khong anh huong den code hay bo cuc IDE ben ngoai.
+- **Be goc day vuong 90 do (Orthogonal Routing) & Hinh dang phan cung chuan mach that (`breadboard-engine.js`, `breadboard-components-svg.js`):**
+  - Chuyen che do di day mac dinh sang **vuong goc 90 do (`Wire: 90° Vuong`)** thong qua `buildOrthogonalWirePoints` (co nut chuyen doi nhanh sang `Tu do` neu can); tat ca preset (`Audio Song Cong (JA)`, `Full VoiceBridge (JA + JB LCD)`) cam san `INMP441` + `MAX98357A` tren Breadboard va di day vuong goc 90 do gon gang.
+  - **LCD1602 + Bo chuyen doi I2C mau den PCF8574**: Bo sung day du bo mach den han tren 16 chan `VSS..K`, 4 chan header ngang ben trai (`GND, VCC, SDA, SCL`), **bien tro xanh duong bam xoay chinh do tuong phan**, IC `PCF8574T`, va **Jumper den nen bam rut de tat/bat den nen xanh LCD**.
+  - **MAX98357A chuan bo tim 18mm x 19mm**: Dung thu tu 7 chan duoi `LRC, BCLK, DIN, GAIN, SD, GND, Vin`, coc dau loa 2 chan (`-` trai, `+` phai) phia tren, chip QFN `MAX98357 / AKK BBH` va linh kien SMD.
+- **Toi uu hieu nang chong lag 60 FPS:**
+  - Loai bo hoan toan bo loc `<feDropShadow>` / Gaussian Blur gay ngheo CPU trong SVG.
+  - Gop 830 lo Breadboard thanh 2 `<path>` tong hop ket hop hit-test toan hoc O(1) va pool vong highlight xanh tai su dung (giam >850 node DOM SVG).
+  - Cap nhat toa do day tai cho (khong xoa-tao lai `innerHTML` khi keo tha) va khoa nhip cap nhat telemetry UI 30 FPS kem dirty-check.
+
+---
+
 ## v2025.8.0 - 2026-12-22 (Tinkercad-Style Virtual Breadboard & Pin Wiring Lab, ERC Kiem Tra Dau Day Thoi Gian Thuc, Mo Phong INMP441 / MAX98357A / Loa 8 Ohm / Nguon 5V / LCD1602 Chinh Xac Tung Chu Ky & Demo #13 Basys 3 Full-Duplex Audio)
 
 ### Tinh nang & Nang cap lon

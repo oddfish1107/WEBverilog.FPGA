@@ -109,24 +109,27 @@ export const BB_COMPONENTS = Object.freeze({
   ]),
 
   inmp441: makeDeviceComponent('inmp441', 'INMP441 I2S MEMS Mic', 'audio_in', [
+    // Real dual-row footprint: top/left row (SCK, WS, LR) + bottom/right row (VDD, GND, SD)
     { name: 'SCK', dir: 'in',  label: 'SCK (Serial Clock)' },
     { name: 'WS',  dir: 'in',  label: 'WS (Word Select)' },
-    { name: 'SD',  dir: 'out', label: 'SD (Serial Data)' },
     { name: 'LR',  dir: 'in',  label: 'L/R (Channel Select)' },
-    { name: 'GND', dir: 'pwr', expects: 'GND',  label: 'GND' },
     { name: 'VDD', dir: 'pwr', expects: '3.3V', voltage: 3.3, label: 'VDD (3.3V)' },
+    { name: 'GND', dir: 'pwr', expects: 'GND',  label: 'GND' },
+    { name: 'SD',  dir: 'out', label: 'SD (Serial Data)' },
   ]),
 
   max98357a: makeDeviceComponent('max98357a', 'MAX98357A I2S 3W Amp', 'audio_out', [
-    { name: 'BCLK',  dir: 'in',  label: 'BCLK (Bit Clock)' },
+    // Real 18x19mm board bottom header left-to-right: LRC, BCLK, DIN, GAIN, SD, GND, VIN
     { name: 'LRC',   dir: 'in',  label: 'LRC (Word Select)' },
+    { name: 'BCLK',  dir: 'in',  label: 'BCLK (Bit Clock)' },
     { name: 'DIN',   dir: 'in',  label: 'DIN (Serial Data)' },
+    { name: 'GAIN',  dir: 'cfg', label: 'GAIN (9dB default)' },
     { name: 'SD',    dir: 'in',  optionalPullUp: true, label: 'SD (Shutdown/Mode)' },
     { name: 'GND',   dir: 'pwr', expects: 'GND', label: 'GND' },
     { name: 'VIN',   dir: 'pwr', expects: '5V',  voltage: 5.0, label: 'VIN (5V)' },
-    { name: 'GAIN',  dir: 'cfg', label: 'GAIN (9dB default)' },
-    { name: 'SPK_P', dir: 'out', label: 'SPK+ (Loa+)' },
+    // Top screw terminals: SPK_N (- left), SPK_P (+ right)
     { name: 'SPK_N', dir: 'out', label: 'SPK- (Loa-)' },
+    { name: 'SPK_P', dir: 'out', label: 'SPK+ (Loa+)' },
   ]),
 
   speaker_8ohm: makeDeviceComponent('speaker_8ohm', '8Ω 3W Loudspeaker', 'actuator', [
@@ -248,36 +251,244 @@ export function getBreadboardStripHoles(holeId) {
 }
 
 /* ============================================================================
+ * 2b. Snap-to-Breadboard Physical Mounting System
+ * ========================================================================== */
+
+const VALID_BB_ROWS = new Set([...TOP_ROWS, ...BOT_ROWS]);
+const MAX98357A_HEADER_PINS = Object.freeze(['LRC', 'BCLK', 'DIN', 'GAIN', 'SD', 'GND', 'VIN']);
+const INMP441_TOP_PINS = Object.freeze(['SCK', 'WS', 'LR']);
+const INMP441_BOT_PINS = Object.freeze(['VDD', 'GND', 'SD']);
+
+export const MOUNTABLE_COMPONENTS = Object.freeze({
+  max98357a: Object.freeze({
+    id: 'max98357a',
+    spanCols: 7,
+    minCol: 1,
+    maxCol: 57,
+    rows: Object.freeze([...TOP_ROWS, ...BOT_ROWS]),
+    defaultMount: Object.freeze({ col: 36, row: 'f' }),
+    headerPins: MAX98357A_HEADER_PINS,
+    straddlesRavine: false,
+  }),
+  inmp441: Object.freeze({
+    id: 'inmp441',
+    spanCols: 3,
+    minCol: 1,
+    maxCol: 61,
+    rows: Object.freeze(['e']),
+    defaultMount: Object.freeze({ col: 14, row: 'e' }),
+    topRow: 'e',
+    bottomRow: 'f',
+    topRowPins: INMP441_TOP_PINS,
+    bottomRowPins: INMP441_BOT_PINS,
+    straddlesRavine: true,
+  }),
+});
+
+/**
+ * Computes the breadboard hole mapping for a physically mounted breakout board.
+ *
+ * - `max98357a` (`col`: 1..57, `row`: 'a'..'j'): maps the 7 bottom header pins
+ *   left-to-right onto `bb:c{col..col+6}_{row}` (screw terminals `SPK_N`/`SPK_P` stay unmounted).
+ * - `inmp441` (`col`: 1..61, straddles center ravine rows `e` and `f`): maps
+ *   top row (`SCK`, `WS`, `LR`) onto `bb:c{col..col+2}_e` and
+ *   bottom row (`VDD`, `GND`, `SD`) onto `bb:c{col..col+2}_f`.
+ *
+ * Returns `{}` if `mountSpec` is null/undefined, component is unmountable, or out of bounds.
+ *
+ * @param {string} componentId
+ * @param {{ col: number, row?: string }|null|undefined} mountSpec
+ * @returns {Record<string, string>}
+ */
+export function computeMountedPinHoles(componentId, mountSpec) {
+  if (!mountSpec || typeof mountSpec !== 'object') return {};
+  const col = Number(mountSpec.col);
+  if (!Number.isInteger(col)) return {};
+
+  if (componentId === 'max98357a') {
+    if (col < 1 || col > 57) return {};
+    if (typeof mountSpec.row !== 'string') return {};
+    const row = mountSpec.row.trim().toLowerCase();
+    if (!VALID_BB_ROWS.has(row)) return {};
+    const map = {};
+    for (let i = 0; i < MAX98357A_HEADER_PINS.length; i++) {
+      map[`max98357a:${MAX98357A_HEADER_PINS[i]}`] = `bb:c${col + i}_${row}`;
+    }
+    return map;
+  }
+
+  if (componentId === 'inmp441') {
+    if (col < 1 || col > 61) return {};
+    if (mountSpec.row !== undefined && mountSpec.row !== null) {
+      if (typeof mountSpec.row !== 'string') return {};
+      const row = mountSpec.row.trim().toLowerCase();
+      if (!VALID_BB_ROWS.has(row)) return {};
+    }
+    // Always straddle center ravine (e = top row, f = bottom row) so the two rows never short
+    const map = {};
+    for (let i = 0; i < INMP441_TOP_PINS.length; i++) {
+      map[`inmp441:${INMP441_TOP_PINS[i]}`] = `bb:c${col + i}_e`;
+    }
+    for (let i = 0; i < INMP441_BOT_PINS.length; i++) {
+      map[`inmp441:${INMP441_BOT_PINS[i]}`] = `bb:c${col + i}_f`;
+    }
+    return map;
+  }
+
+  return {};
+}
+
+/* ============================================================================
+ * 2c. Pure 90-Degree Orthogonal (Manhattan) Wire Router
+ * ========================================================================== */
+
+function simplifyOrthogonalPoints(rawPts) {
+  const dedup = [];
+  for (let i = 0; i < rawPts.length; i++) {
+    const pt = rawPts[i];
+    const prev = dedup[dedup.length - 1];
+    if (!prev || prev.x !== pt.x || prev.y !== pt.y) {
+      dedup.push({ x: pt.x, y: pt.y });
+    }
+  }
+  if (dedup.length <= 2) return dedup;
+
+  const out = [dedup[0]];
+  for (let i = 1; i < dedup.length; i++) {
+    const curr = dedup[i];
+    while (out.length >= 2) {
+      const a = out[out.length - 2];
+      const b = out[out.length - 1];
+      if ((a.x === b.x && b.x === curr.x) || (a.y === b.y && b.y === curr.y)) {
+        out.pop();
+      } else {
+        break;
+      }
+    }
+    const last = out[out.length - 1];
+    if (!last || last.x !== curr.x || last.y !== curr.y) {
+      out.push(curr);
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure 90-degree orthogonal (Manhattan) wire router.
+ * Every consecutive segment in the returned polyline is strictly horizontal (`a.y === b.y`)
+ * or strictly vertical (`a.x === b.x`).
+ *
+ * @param {{ x: number, y: number }} p0
+ * @param {Array<{ x: number, y: number }>} [waypoints]
+ * @param {{ x: number, y: number }} p1
+ * @param {number} [laneIndex=0]
+ * @returns {Array<{ x: number, y: number }>}
+ */
+export function buildOrthogonalWirePoints(p0, waypoints, p1, laneIndex = 0) {
+  if (!p0 || !p1) return [];
+  const start = { x: Number(p0.x) || 0, y: Number(p0.y) || 0 };
+  const end = { x: Number(p1.x) || 0, y: Number(p1.y) || 0 };
+
+  const validWaypoints = Array.isArray(waypoints)
+    ? waypoints
+        .filter((w) => w && Number.isFinite(Number(w.x)) && Number.isFinite(Number(w.y)))
+        .map((w) => ({ x: Number(w.x), y: Number(w.y) }))
+    : [];
+
+  if (validWaypoints.length === 0) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    if (dx === 0 && dy === 0) {
+      return [start, end];
+    }
+    if (dx === 0 || dy === 0) {
+      return [start, end];
+    }
+
+    const idx = Math.trunc(Number(laneIndex) || 0);
+    const laneSlot = ((idx % 9) + 9) % 9;
+    const rawOffset = (laneSlot - 4) * 7;
+
+    if (Math.abs(dy) >= Math.abs(dx)) {
+      // Predominantly vertical: 2-bend Z-route with horizontal trunk at midY
+      const halfSpan = Math.abs(dy) / 2;
+      if (halfSpan <= 6) {
+        return simplifyOrthogonalPoints([start, { x: end.x, y: start.y }, end]);
+      }
+      const maxShift = halfSpan - 4;
+      const clampedOffset = Math.max(-maxShift, Math.min(maxShift, rawOffset));
+      const midY = (start.y + end.y) / 2 + clampedOffset;
+      return simplifyOrthogonalPoints([
+        start,
+        { x: start.x, y: midY },
+        { x: end.x, y: midY },
+        end,
+      ]);
+    }
+
+    // Predominantly horizontal: 2-bend Z-route with vertical trunk at midX
+    const halfSpan = Math.abs(dx) / 2;
+    if (halfSpan <= 6) {
+      return simplifyOrthogonalPoints([start, { x: end.x, y: start.y }, end]);
+    }
+    const maxShift = halfSpan - 4;
+    const clampedOffset = Math.max(-maxShift, Math.min(maxShift, rawOffset));
+    const midX = (start.x + end.x) / 2 + clampedOffset;
+    return simplifyOrthogonalPoints([
+      start,
+      { x: midX, y: start.y },
+      { x: midX, y: end.y },
+      end,
+    ]);
+  }
+
+  // With user waypoints: connect consecutive anchor pairs via orthogonal L-bends
+  const anchors = [start, ...validWaypoints, end];
+  const raw = [anchors[0]];
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a = anchors[i];
+    const b = anchors[i + 1];
+    if (a.x !== b.x && a.y !== b.y) {
+      raw.push({ x: b.x, y: a.y });
+    }
+    raw.push(b);
+  }
+  const simplified = simplifyOrthogonalPoints(raw);
+  return simplified.length >= 2 ? simplified : [start, end];
+}
+
+/* ============================================================================
  * 3. Built-in Wiring Presets
  * ========================================================================== */
 
+const AUDIO_DUPLEX_MOUNTS = Object.freeze({
+  inmp441: Object.freeze({ col: 14, row: 'e' }),
+  max98357a: Object.freeze({ col: 36, row: 'f' }),
+});
+
 const AUDIO_DUPLEX_JA_WIRES = [
-  // Common GND Rail (bottom negative rail) — removing either PSU GND or JA11 GND breaks Common GND
-  { id: 'w_psu_gnd',       from: 'psu_5v:GND',       to: 'bb:bot_neg_2',     color: '#1f2937' },
-  { id: 'w_ja_common_gnd', from: 'basys3_ja:JA11',   to: 'bb:bot_neg_8',     color: '#1f2937' },
-  { id: 'w_mic_gnd',       from: 'inmp441:GND',      to: 'bb:bot_neg_20',    color: '#1f2937' },
-  { id: 'w_amp_gnd',       from: 'max98357a:GND',    to: 'bb:bot_neg_36',    color: '#1f2937' },
+  // INMP441 mounted on c14..16 (row e = SCK, WS, LR; row f = VDD, GND, SD)
+  { id: 'w_mic_sck',       from: 'basys3_ja:JA1',    to: 'bb:c14_b',         color: '#eab308' },
+  { id: 'w_mic_ws',        from: 'basys3_ja:JA2',    to: 'bb:c15_b',         color: '#f97316' },
+  { id: 'w_mic_sd',        from: 'basys3_ja:JA3',    to: 'bb:c16_i',         color: '#22c55e' },
+  { id: 'w_mic_lr',        from: 'basys3_ja:JA4',    to: 'bb:c16_b',         color: '#3b82f6' },
+  { id: 'w_mic_gnd',       from: 'basys3_ja:JA5',    to: 'bb:c15_i',         color: '#1f2937' },
+  { id: 'w_mic_vdd',       from: 'basys3_ja:JA6',    to: 'bb:c14_i',         color: '#ef4444' },
 
-  // Dedicated 5V Rail (bottom positive rail) for MAX98357A Class-D Amp
-  { id: 'w_psu_5v',        from: 'psu_5v:V5',        to: 'bb:bot_pos_2',     color: '#ef4444' },
-  { id: 'w_amp_vin',       from: 'bb:bot_pos_36',    to: 'max98357a:VIN',    color: '#ef4444' },
+  // MAX98357A mounted on c36..42 row f (LRC=36, BCLK=37, DIN=38, GAIN=39, SD=40, GND=41, VIN=42)
+  { id: 'w_amp_bclk',      from: 'basys3_ja:JA7',    to: 'bb:c37_h',         color: '#eab308' },
+  { id: 'w_amp_lrc',       from: 'basys3_ja:JA8',    to: 'bb:c36_h',         color: '#f97316' },
+  { id: 'w_amp_din',       from: 'basys3_ja:JA9',    to: 'bb:c38_h',         color: '#a855f7' },
+  { id: 'w_amp_sd',        from: 'basys3_ja:JA10',   to: 'bb:c40_h',         color: '#3b82f6' },
 
-  // INMP441 3.3V Power from Basys 3 Pmod JA6
-  { id: 'w_mic_vdd',       from: 'basys3_ja:JA6',    to: 'inmp441:VDD',      color: '#f97316' },
+  // Common GND & Dedicated 5V Rail (bottom rails) — removing w_ja_common_gnd breaks Common GND
+  { id: 'w_ja_common_gnd', from: 'basys3_ja:JA11',   to: 'bb:bot_neg_5',     color: '#1f2937' },
+  { id: 'w_psu_v5',        from: 'psu_5v:V5',        to: 'bb:bot_pos_46',    color: '#ef4444' },
+  { id: 'w_psu_gnd',       from: 'psu_5v:GND',       to: 'bb:bot_neg_46',    color: '#1f2937' },
+  { id: 'w_amp_vin',       from: 'bb:c42_j',         to: 'bb:bot_pos_35',    color: '#ef4444' },
+  { id: 'w_amp_gnd',       from: 'bb:c41_j',         to: 'bb:bot_neg_34',    color: '#1f2937' },
 
-  // INMP441 I2S Mic Signals (JA1..JA4)
-  { id: 'w_mic_sck',       from: 'basys3_ja:JA1',    to: 'inmp441:SCK',      color: '#eab308' },
-  { id: 'w_mic_ws',        from: 'basys3_ja:JA2',    to: 'inmp441:WS',       color: '#22c55e' },
-  { id: 'w_mic_sd',        from: 'inmp441:SD',       to: 'basys3_ja:JA3',    color: '#3b82f6' },
-  { id: 'w_mic_lr',        from: 'basys3_ja:JA4',    to: 'inmp441:LR',       color: '#a855f7' },
-
-  // MAX98357A I2S Amp Signals (JA7..JA10)
-  { id: 'w_amp_bclk',      from: 'basys3_ja:JA7',    to: 'max98357a:BCLK',   color: '#eab308' },
-  { id: 'w_amp_lrc',       from: 'basys3_ja:JA8',    to: 'max98357a:LRC',    color: '#22c55e' },
-  { id: 'w_amp_din',       from: 'basys3_ja:JA9',    to: 'max98357a:DIN',    color: '#3b82f6' },
-  { id: 'w_amp_sd',        from: 'basys3_ja:JA10',   to: 'max98357a:SD',     color: '#a855f7' },
-
-  // Speaker 8Ω Bridge-Tied Load (differential H-bridge — never tie to GND)
+  // Speaker 8Ω Bridge-Tied Load (top screw terminals — never tie to GND)
   { id: 'w_spk_pos',       from: 'max98357a:SPK_P',  to: 'speaker_8ohm:POS', color: '#ef4444' },
   { id: 'w_spk_neg',       from: 'max98357a:SPK_N',  to: 'speaker_8ohm:NEG', color: '#e2e8f0' },
 ];
@@ -299,12 +510,23 @@ function cloneWires(list) {
   }));
 }
 
+function cloneMounts(mountsObj) {
+  const out = {};
+  if (!mountsObj || typeof mountsObj !== 'object') return out;
+  for (const [compId, spec] of Object.entries(mountsObj)) {
+    if (spec && typeof spec === 'object') {
+      out[compId] = { col: spec.col, row: spec.row };
+    }
+  }
+  return out;
+}
+
 /**
  * Returns a fresh preset circuit definition.
  * Supported IDs: 'empty' | 'audio_duplex_ja' | 'voicebridge_full'
  *
  * @param {string} presetId
- * @returns {{ id: string, label: string, wires: Array<object>, psuEnabled: boolean }}
+ * @returns {{ id: string, label: string, mounts: Record<string, {col: number, row: string}>, wires: Array<object>, psuEnabled: boolean }}
  */
 export function getBreadboardPreset(presetId) {
   switch (presetId) {
@@ -313,6 +535,7 @@ export function getBreadboardPreset(presetId) {
         id: 'empty',
         label: 'Empty Breadboard',
         psuEnabled: true,
+        mounts: {},
         wires: [],
       };
     case 'audio_duplex_ja':
@@ -320,6 +543,7 @@ export function getBreadboardPreset(presetId) {
         id: 'audio_duplex_ja',
         label: 'VoiceBridge I2S Audio Duplex (Pmod JA + 5V PSU)',
         psuEnabled: true,
+        mounts: cloneMounts(AUDIO_DUPLEX_MOUNTS),
         wires: cloneWires(AUDIO_DUPLEX_JA_WIRES),
       };
     case 'voicebridge_full':
@@ -327,6 +551,7 @@ export function getBreadboardPreset(presetId) {
         id: 'voicebridge_full',
         label: 'VoiceBridge Full Kit (Audio JA + LCD1602 JB)',
         psuEnabled: true,
+        mounts: cloneMounts(AUDIO_DUPLEX_MOUNTS),
         wires: cloneWires([...AUDIO_DUPLEX_JA_WIRES, ...LCD1602_JB_WIRES]),
       };
     default:
@@ -334,6 +559,7 @@ export function getBreadboardPreset(presetId) {
         id: 'empty',
         label: 'Empty Breadboard',
         psuEnabled: true,
+        mounts: {},
         wires: [],
       };
   }
@@ -469,21 +695,122 @@ const RAIL_BASYS_3V3 = 'rail:BASYS_3V3';
 const RAIL_PSU_5V    = 'rail:PSU_5V';
 const RAIL_PSU_GND   = 'rail:PSU_GND';
 
+function clamp01(val, fallback = 0.8) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return n < 0 ? 0 : (n > 1 ? 1 : n);
+}
+
 export class BreadboardCircuit {
   /**
-   * @param {{ preset?: string, wires?: Array<object>, psuEnabled?: boolean }} [options]
+   * @param {{ preset?: string, wires?: Array<object>, mounts?: Record<string, object>, psuEnabled?: boolean, lcdBacklightJumper?: boolean, lcdContrast?: number, routingMode?: string }} [options]
    */
   constructor(options = {}) {
     this.wires = [];
+    this.mounts = {};
     this.psuEnabled = options.psuEnabled !== undefined ? Boolean(options.psuEnabled) : true;
+    this.lcdBacklightJumper = options.lcdBacklightJumper !== undefined ? Boolean(options.lcdBacklightJumper) : true;
+    this.lcdContrast = options.lcdContrast !== undefined ? clamp01(options.lcdContrast, 0.8) : 0.8;
+    this.routingMode = (options.routingMode === 'free' || options.routingMode === 'orthogonal')
+      ? options.routingMode
+      : 'orthogonal';
     this._nextWireSeq = 1;
 
     if (options.preset) {
       this.loadPreset(options.preset);
-    } else if (Array.isArray(options.wires)) {
-      for (const w of options.wires) {
-        this.addWire(w);
+    } else {
+      if (options.mounts && typeof options.mounts === 'object') {
+        for (const [compId, spec] of Object.entries(options.mounts)) {
+          this.mountComponent(compId, spec);
+        }
       }
+      if (Array.isArray(options.wires)) {
+        for (const w of options.wires) {
+          this.addWire(w);
+        }
+      }
+    }
+  }
+
+  /**
+   * Mounts a breakout board onto breadboard holes.
+   * Validates via `computeMountedPinHoles`; deletes mount and returns `null` if invalid/out of bounds.
+   *
+   * @param {string} componentId
+   * @param {{ col: number, row?: string }|null|undefined} mountSpec
+   * @returns {Record<string, string>|null}
+   */
+  mountComponent(componentId, mountSpec) {
+    const holeMap = computeMountedPinHoles(componentId, mountSpec);
+    if (Object.keys(holeMap).length === 0) {
+      delete this.mounts[componentId];
+      return null;
+    }
+    const normalizedCol = Number(mountSpec.col);
+    const normalizedRow = componentId === 'inmp441'
+      ? 'e'
+      : String(mountSpec.row).trim().toLowerCase();
+    this.mounts[componentId] = { col: normalizedCol, row: normalizedRow };
+    return holeMap;
+  }
+
+  /**
+   * Unmounts a breakout board from the breadboard.
+   * @param {string} componentId
+   */
+  unmountComponent(componentId) {
+    delete this.mounts[componentId];
+  }
+
+  /**
+   * Returns `{ [pinEndpoint]: holeId }` for a single mounted component (or `{}` if unmounted).
+   * @param {string} componentId
+   * @returns {Record<string, string>}
+   */
+  getMountedPinHoles(componentId) {
+    return computeMountedPinHoles(componentId, this.mounts[componentId]);
+  }
+
+  /**
+   * Returns merged `{ [pinEndpoint]: holeId }` for all mounted components.
+   * @returns {Record<string, string>}
+   */
+  getAllMountedPinHoles() {
+    const merged = {};
+    for (const [compId, spec] of Object.entries(this.mounts)) {
+      const map = computeMountedPinHoles(compId, spec);
+      for (const [pinEp, holeId] of Object.entries(map)) {
+        merged[pinEp] = holeId;
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Enables or disables the physical LCD1602 I2C backpack backlight jumper.
+   * @param {boolean} enabled
+   */
+  setLcdBacklightJumper(enabled) {
+    this.lcdBacklightJumper = Boolean(enabled);
+  }
+
+  /**
+   * Sets LCD1602 contrast trimmer value clamped to `[0, 1]`.
+   * @param {number} val
+   */
+  setLcdContrast(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return;
+    this.lcdContrast = n < 0 ? 0 : (n > 1 ? 1 : n);
+  }
+
+  /**
+   * Sets wire routing mode (`'orthogonal'` or `'free'`).
+   * @param {'orthogonal'|'free'} mode
+   */
+  setRoutingMode(mode) {
+    if (mode === 'orthogonal' || mode === 'free') {
+      this.routingMode = mode;
     }
   }
 
@@ -571,7 +898,13 @@ export class BreadboardCircuit {
   loadPreset(presetId) {
     const preset = getBreadboardPreset(presetId);
     this.wires = [];
+    this.mounts = {};
     this.psuEnabled = Boolean(preset.psuEnabled);
+    if (preset.mounts && typeof preset.mounts === 'object') {
+      for (const [compId, spec] of Object.entries(preset.mounts)) {
+        this.mountComponent(compId, spec);
+      }
+    }
     for (const w of preset.wires) {
       this.addWire(w);
     }
@@ -585,6 +918,10 @@ export class BreadboardCircuit {
     return {
       version: 1,
       psuEnabled: this.psuEnabled,
+      mounts: cloneMounts(this.mounts),
+      lcdBacklightJumper: this.lcdBacklightJumper,
+      lcdContrast: this.lcdContrast,
+      routingMode: this.routingMode,
       wires: cloneWires(this.wires),
     };
   }
@@ -595,12 +932,26 @@ export class BreadboardCircuit {
    */
   deserialize(obj) {
     this.wires = [];
+    this.mounts = {};
     this._nextWireSeq = 1;
     if (!obj || typeof obj !== 'object') {
       this.psuEnabled = true;
+      this.lcdBacklightJumper = true;
+      this.lcdContrast = 0.8;
+      this.routingMode = 'orthogonal';
       return this.solve();
     }
     this.psuEnabled = obj.psuEnabled !== undefined ? Boolean(obj.psuEnabled) : true;
+    this.lcdBacklightJumper = obj.lcdBacklightJumper !== undefined ? Boolean(obj.lcdBacklightJumper) : true;
+    this.lcdContrast = obj.lcdContrast !== undefined ? clamp01(obj.lcdContrast, 0.8) : 0.8;
+    this.routingMode = (obj.routingMode === 'free' || obj.routingMode === 'orthogonal')
+      ? obj.routingMode
+      : 'orthogonal';
+    if (obj.mounts && typeof obj.mounts === 'object') {
+      for (const [compId, spec] of Object.entries(obj.mounts)) {
+        this.mountComponent(compId, spec);
+      }
+    }
     if (Array.isArray(obj.wires)) {
       for (const w of obj.wires) {
         if (w && typeof w.from === 'string' && typeof w.to === 'string') {
@@ -637,6 +988,16 @@ export class BreadboardCircuit {
       for (const pin of comp.pins) {
         uf.add(pin.id);
       }
+    }
+
+    // 1b. Connect physically mounted breakout pins to their breadboard copper strips
+    const mountedPinHoles = this.getAllMountedPinHoles();
+    for (const [pinEndpoint, holeId] of Object.entries(mountedPinHoles)) {
+      const stripId = getBreadboardStripId(holeId);
+      if (!stripId) continue;
+      uf.union(pinEndpoint, stripId);
+      uf.union(holeId, stripId);
+      addGraphEdge(adj, pinEndpoint, stripId, null);
     }
 
     // 2. Connect jumper wires & breadboard internal copper strips
@@ -1069,6 +1430,11 @@ export class BreadboardCircuit {
         },
       },
       wireCount: this.wires.length,
+      mounts: cloneMounts(this.mounts),
+      mountedPinHoles,
+      lcdBacklightJumper: this.lcdBacklightJumper,
+      lcdContrast: this.lcdContrast,
+      routingMode: this.routingMode,
     };
   }
 }
@@ -1705,6 +2071,8 @@ export class BreadboardDeviceRuntime {
       psuCurrentMa: Math.round(psuCurrentMa * 10) / 10,
       lcdLines: this._lcdPowered ? this.lcd.getLines() : BLANK_LCD_LINES.slice(),
       lcdFrames: this.lcd.frameCount,
+      lcdBacklight: Boolean(this.circuit.lcdBacklightJumper && this._lcdPowered),
+      lcdContrast: this.circuit.lcdContrast,
     };
   }
 }

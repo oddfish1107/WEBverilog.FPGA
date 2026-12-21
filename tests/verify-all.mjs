@@ -1128,6 +1128,100 @@ await test('19. Tinkercad Virtual Breadboard, 7-Rule ERC & Cycle-Exact Full-Dupl
   );
 });
 
+// 20. v2025.9.0 Unified Basys 3 + Snap-to-Breadboard + 90-Deg Orthogonal Routing + Black I2C Backpack + Zero-Blur 60FPS + Reset HW Layout
+await test('20. Patch v2025.9.0 (Snap-to-Breadboard, 90-Deg Orthogonal Wires, PCF8574 Backpack, Zero-Blur SVG & Reset HW Layout)', async () => {
+  const {
+    BB_COMPONENTS,
+    BreadboardCircuit,
+    BreadboardDeviceRuntime,
+    computeMountedPinHoles,
+    buildOrthogonalWirePoints,
+  } = await import('../public/js/hardware/breadboard-engine.js');
+  const {
+    VBB_BB_COL_PITCH,
+    VBB_BB_RAVINE_GAP,
+    VBB_COMPONENT_PIN_OFFSETS,
+  } = await import('../public/js/hardware/breadboard-components-svg.js');
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+  const { VirtualBasys3Board } = await import('../public/js/hardware/basys3-board-ui.js');
+
+  // 20a. Realistic pin ordering & exact 2.54mm (12-unit) breadboard pitch alignment
+  assert.equal(VBB_BB_COL_PITCH, 12);
+  assert.equal(VBB_BB_RAVINE_GAP, 24);
+  const ampPinNames = BB_COMPONENTS.max98357a.pins.slice(0, 7).map((p) => p.name);
+  assert.deepEqual(ampPinNames, ['LRC', 'BCLK', 'DIN', 'GAIN', 'SD', 'GND', 'VIN']);
+  const ampOffsets = VBB_COMPONENT_PIN_OFFSETS.max98357a;
+  for (let i = 1; i < 7; i++) {
+    const prev = ampOffsets[`max98357a:${ampPinNames[i - 1]}`];
+    const curr = ampOffsets[`max98357a:${ampPinNames[i]}`];
+    assert.equal(curr.x - prev.x, VBB_BB_COL_PITCH, 'MAX98357A header pins must match exact 12-unit breadboard column pitch');
+    assert.equal(curr.y, prev.y, 'MAX98357A header pins must share horizontal row');
+  }
+  const micOff = VBB_COMPONENT_PIN_OFFSETS.inmp441;
+  assert.equal(micOff['inmp441:VDD'].y - micOff['inmp441:SCK'].y, VBB_BB_RAVINE_GAP, 'INMP441 rows must match exact 24-unit ravine gap');
+  assert.equal(Object.keys(VBB_COMPONENT_PIN_OFFSETS.basys3_board).length, 36, 'Unified Basys 3 board must expose all 36 JA/JB/JC pins');
+
+  // 20b. Snap-to-breadboard mounting & unmounting electrical continuity
+  const holesAmp = computeMountedPinHoles('max98357a', { col: 36, row: 'f' });
+  assert.equal(holesAmp['max98357a:LRC'], 'bb:c36_f');
+  assert.equal(holesAmp['max98357a:VIN'], 'bb:c42_f');
+  const holesMic = computeMountedPinHoles('inmp441', { col: 14, row: 'e' });
+  assert.equal(holesMic['inmp441:SCK'], 'bb:c14_e');
+  assert.equal(holesMic['inmp441:SD'], 'bb:c16_f');
+
+  const c = new BreadboardCircuit();
+  c.loadPreset('voicebridge_full');
+  assert.equal(c.solve().devices.max98357a.ok, true);
+  c.unmountComponent('max98357a');
+  assert.equal(c.solve().devices.max98357a.ok, false, 'Unmounting MAX98357A from breadboard must disconnect it');
+  c.mountComponent('max98357a', { col: 36, row: 'f' });
+  assert.equal(c.solve().devices.max98357a.ok, true, 'Remounting MAX98357A onto c36..42_f must restore continuity');
+
+  // 20c. PCF8574 LCD backlight jumper & contrast persistence
+  c.setLcdBacklightJumper(false);
+  c.setLcdContrast(0.45);
+  const rt = new BreadboardDeviceRuntime(c);
+  assert.equal(rt.getTelemetry().lcdBacklight, false, 'Removing backlight jumper must turn off LCD backlight');
+  assert.equal(rt.getTelemetry().lcdContrast, 0.45);
+  const restored = new BreadboardCircuit();
+  restored.deserialize(c.serialize());
+  assert.equal(restored.lcdBacklightJumper, false);
+  assert.equal(restored.lcdContrast, 0.45);
+  assert.deepEqual(restored.mounts.max98357a, { col: 36, row: 'f' });
+
+  // 20d. Strictly 90-degree orthogonal wire routing
+  for (let lane = 0; lane < 9; lane++) {
+    const pts = buildOrthogonalWirePoints({ x: 40, y: 120 }, [], { x: 460, y: 510 }, lane);
+    assert.ok(pts.length >= 3, 'Orthogonal wire must have corner vertices');
+    for (let i = 1; i < pts.length; i++) {
+      const dx = Math.abs(pts[i].x - pts[i - 1].x);
+      const dy = Math.abs(pts[i].y - pts[i - 1].y);
+      assert.ok(dx < 1e-6 || dy < 1e-6, `Segment ${i} is not 90-deg orthogonal: dx=${dx}, dy=${dy}`);
+    }
+  }
+
+  // 20e. Zero SVG Gaussian blur filters in zero-lag 60FPS breadboard modules
+  for (const rel of ['public/js/hardware/breadboard-components-svg.js', 'public/js/hardware/virtual-breadboard-ui.js']) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(/feDropShadow|feGaussianBlur|<filter\b|drop-shadow\(/i.test(src), false, `${rel} must contain zero blur/filter overhead`);
+  }
+
+  // 20f. Headless Studio & Hardware Manager Reset Layout contracts
+  const studio = new VirtualBreadboardStudio(null);
+  studio.applyPreset('voicebridge_full');
+  assert.equal(studio.getCircuitState().routingMode, 'orthogonal');
+  studio.setRoutingMode('free');
+  assert.equal(studio.getCircuitState().routingMode, 'free');
+  studio.setRoutingMode('orthogonal');
+  studio.resetLayout();
+  studio.destroy();
+
+  const board = new VirtualBasys3Board(null);
+  board.setPmodLabView('both');
+  board.resetHardwareLayout();
+  assert.equal(board.pmodLabView, 'breadboard', 'resetHardwareLayout must restore Unified Basys 3 + Breadboard view');
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');
