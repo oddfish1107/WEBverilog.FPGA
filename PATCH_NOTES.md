@@ -4,6 +4,33 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.8.0 - 2026-12-22 (Tinkercad-Style Virtual Breadboard & Pin Wiring Lab, ERC Kiem Tra Dau Day Thoi Gian Thuc, Mo Phong INMP441 / MAX98357A / Loa 8 Ohm / Nguon 5V / LCD1602 Chinh Xac Tung Chu Ky & Demo #13 Basys 3 Full-Duplex Audio)
+
+### Tinh nang & Nang cap lon
+- **Engine Netlist Breadboard 830 lo, Kiem tra quy tac dien (ERC) & Mo phong thiet bi I2S/I2C theo chu ky that (`public/js/hardware/breadboard-engine.js`):**
+  - Mo hinh hoa cau truc thanh dong noi bo chuan Breadboard MB-102 830 lo (thanh nguon `+/-` tren/duoi 50 lo lien tuc, 63 cot chia 2 nua `a-e` va `f-j` cach nhau qua ranh giua) cung thuat toan giai mach Union-Find va truy vet day loi theo BFS.
+  - **7 quy tac kiem tra dau day thoi gian thuc (ERC):**
+    - `ERR_SHORT_CIRCUIT`: Ngan mach truc tiep `5V <-> GND`, `3.3V <-> GND`, hoac `5V <-> 3.3V`.
+    - `ERR_AMP_ON_PMOD_3V3`: Canh bao nguy hiem khi cap nguon `MAX98357A VIN` tu chan `3.3V` cua Pmod Basys 3 (dong dinh 640 mA lam sap nguon USB / reset FPGA) — bat buoc dung nguon `5V` ngoai.
+    - `ERR_NO_COMMON_GND`: Phat hien thieu day **Mass chung (Common GND)** giua `Basys 3 GND` va `5V PSU GND`.
+    - `ERR_SPEAKER_TO_GND`: Phat hien chan `Loa+` hoac `Loa-` (mach cau Class-D BTL cua MAX98357A) bi noi xuong GND gay chay IC.
+    - `WARN_I2S_SWAP`: Phat hien cam lon chan xung `SCK` va `WS` tren INMP441.
+    - `WARN_AMP_SHUTDOWN` & `WARN_UNPOWERED`: Canh bao chan `SD` dang tat am hoac module chua du nguon.
+  - **Mo phong thiet bi ngoai vi theo canh xung that (`BreadboardDeviceRuntime`):**
+    - **INMP441 MEMS I2S Microphone**: Giai ma dung giao thuc Philips I2S 24-bit trong khung 32-bit (tre 1 xung SCK sau canh WS), chon kenh trai/phai theo chan `L/R` (`JA4`), ho tro nguon am `Voice Burst`, `Sine 440 Hz / 1 kHz`, **Micro that trinh duyet (Web Audio)**, va **tai file `.wav`/`.mp3`**.
+    - **MAX98357A Class-D Amplifier + Loa 8 Ohm 3W + Nguon 5V Lab PSU**: Giai ma I2S 24-bit theo dung canh len `BCLK`, tinh dong tieu thu thuc te (mA) theo cong suat loa, va phat am thanh truc tiep ra loa may tinh qua Web Audio API.
+    - **LCD1602 I2C (PCF8574 @ 0x27)**: Giai ma I2C tung bit tu cac chan `SDA`/`SCL` cam tren Breadboard va hien thi noi dung 16x2 ky tu truc tiep tren module ao.
+- **Phong thi nghiem Cam Day Breadboard phong cach Tinkercad (`public/js/hardware/virtual-breadboard-ui.js`):**
+  - Khoi dong mac dinh o trang thai **Breadboard trong** de nguoi dung tu bam tung chan cam day tu Pmod `JA`/`JB`/`JC` qua Breadboard toi `INMP441`, `MAX98357A`, `Loa 8 Ohm`, `Nguon 5V` va `LCD1602 I2C`.
+  - Ho tro re chuot sang xanh la toan bo thanh dong noi nhau (giong het Tinkercad), tao diem uon day (waypoints) tren nen, 8 mau day jumper, keo tha sap xep vi tri module, `Undo (Ctrl+Z)`, `Delete / Chuot phai` xoa day, phong to/thu nho bang con lan chuot, va tu dong luu so do day vao `localStorage`.
+  - Tich hop san 2 bo **Auto-Wire Preset** 1 bam: `Audio Song Cong (JA)` (17 day dung chuan so do Basys 3 + nguon 5V ngoai + Common GND) va `Full VoiceBridge (JA + JB LCD)` (21 day them LCD1602 I2C tren `JB`).
+- **Hook Pmod Cycle-Exact trong JIT Simulator & Demo #13 Full-Duplex Audio (`public/js/core/jit-sim-engine.js`, `public/js/examples/demo-projects.js`, `public/js/hardware/basys3-board-ui.js`, `public/js/ui/app-main.js`):**
+  - Bo sung `setPmodCycleCallback(cb)` trong `Basys3JitSimulator.stepCycles` kich hoat ngay khi bat ky chan `JA`/`JB`/`JC`/`JXADC` nao doi trang thai, dat do chinh xac tung chu ky 100 MHz cho I2S 3.125 MHz va I2C 100 kHz ma giu nguyen 0 overhead khi chua bat (toc do ALU JIT van dat > 1.0 MHz).
+  - Tich hop tab chuyen doi **`Breadboard Wiring Lab (Tinkercad)` / `Quick Pmod Tray` / `Split View`** ngay trong **Hardware Manager**.
+  - Bo sung **Demo #13 `basys3_audio_duplex`** (`basys3_mic_top`, `i2s_master`, `vu_meter`, `audio_uart_bridge`, `basys3_mic.xdc`, `tb_audio_duplex.v`): du an thu am thanh INMP441 song cong phat ra MAX98357A + cot den VU Meter 7-LED cho Micro (`LED0-6`) va Loa (`LED8-14`) + cau noi UART 2 Mbaud chuan theo tai lieu huong dan Basys 3 Audio.
+
+---
+
 ## v2025.7.0 - 2026-12-21 (Dot 4 Grand Finale: Bo Thong Dich Tcl Day Du, Cay Sources Phan Cap Instance Da Tang That, Mau Vivado wave_gen & VoiceBridge 2026 Starter, Bo Chon 5 Board Artix-7)
 
 ### Tinh nang & Nang cap lon

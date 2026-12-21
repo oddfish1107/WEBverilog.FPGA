@@ -164,7 +164,15 @@ export class VirtualBasys3Board {
     // Attached simulator & peripherals
     this.sim = null;
     this.synthesisResult = null;
-    this.peripherals = { vga: null, uart: null, pmod: null, debugStudio: null, virtualPmods: null };
+    this.peripherals = {
+      vga: null,
+      uart: null,
+      pmod: null,
+      debugStudio: null,
+      virtualPmods: null,
+      breadboard: null,
+    };
+    this.pmodLabView = 'breadboard';
 
     // Plug-and-play hardware connection state (Micro-USB unplugged & powered OFF by default)
     this.usbConnected = false;
@@ -237,8 +245,9 @@ export class VirtualBasys3Board {
     }));
     this.ilaCycleStamps = new Float64Array(ILA_CAPACITY);
 
-    // Mount element references for Hardware Debug Studio, Virtual PMOD Rack, and Agent 06 peripherals
+    // Mount element references for Hardware Debug Studio, Breadboard Lab, Virtual PMOD Rack, and Agent 06 peripherals
     this.debugStudioMount = null;
+    this.breadboardMount = null;
     this.virtualPmodMount = null;
     this.vgaMount = null;
     this.uartMount = null;
@@ -248,6 +257,7 @@ export class VirtualBasys3Board {
       uartMount: null,
       pmodMount: null,
       debugStudioMount: null,
+      breadboardMount: null,
       virtualPmodMount: null,
     };
 
@@ -311,6 +321,7 @@ export class VirtualBasys3Board {
     this._updateRibbonStatus();
     this._drawIlaCanvas();
     this.peripherals.debugStudio?.setSimulator?.(this.sim);
+    this.peripherals.breadboard?.attachSimulator?.(this.sim);
     this._syncDebugStudioConnection();
     this._emitStateChange();
   }
@@ -563,6 +574,7 @@ export class VirtualBasys3Board {
     this.peripherals.vga?.reset?.();
     this.peripherals.uart?.reset?.();
     this.peripherals.virtualPmods?.reset?.();
+    this.peripherals.breadboard?.reset?.();
 
     this._resetTelemetryCounters();
     this._clearIlaBuffer();
@@ -649,6 +661,7 @@ export class VirtualBasys3Board {
       uartMount: this.uartMount,
       pmodMount: this.pmodMount,
       debugStudioMount: this.debugStudioMount,
+      breadboardMount: this.breadboardMount,
       virtualPmodMount: this.virtualPmodMount,
     };
   }
@@ -771,6 +784,8 @@ export class VirtualBasys3Board {
       peripherals.debugStudio || peripherals.hardwareDebugStudio || this.peripherals.debugStudio;
     this.peripherals.virtualPmods =
       peripherals.virtualPmods || peripherals.virtualPmodRack || this.peripherals.virtualPmods;
+    this.peripherals.breadboard =
+      peripherals.breadboard || peripherals.breadboardStudio || this.peripherals.breadboard;
 
     if (this.peripherals.debugStudio) {
       if (this.sim) {
@@ -778,6 +793,41 @@ export class VirtualBasys3Board {
       }
       this._syncDebugStudioConnection();
     }
+    if (this.peripherals.breadboard && this.sim) {
+      this.peripherals.breadboard.attachSimulator?.(this.sim);
+    }
+  }
+
+  /**
+   * Switch the full-width Breadboard & Quick Pmod expansion view.
+   * @param {'breadboard'|'quick'|'both'} [mode='breadboard']
+   */
+  setPmodLabView(mode = 'breadboard') {
+    const normalized = mode === 'quick' || mode === 'both' ? mode : 'breadboard';
+    this.pmodLabView = normalized;
+
+    const showBreadboard = normalized === 'breadboard' || normalized === 'both';
+    const showQuick = normalized === 'quick' || normalized === 'both';
+
+    if (this.dom.breadboardTabPanel) {
+      this.dom.breadboardTabPanel.hidden = !showBreadboard;
+    }
+    if (this.dom.quickPmodTabPanel) {
+      this.dom.quickPmodTabPanel.hidden = !showQuick;
+    }
+
+    const tabs = [
+      [this.dom.pmodTabBreadboardBtn, normalized === 'breadboard'],
+      [this.dom.pmodTabQuickBtn, normalized === 'quick'],
+      [this.dom.pmodTabBothBtn, normalized === 'both'],
+    ];
+    for (const [btn, active] of tabs) {
+      if (!btn) continue;
+      btn.classList.toggle('is-active', active);
+      btn.classList.toggle('vb3-btn-run', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    return this.pmodLabView;
   }
 
   /**
@@ -993,7 +1043,7 @@ export class VirtualBasys3Board {
     // 3. Built-in Virtual ILA Live Logic Analyzer Strip
     root.appendChild(this._buildIlaStrip());
 
-    // 4. Integrated Live Peripheral Expansion Dock (Debug Studio, Virtual PMOD Rack & Agent 06 Mounts)
+    // 4. Integrated Live Peripheral Expansion Dock (Debug Studio, Breadboard & Quick PMOD Switcher, Agent 06 Mounts)
     const dock = document.createElement('div');
     dock.className = 'vb3-expansion-dock';
 
@@ -1002,10 +1052,103 @@ export class VirtualBasys3Board {
     debugStudioMount.className = 'vb3-peripheral-mount vb3-peripheral-mount-wide';
     debugStudioMount.style.gridColumn = '1 / -1';
 
+    // Full-width Tinkercad Breadboard & Quick Pmod Switcher Section
+    const pmodSwitcher = document.createElement('section');
+    pmodSwitcher.id = 'vb3-pmod-switcher';
+    pmodSwitcher.className = 'vb3-ila-panel vb3-pmod-switcher';
+    pmodSwitcher.style.gridColumn = '1 / -1';
+
+    const pmodSwitcherHeader = document.createElement('div');
+    pmodSwitcherHeader.className = 'vb3-ila-header vb3-pmod-switcher-header';
+
+    const pmodSwitcherTitle = document.createElement('div');
+    pmodSwitcherTitle.className = 'vb3-ila-title';
+    const pmodTitleText = document.createElement('span');
+    pmodTitleText.textContent = 'External Breadboard & PMOD Hardware Lab';
+    const pmodTitleBadge = document.createElement('span');
+    pmodTitleBadge.className = 'vb3-ila-badge';
+    pmodTitleBadge.textContent = 'JA • JB • JC • JXADC';
+    pmodSwitcherTitle.append(pmodTitleText, pmodTitleBadge);
+
+    const pmodTabBar = document.createElement('div');
+    pmodTabBar.className = 'vb3-btn-group vb3-pmod-tab-bar';
+    pmodTabBar.setAttribute('role', 'tablist');
+    pmodTabBar.setAttribute('aria-label', 'Breadboard and Quick Pmod Lab Mode');
+
+    const pmodTabBreadboardBtn = document.createElement('button');
+    pmodTabBreadboardBtn.type = 'button';
+    pmodTabBreadboardBtn.id = 'vb3-pmod-tab-breadboard';
+    pmodTabBreadboardBtn.className = 'vb3-btn vb3-btn-run is-active';
+    pmodTabBreadboardBtn.dataset.pmodView = 'breadboard';
+    pmodTabBreadboardBtn.setAttribute('role', 'tab');
+    pmodTabBreadboardBtn.setAttribute('aria-controls', 'vb3-tab-breadboard');
+    pmodTabBreadboardBtn.setAttribute('aria-selected', 'true');
+    pmodTabBreadboardBtn.textContent = 'Breadboard & Pin Wiring Lab (Tinkercad Mode)';
+
+    const pmodTabQuickBtn = document.createElement('button');
+    pmodTabQuickBtn.type = 'button';
+    pmodTabQuickBtn.id = 'vb3-pmod-tab-quick';
+    pmodTabQuickBtn.className = 'vb3-btn';
+    pmodTabQuickBtn.dataset.pmodView = 'quick';
+    pmodTabQuickBtn.setAttribute('role', 'tab');
+    pmodTabQuickBtn.setAttribute('aria-controls', 'vb3-tab-quick-pmods');
+    pmodTabQuickBtn.setAttribute('aria-selected', 'false');
+    pmodTabQuickBtn.textContent = 'Quick Pmod Rack (LCD1602 / I2S / Keypad / OLED)';
+
+    const pmodTabBothBtn = document.createElement('button');
+    pmodTabBothBtn.type = 'button';
+    pmodTabBothBtn.id = 'vb3-pmod-tab-both';
+    pmodTabBothBtn.className = 'vb3-btn';
+    pmodTabBothBtn.dataset.pmodView = 'both';
+    pmodTabBothBtn.setAttribute('role', 'tab');
+    pmodTabBothBtn.setAttribute('aria-selected', 'false');
+    pmodTabBothBtn.textContent = 'Split / Both';
+
+    pmodTabBar.append(pmodTabBreadboardBtn, pmodTabQuickBtn, pmodTabBothBtn);
+    pmodSwitcherHeader.append(pmodSwitcherTitle, pmodTabBar);
+
+    const pmodSwitcherBody = document.createElement('div');
+    pmodSwitcherBody.className = 'vb3-pmod-switcher-body';
+    pmodSwitcherBody.style.display = 'flex';
+    pmodSwitcherBody.style.flexDirection = 'column';
+    pmodSwitcherBody.style.gap = '10px';
+    pmodSwitcherBody.style.padding = '8px';
+    pmodSwitcherBody.style.background = 'var(--vb3-bg)';
+
+    const breadboardTabPanel = document.createElement('div');
+    breadboardTabPanel.id = 'vb3-tab-breadboard';
+    breadboardTabPanel.className = 'vb3-pmod-tab-panel';
+    breadboardTabPanel.setAttribute('role', 'tabpanel');
+    breadboardTabPanel.setAttribute('aria-labelledby', 'vb3-pmod-tab-breadboard');
+
+    const breadboardMount = document.createElement('div');
+    breadboardMount.id = 'basys3-breadboard-mount';
+    breadboardMount.className = 'vb3-peripheral-mount vb3-peripheral-mount-wide';
+    breadboardMount.style.gridColumn = '1 / -1';
+    breadboardTabPanel.appendChild(breadboardMount);
+
+    const quickPmodTabPanel = document.createElement('div');
+    quickPmodTabPanel.id = 'vb3-tab-quick-pmods';
+    quickPmodTabPanel.className = 'vb3-pmod-tab-panel';
+    quickPmodTabPanel.setAttribute('role', 'tabpanel');
+    quickPmodTabPanel.setAttribute('aria-labelledby', 'vb3-pmod-tab-quick');
+    quickPmodTabPanel.hidden = true;
+
     const virtualPmodMount = document.createElement('div');
     virtualPmodMount.id = 'basys3-virtual-pmod-mount';
     virtualPmodMount.className = 'vb3-peripheral-mount vb3-peripheral-mount-wide';
     virtualPmodMount.style.gridColumn = '1 / -1';
+    quickPmodTabPanel.appendChild(virtualPmodMount);
+
+    pmodSwitcherBody.append(breadboardTabPanel, quickPmodTabPanel);
+    pmodSwitcher.append(pmodSwitcherHeader, pmodSwitcherBody);
+
+    this.dom.pmodSwitcher = pmodSwitcher;
+    this.dom.pmodTabBreadboardBtn = pmodTabBreadboardBtn;
+    this.dom.pmodTabQuickBtn = pmodTabQuickBtn;
+    this.dom.pmodTabBothBtn = pmodTabBothBtn;
+    this.dom.breadboardTabPanel = breadboardTabPanel;
+    this.dom.quickPmodTabPanel = quickPmodTabPanel;
 
     const vgaMount = document.createElement('div');
     vgaMount.id = 'basys3-vga-mount';
@@ -1019,10 +1162,11 @@ export class VirtualBasys3Board {
     pmodMount.id = 'basys3-pmod-mount';
     pmodMount.className = 'vb3-peripheral-mount';
 
-    dock.append(debugStudioMount, virtualPmodMount, vgaMount, uartMount, pmodMount);
+    dock.append(debugStudioMount, pmodSwitcher, vgaMount, uartMount, pmodMount);
     root.appendChild(dock);
 
     this.debugStudioMount = debugStudioMount;
+    this.breadboardMount = breadboardMount;
     this.virtualPmodMount = virtualPmodMount;
     this.vgaMount = vgaMount;
     this.uartMount = uartMount;
@@ -1032,6 +1176,7 @@ export class VirtualBasys3Board {
       uartMount,
       pmodMount,
       debugStudioMount,
+      breadboardMount,
       virtualPmodMount,
     };
 
@@ -2005,6 +2150,11 @@ export class VirtualBasys3Board {
       this.setBounceEnabled(e.target.checked);
     });
 
+    // Breadboard & Quick Pmod Lab tab switcher
+    this._on(this.dom.pmodTabBreadboardBtn, 'click', () => this.setPmodLabView('breadboard'));
+    this._on(this.dom.pmodTabQuickBtn, 'click', () => this.setPmodLabView('quick'));
+    this._on(this.dom.pmodTabBothBtn, 'click', () => this.setPmodLabView('both'));
+
     // Quick Switch Hex/Bin input + All 0 / All 1
     this._on(this.dom.all0Btn, 'click', () => this.setSwitchesWord(0x0000));
     this._on(this.dom.all1Btn, 'click', () => this.setSwitchesWord(0xffff));
@@ -2652,6 +2802,9 @@ export class VirtualBasys3Board {
     }
     if (this.peripherals.virtualPmods?.ingestSnapshot) {
       this.peripherals.virtualPmods.ingestSnapshot(snapshot);
+    }
+    if (this.peripherals.breadboard?.ingestSnapshot) {
+      this.peripherals.breadboard.ingestSnapshot(snapshot);
     }
 
     this.callbacks.onSnapshot?.(snapshot);
@@ -3377,6 +3530,7 @@ export class VirtualBasys3Board {
     this._syncHardwareConnectionDom();
     this._applyStageTransform();
     this._updateTelemetryDom(null);
+    this.setPmodLabView(this.pmodLabView);
   }
 
   _resetTelemetryCounters() {

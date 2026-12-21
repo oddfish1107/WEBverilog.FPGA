@@ -6221,6 +6221,946 @@ endmodule
 `
       }
     ]
+  },
+
+  // ===========================================================================
+  // 13. basys3_audio_duplex (Full-Duplex I2S Audio: INMP441 + MAX98357A + VU)
+  // ===========================================================================
+  {
+    id: 'basys3_audio_duplex',
+    name: 'basys3_audio_duplex',
+    title: '13. Basys 3 Full-Duplex Audio: INMP441 + MAX98357A + VU Meter',
+    category: 'VoiceBridge 2026',
+    description:
+      'Full-duplex 48.828 kHz 24-bit Philips I2S audio system on Digilent Basys 3 (xc7a35tcpg236-1): Pmod JA top row drives an INMP441 MEMS microphone (J1=SCK, L2=WS, J2=SD, G2=L/R), Pmod JA bottom row drives a MAX98357A Class-D speaker amp (H1=BCLK, K2=LRC, H2=DIN, G3=SD_MODE), dual 7-LED signed amplitude VU meters on led[6:0] (Mic) & led[14:8] (Speaker), and a 2 Mbaud 3-byte self-sync UART audio bridge (RsTx/RsRx) with credit (0x4B), flush (0x7F), and playback FIFO.',
+    topModule: 'basys3_mic_top',
+    simTop: 'tb_audio_duplex',
+    recommendedTurbo: false,
+    files: [
+      {
+        path: 'src/basys3_mic_top.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Digilent Basys 3 (xc7a35tcpg236-1) — Full-Duplex I2S Audio Top Module
+// ============================================================================
+// Architecture (4 Submodules):
+//   basys3_mic_top
+//    |-- u_i2s        (i2s_master)        : 3.125 MHz SCK / 48.828 kHz WS Philips I2S
+//    |-- u_vu_mic     (vu_meter)          : 24-bit signed abs -> 7-LED Mic VU (led[6:0])
+//    |-- u_vu_spk     (vu_meter)          : 24-bit signed abs -> 7-LED Spk VU (led[14:8])
+//    \\-- u_uart_audio (audio_uart_bridge) : 2 Mbaud 3-byte self-sync TX/RX + Playback FIFO
+//
+// Controls & Pinout:
+//   btnC (U18) : Synchronous system reset
+//   sw[0](V17) : INMP441 L/R channel select -> ja_lr (0=Left, 1=Right)
+//   sw[1](V16) : Audio routing mode:
+//                  0 (Default) = Live Mic -> Speaker Loopback (instant dual VU + speaker!)
+//                  1           = UART Playback FIFO -> Speaker (host streams PCM on RsRx)
+//   JA1..JA4   : INMP441 Mic (J1=SCK, L2=WS, J2=SD, G2=L/R)
+//   JA7..JA10  : MAX98357A Amp (H1=BCLK, K2=LRC, H2=DIN, G3=SD_MODE=1)
+//   RsRx/RsTx  : USB-UART 2 Mbaud full-duplex self-sync audio bridge (B18/A18)
+//   led[6:0]   : Microphone VU Meter (7-LED logarithmic bar graph)
+//   led[7]     : Mic UART TX overflow flag
+//   led[14:8]  : Speaker VU Meter (7-LED logarithmic bar graph)
+//   led[15]    : Playback FIFO empty flag
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module basys3_mic_top #(
+    parameter integer CLKS_PER_BIT = 50,
+    parameter integer I2S_SCK_DIV  = 16
+)(
+    input  wire        clk,
+    input  wire        btnC,
+    input  wire [1:0]  sw,
+    output wire        ja_sck,
+    output wire        ja_ws,
+    input  wire        ja_sd,
+    output wire        ja_lr,
+    output wire        ja_bclk,
+    output wire        ja_lrc,
+    output wire        ja_din,
+    output wire        ja_amp_sd,
+    input  wire        RsRx,
+    output wire        RsTx,
+    output wire [15:0] led
+);
+    // Pmod JA static & shared clock routing
+    assign ja_lr     = sw[0];
+    assign ja_bclk   = ja_sck;
+    assign ja_lrc    = ja_ws;
+    assign ja_amp_sd = 1'b1; // Keep MAX98357A Class-D amplifier enabled (Left/2 + Right/2)
+
+    // Inter-module audio buses
+    wire [23:0] mic_sample;
+    wire        mic_valid;
+    wire [23:0] pb_sample;
+    wire        pb_fifo_empty;
+    wire        tx_overflow;
+    wire [6:0]  vu_mic;
+    wire [6:0]  vu_spk;
+
+    // sw[1] == 0: Live Mic -> Speaker loopback (default ON for immediate Virtual Breadboard demo)
+    // sw[1] == 1: UART Playback FIFO -> Speaker (plays 24-bit host samples from RsRx)
+    wire [23:0] spk_sample = (sw[1] == 1'b0) ? mic_sample : pb_sample;
+    wire        pb_pop     = mic_valid & sw[1];
+
+    // 1. Full-Duplex Philips I2S Master (INMP441 RX + MAX98357A TX)
+    i2s_master #(
+        .I2S_SCK_DIV (I2S_SCK_DIV)
+    ) u_i2s (
+        .clk        (clk),
+        .rst        (btnC),
+        .lr_sel     (sw[0]),
+        .i2s_sd     (ja_sd),
+        .spk_sample (spk_sample),
+        .i2s_sck    (ja_sck),
+        .i2s_ws     (ja_ws),
+        .i2s_din    (ja_din),
+        .mic_sample (mic_sample),
+        .mic_valid  (mic_valid)
+    );
+
+    // 2. Microphone 7-LED Signed VU Meter (led[6:0])
+    vu_meter u_vu_mic (
+        .clk          (clk),
+        .rst          (btnC),
+        .sample_in    (mic_sample),
+        .sample_valid (mic_valid),
+        .vu_leds      (vu_mic)
+    );
+
+    // 3. Speaker 7-LED Signed VU Meter (led[14:8])
+    vu_meter u_vu_spk (
+        .clk          (clk),
+        .rst          (btnC),
+        .sample_in    (spk_sample),
+        .sample_valid (mic_valid),
+        .vu_leds      (vu_spk)
+    );
+
+    // 4. 2 Mbaud 3-Byte Self-Sync UART Audio Bridge + Compact Playback FIFO
+    audio_uart_bridge #(
+        .CLKS_PER_BIT (CLKS_PER_BIT)
+    ) u_uart_audio (
+        .clk           (clk),
+        .rst           (btnC),
+        .mic_sample    (mic_sample),
+        .mic_valid     (mic_valid),
+        .pb_pop        (pb_pop),
+        .uart_rx       (RsRx),
+        .uart_tx       (RsTx),
+        .pb_sample     (pb_sample),
+        .pb_fifo_empty (pb_fifo_empty),
+        .tx_overflow   (tx_overflow)
+    );
+
+    // 16 On-Board Status & Dual Audio VU LEDs
+    assign led[6:0]  = vu_mic;
+    assign led[7]    = tx_overflow;
+    assign led[14:8] = vu_spk;
+    assign led[15]   = pb_fifo_empty;
+endmodule
+`
+      },
+      {
+        path: 'src/i2s_master.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Submodule: Full-Duplex Philips I2S Master (24-Bit in 32-Bit Slot, 1-SCK Delay)
+//   - SCK = clk / (2 * I2S_SCK_DIV) -> 100 MHz / 32 = 3.125 MHz (I2S_SCK_DIV=16)
+//   - WS  = SCK / 64                -> 48.828 kHz stereo frame clock
+//   - RX: Captures 24-bit signed PCM from INMP441 on channel matching lr_sel
+//   - TX: Shifts 24-bit signed PCM to MAX98357A on both Left & Right slots
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module i2s_master #(
+    parameter integer I2S_SCK_DIV = 16
+)(
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        lr_sel,
+    input  wire        i2s_sd,
+    input  wire [23:0] spk_sample,
+    output reg         i2s_sck    = 1'b0,
+    output reg         i2s_ws     = 1'b0,
+    output reg         i2s_din    = 1'b0,
+    output reg  [23:0] mic_sample = 24'd0,
+    output reg         mic_valid  = 1'b0
+);
+    localparam integer DIV_MAX = (I2S_SCK_DIV > 1) ? (I2S_SCK_DIV - 1) : 1;
+
+    reg [7:0]  div_cnt    = 8'd0;
+    reg [5:0]  bit_cnt    = 6'd0; // 0..31 = Left (WS=0), 32..63 = Right (WS=1)
+    reg [23:0] rx_shift   = 24'd0;
+    reg [23:0] tx_latched = 24'd0;
+    reg [23:0] tx_shift   = 24'd0;
+
+    wire [4:0] slot_bit   = bit_cnt[4:0];
+    wire [5:0] next_bit   = (bit_cnt == 6'd63) ? 6'd0 : (bit_cnt + 6'd1);
+    wire [4:0] next_slot  = next_bit[4:0];
+
+    always @(posedge clk) begin
+        if (rst) begin
+            div_cnt    <= 8'd0;
+            bit_cnt    <= 6'd0;
+            i2s_sck    <= 1'b0;
+            i2s_ws     <= 1'b0;
+            i2s_din    <= 1'b0;
+            rx_shift   <= 24'd0;
+            tx_latched <= 24'd0;
+            tx_shift   <= 24'd0;
+            mic_sample <= 24'd0;
+            mic_valid  <= 1'b0;
+        end else begin
+            mic_valid <= 1'b0;
+
+            if (div_cnt >= DIV_MAX[7:0]) begin
+                div_cnt <= 8'd0;
+                i2s_sck <= ~i2s_sck;
+
+                if (i2s_sck == 1'b0) begin
+                    // Rising edge of SCK: sample INMP441 SD during Philips data slots 1..24
+                    if (slot_bit >= 5'd1 && slot_bit <= 5'd24) begin
+                        rx_shift <= {rx_shift[22:0], i2s_sd};
+                        if (slot_bit == 5'd24 && i2s_ws == lr_sel) begin
+                            mic_sample <= {rx_shift[22:0], i2s_sd};
+                            mic_valid  <= 1'b1;
+                        end
+                    end
+                end else begin
+                    // Falling edge of SCK: advance slot counter, update WS & MAX98357A DIN
+                    bit_cnt <= next_bit;
+
+                    if (next_bit == 6'd0) begin
+                        // Start of Left channel (slot 0 = 1-SCK Philips dummy bit)
+                        i2s_ws     <= 1'b0;
+                        i2s_din    <= 1'b0;
+                        tx_latched <= spk_sample;
+                        tx_shift   <= spk_sample;
+                    end else if (next_bit == 6'd32) begin
+                        // Start of Right channel (slot 0 = 1-SCK Philips dummy bit)
+                        i2s_ws     <= 1'b1;
+                        i2s_din    <= 1'b0;
+                        tx_shift   <= tx_latched;
+                    end else if (next_slot >= 5'd1 && next_slot <= 5'd24) begin
+                        // Philips data bits 23..0 shifted MSB-first onto MAX98357A DIN
+                        i2s_din  <= tx_shift[23];
+                        tx_shift <= {tx_shift[22:0], 1'b0};
+                    end else begin
+                        // Trailing zero padding (slots 25..31)
+                        i2s_din <= 1'b0;
+                    end
+                end
+            end else begin
+                div_cnt <= div_cnt + 8'd1;
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/vu_meter.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Submodule: 24-Bit Signed Amplitude -> 7-LED Logarithmic VU Bar Graph
+//   - Instant attack on loud peaks so even single frames register cleanly
+//   - Smooth 15/16 exponential decay per sample so silence clears gracefully
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module vu_meter (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [23:0] sample_in,
+    input  wire        sample_valid,
+    output reg  [6:0]  vu_leds = 7'b000_0000
+);
+    reg [23:0] env = 24'd0;
+
+    wire [23:0] abs_sample = sample_in[23] ? (~sample_in + 24'd1) : sample_in;
+    wire [23:0] env_decay  = env - {4'b0000, env[23:4]};
+    wire [23:0] env_next   = (abs_sample >= env) ? abs_sample : env_decay;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            env     <= 24'd0;
+            vu_leds <= 7'b000_0000;
+        end else if (sample_valid) begin
+            env        <= env_next;
+            vu_leds[0] <= (env_next >= 24'h008000); // ~ -48 dBFS
+            vu_leds[1] <= (env_next >= 24'h020000); // ~ -36 dBFS
+            vu_leds[2] <= (env_next >= 24'h060000); // ~ -27 dBFS
+            vu_leds[3] <= (env_next >= 24'h100000); // ~ -18 dBFS
+            vu_leds[4] <= (env_next >= 24'h200000); // ~ -12 dBFS
+            vu_leds[5] <= (env_next >= 24'h380000); // ~  -7 dBFS
+            vu_leds[6] <= (env_next >= 24'h580000); // ~  -3.5 dBFS
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'src/audio_uart_bridge.v',
+        type: 'verilog',
+        content: `// ============================================================================
+// Submodule: Full-Duplex 2 Mbaud Self-Sync 3-Byte UART Audio Bridge
+//   - TX Packet Format (Mic -> Host):
+//       Byte 0: {1'b1, s[23:17]}  (MSB = 1 sync header)
+//       Byte 1: {1'b0, s[16:10]}  (MSB = 0 payload)
+//       Byte 2: {1'b0, s[9:3]}    (MSB = 0 payload)
+//   - Credit Byte: 0x4B ('K') emitted between TX packets when playback FIFO pops
+//   - Flush Byte:  0x7F received between RX packets clears the playback FIFO
+//   - Compact 4-deep 21-bit Playback FIFO (pure FF storage, zero BRAM/latch)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module audio_uart_bridge #(
+    parameter integer CLKS_PER_BIT = 50
+)(
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [23:0] mic_sample,
+    input  wire        mic_valid,
+    input  wire        pb_pop,
+    input  wire        uart_rx,
+    output reg         uart_tx       = 1'b1,
+    output reg  [23:0] pb_sample     = 24'd0,
+    output wire        pb_fifo_empty,
+    output reg         tx_overflow   = 1'b0
+);
+    localparam integer BIT_MAX  = (CLKS_PER_BIT > 1) ? (CLKS_PER_BIT - 1) : 1;
+    localparam integer HALF_CNT = (CLKS_PER_BIT >= 4) ? ((CLKS_PER_BIT / 2) - 2) : 0;
+
+    localparam [7:0] CREDIT_BYTE = 8'h4B; // Flow-control credit byte ('K')
+    localparam [7:0] FLUSH_BYTE  = 8'h7F; // Playback FIFO flush command
+
+    // ------------------------------------------------------------------------
+    // 1. 8N1 UART Transmitter + 3-Byte Self-Sync Packetizer
+    // ------------------------------------------------------------------------
+    reg        tx_busy        = 1'b0;
+    reg [9:0]  tx_shreg       = 10'h3FF;
+    reg [3:0]  tx_bit_cnt     = 4'd0;
+    reg [15:0] tx_clk_cnt     = 16'd0;
+
+    reg [1:0]  tx_pkt_state   = 2'd0; // 0=idle, 1=send b1, 2=send b2
+    reg [7:0]  tx_b1          = 8'h00;
+    reg [7:0]  tx_b2          = 8'h00;
+    reg        credit_pending = 1'b0;
+
+    // ------------------------------------------------------------------------
+    // 2. 8N1 UART Receiver + Self-Sync 3-Byte Depacketizer
+    // ------------------------------------------------------------------------
+    localparam [1:0] RX_IDLE  = 2'd0;
+    localparam [1:0] RX_START = 2'd1;
+    localparam [1:0] RX_DATA  = 2'd2;
+    localparam [1:0] RX_STOP  = 2'd3;
+
+    reg        rx_s1        = 1'b1;
+    reg        rx_s2        = 1'b1;
+    reg [1:0]  rx_state     = RX_IDLE;
+    reg [2:0]  rx_bit_idx   = 3'd0;
+    reg [7:0]  rx_shreg     = 8'h00;
+    reg [15:0] rx_clk_cnt   = 16'd0;
+    reg [7:0]  rx_data      = 8'h00;
+    reg        rx_valid     = 1'b0;
+
+    reg [1:0]  rx_pkt_state = 2'd0;
+    reg [6:0]  rx_b0        = 7'd0;
+    reg [6:0]  rx_b1        = 7'd0;
+
+    // ------------------------------------------------------------------------
+    // 3. Compact 4-Slot 21-Bit Playback FIFO (Pure Flip-Flops)
+    // ------------------------------------------------------------------------
+    reg [20:0] pb_q0    = 21'd0;
+    reg [20:0] pb_q1    = 21'd0;
+    reg [20:0] pb_q2    = 21'd0;
+    reg [20:0] pb_q3    = 21'd0;
+    reg [1:0]  wr_ptr   = 2'd0;
+    reg [1:0]  rd_ptr   = 2'd0;
+    reg [2:0]  fifo_cnt = 3'd0;
+
+    assign pb_fifo_empty = (fifo_cnt == 3'd0);
+
+    reg [20:0] rd_word;
+    always @(*) begin
+        rd_word = pb_q0;
+        case (rd_ptr)
+            2'd0: rd_word = pb_q0;
+            2'd1: rd_word = pb_q1;
+            2'd2: rd_word = pb_q2;
+            2'd3: rd_word = pb_q3;
+            default: rd_word = pb_q0;
+        endcase
+    end
+
+    wire rx_is_flush   = rx_valid && (rx_pkt_state == 2'd0) && (rx_data == FLUSH_BYTE);
+    wire rx_is_push    = rx_valid && (rx_pkt_state == 2'd2) && (rx_data[7] == 1'b0);
+    wire [20:0] push_w = {rx_b0, rx_b1, rx_data[6:0]};
+    wire do_push       = rx_is_push && (fifo_cnt < 3'd4);
+    wire do_pop        = pb_pop && (fifo_cnt > 3'd0) && !rx_is_flush;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            uart_tx        <= 1'b1;
+            tx_busy        <= 1'b0;
+            tx_shreg       <= 10'h3FF;
+            tx_bit_cnt     <= 4'd0;
+            tx_clk_cnt     <= 16'd0;
+            tx_pkt_state   <= 2'd0;
+            tx_b1          <= 8'h00;
+            tx_b2          <= 8'h00;
+            credit_pending <= 1'b0;
+            tx_overflow    <= 1'b0;
+
+            rx_s1          <= 1'b1;
+            rx_s2          <= 1'b1;
+            rx_state       <= RX_IDLE;
+            rx_bit_idx     <= 3'd0;
+            rx_shreg       <= 8'h00;
+            rx_clk_cnt     <= 16'd0;
+            rx_data        <= 8'h00;
+            rx_valid       <= 1'b0;
+            rx_pkt_state   <= 2'd0;
+            rx_b0          <= 7'd0;
+            rx_b1          <= 7'd0;
+
+            pb_q0          <= 21'd0;
+            pb_q1          <= 21'd0;
+            pb_q2          <= 21'd0;
+            pb_q3          <= 21'd0;
+            wr_ptr         <= 2'd0;
+            rd_ptr         <= 2'd0;
+            fifo_cnt       <= 3'd0;
+            pb_sample      <= 24'd0;
+        end else begin
+            // --- UART RX Synchronizer & 8N1 Engine ---
+            rx_s1    <= uart_rx;
+            rx_s2    <= rx_s1;
+            rx_valid <= 1'b0;
+
+            case (rx_state)
+                RX_IDLE: begin
+                    if (rx_s2 == 1'b0) begin
+                        rx_state   <= RX_START;
+                        rx_clk_cnt <= HALF_CNT[15:0];
+                        rx_bit_idx <= 3'd0;
+                    end
+                end
+                RX_START: begin
+                    if (rx_clk_cnt == 16'd0) begin
+                        if (rx_s2 == 1'b0) begin
+                            rx_state   <= RX_DATA;
+                            rx_clk_cnt <= BIT_MAX[15:0];
+                            rx_bit_idx <= 3'd0;
+                        end else begin
+                            rx_state <= RX_IDLE;
+                        end
+                    end else begin
+                        rx_clk_cnt <= rx_clk_cnt - 16'd1;
+                    end
+                end
+                RX_DATA: begin
+                    if (rx_clk_cnt == 16'd0) begin
+                        rx_clk_cnt <= BIT_MAX[15:0];
+                        rx_shreg   <= {rx_s2, rx_shreg[7:1]};
+                        if (rx_bit_idx == 3'd7) begin
+                            rx_state <= RX_STOP;
+                        end else begin
+                            rx_bit_idx <= rx_bit_idx + 3'd1;
+                        end
+                    end else begin
+                        rx_clk_cnt <= rx_clk_cnt - 16'd1;
+                    end
+                end
+                RX_STOP: begin
+                    if (rx_clk_cnt == 16'd0) begin
+                        if (rx_s2 == 1'b1) begin
+                            rx_data  <= rx_shreg;
+                            rx_valid <= 1'b1;
+                        end
+                        rx_state <= RX_IDLE;
+                    end else begin
+                        rx_clk_cnt <= rx_clk_cnt - 16'd1;
+                    end
+                end
+                default: begin
+                    rx_state <= RX_IDLE;
+                end
+            endcase
+
+            // --- RX Self-Sync Depacketizer & Flush (0x7F) ---
+            if (rx_valid) begin
+                if (rx_pkt_state == 2'd0 && rx_data == FLUSH_BYTE) begin
+                    rx_pkt_state <= 2'd0;
+                end else if (rx_data[7] == 1'b1) begin
+                    rx_b0        <= rx_data[6:0];
+                    rx_pkt_state <= 2'd1;
+                end else if (rx_pkt_state == 2'd1) begin
+                    rx_b1        <= rx_data[6:0];
+                    rx_pkt_state <= 2'd2;
+                end else if (rx_pkt_state == 2'd2) begin
+                    rx_pkt_state <= 2'd0;
+                end
+            end
+
+            // --- Compact 4-Slot Playback FIFO ---
+            if (rx_is_flush) begin
+                wr_ptr    <= 2'd0;
+                rd_ptr    <= 2'd0;
+                fifo_cnt  <= 3'd0;
+                pb_sample <= 24'd0;
+            end else begin
+                if (do_push) begin
+                    case (wr_ptr)
+                        2'd0: pb_q0 <= push_w;
+                        2'd1: pb_q1 <= push_w;
+                        2'd2: pb_q2 <= push_w;
+                        2'd3: pb_q3 <= push_w;
+                        default: pb_q0 <= push_w;
+                    endcase
+                    wr_ptr <= wr_ptr + 2'd1;
+                end
+
+                if (do_pop) begin
+                    pb_sample      <= {rd_word, 3'b000};
+                    rd_ptr         <= rd_ptr + 2'd1;
+                    credit_pending <= 1'b1;
+                end else if (pb_pop && fifo_cnt == 3'd0) begin
+                    pb_sample <= 24'd0;
+                end
+
+                if (do_push && !do_pop) begin
+                    fifo_cnt <= fifo_cnt + 3'd1;
+                end else if (!do_push && do_pop) begin
+                    fifo_cnt <= fifo_cnt - 3'd1;
+                end
+            end
+
+            // --- UART TX 8N1 Shifter & 3-Byte Self-Sync Packetizer ---
+            if (tx_busy) begin
+                if (mic_valid) begin
+                    tx_overflow <= 1'b1;
+                end
+                if (tx_clk_cnt >= BIT_MAX[15:0]) begin
+                    tx_clk_cnt <= 16'd0;
+                    if (tx_bit_cnt == 4'd9) begin
+                        tx_busy <= 1'b0;
+                        uart_tx <= 1'b1;
+                    end else begin
+                        tx_bit_cnt <= tx_bit_cnt + 4'd1;
+                        tx_shreg   <= {1'b1, tx_shreg[9:1]};
+                        uart_tx    <= tx_shreg[1];
+                    end
+                end else begin
+                    tx_clk_cnt <= tx_clk_cnt + 16'd1;
+                end
+            end else begin
+                uart_tx <= 1'b1;
+                if (tx_pkt_state == 2'd1) begin
+                    // Transmit Byte 1: {1'b0, s[16:10]}
+                    tx_busy      <= 1'b1;
+                    tx_shreg     <= {1'b1, tx_b1, 1'b0};
+                    uart_tx      <= 1'b0;
+                    tx_bit_cnt   <= 4'd0;
+                    tx_clk_cnt   <= 16'd0;
+                    tx_pkt_state <= 2'd2;
+                    if (mic_valid) tx_overflow <= 1'b1;
+                end else if (tx_pkt_state == 2'd2) begin
+                    // Transmit Byte 2: {1'b0, s[9:3]}
+                    tx_busy      <= 1'b1;
+                    tx_shreg     <= {1'b1, tx_b2, 1'b0};
+                    uart_tx      <= 1'b0;
+                    tx_bit_cnt   <= 4'd0;
+                    tx_clk_cnt   <= 16'd0;
+                    tx_pkt_state <= 2'd0;
+                    if (mic_valid) tx_overflow <= 1'b1;
+                end else if (mic_valid) begin
+                    // Start new 3-byte self-sync packet: Byte 0 = {1'b1, s[23:17]}
+                    tx_busy      <= 1'b1;
+                    tx_shreg     <= {1'b1, 1'b1, mic_sample[23:17], 1'b0};
+                    uart_tx      <= 1'b0;
+                    tx_bit_cnt   <= 4'd0;
+                    tx_clk_cnt   <= 16'd0;
+                    tx_b1        <= {1'b0, mic_sample[16:10]};
+                    tx_b2        <= {1'b0, mic_sample[9:3]};
+                    tx_pkt_state <= 2'd1;
+                end else if (credit_pending) begin
+                    // Emit credit byte 0x4B between audio packets
+                    tx_busy        <= 1'b1;
+                    tx_shreg       <= {1'b1, CREDIT_BYTE, 1'b0};
+                    uart_tx        <= 1'b0;
+                    tx_bit_cnt     <= 4'd0;
+                    tx_clk_cnt     <= 16'd0;
+                    credit_pending <= 1'b0;
+                end
+            end
+        end
+    end
+endmodule
+`
+      },
+      {
+        path: 'constraints/basys3_mic.xdc',
+        type: 'xdc',
+        content: `## ============================================================================
+## Digilent Basys 3 (xc7a35tcpg236-1) Constraints — Full-Duplex I2S Audio
+##   Pmod JA Top Row    (JA1..JA4)  : INMP441 I2S MEMS Microphone
+##   Pmod JA Bottom Row (JA7..JA10) : MAX98357A Class-D I2S Speaker Amplifier
+## ============================================================================
+
+## 100 MHz System Clock
+set_property -dict { PACKAGE_PIN W5   IOSTANDARD LVCMOS33 } [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+## Center Pushbutton (Synchronous Reset)
+set_property -dict { PACKAGE_PIN U18  IOSTANDARD LVCMOS33 } [get_ports btnC]
+
+## Mode Slide Switches: sw[0]=Mic L/R, sw[1]=0 Loopback / 1 UART Playback
+set_property -dict { PACKAGE_PIN V17  IOSTANDARD LVCMOS33 } [get_ports {sw[0]}]
+set_property -dict { PACKAGE_PIN V16  IOSTANDARD LVCMOS33 } [get_ports {sw[1]}]
+
+## Pmod JA Top Row — INMP441 I2S Microphone (JA1=SCK, JA2=WS, JA3=SD, JA4=L/R)
+set_property -dict { PACKAGE_PIN J1   IOSTANDARD LVCMOS33 } [get_ports ja_sck]
+set_property -dict { PACKAGE_PIN L2   IOSTANDARD LVCMOS33 } [get_ports ja_ws]
+set_property -dict { PACKAGE_PIN J2   IOSTANDARD LVCMOS33 } [get_ports ja_sd]
+set_property -dict { PACKAGE_PIN G2   IOSTANDARD LVCMOS33 } [get_ports ja_lr]
+
+## Pmod JA Bottom Row — MAX98357A I2S Amp (JA7=BCLK, JA8=LRC, JA9=DIN, JA10=SD)
+set_property -dict { PACKAGE_PIN H1   IOSTANDARD LVCMOS33 } [get_ports ja_bclk]
+set_property -dict { PACKAGE_PIN K2   IOSTANDARD LVCMOS33 } [get_ports ja_lrc]
+set_property -dict { PACKAGE_PIN H2   IOSTANDARD LVCMOS33 } [get_ports ja_din]
+set_property -dict { PACKAGE_PIN G3   IOSTANDARD LVCMOS33 } [get_ports ja_amp_sd]
+
+## USB-RS232 UART Bridge (2 Mbaud Full-Duplex Self-Sync Audio Stream)
+set_property -dict { PACKAGE_PIN B18  IOSTANDARD LVCMOS33 } [get_ports RsRx]
+set_property -dict { PACKAGE_PIN A18  IOSTANDARD LVCMOS33 } [get_ports RsTx]
+
+## 16 On-Board LEDs: [6:0]=Mic VU, [7]=TX Overflow, [14:8]=Spk VU, [15]=PB Empty
+set_property -dict { PACKAGE_PIN U16  IOSTANDARD LVCMOS33 } [get_ports {led[0]}]
+set_property -dict { PACKAGE_PIN E19  IOSTANDARD LVCMOS33 } [get_ports {led[1]}]
+set_property -dict { PACKAGE_PIN U19  IOSTANDARD LVCMOS33 } [get_ports {led[2]}]
+set_property -dict { PACKAGE_PIN V19  IOSTANDARD LVCMOS33 } [get_ports {led[3]}]
+set_property -dict { PACKAGE_PIN W18  IOSTANDARD LVCMOS33 } [get_ports {led[4]}]
+set_property -dict { PACKAGE_PIN U15  IOSTANDARD LVCMOS33 } [get_ports {led[5]}]
+set_property -dict { PACKAGE_PIN U14  IOSTANDARD LVCMOS33 } [get_ports {led[6]}]
+set_property -dict { PACKAGE_PIN V14  IOSTANDARD LVCMOS33 } [get_ports {led[7]}]
+set_property -dict { PACKAGE_PIN V13  IOSTANDARD LVCMOS33 } [get_ports {led[8]}]
+set_property -dict { PACKAGE_PIN V3   IOSTANDARD LVCMOS33 } [get_ports {led[9]}]
+set_property -dict { PACKAGE_PIN W3   IOSTANDARD LVCMOS33 } [get_ports {led[10]}]
+set_property -dict { PACKAGE_PIN U3   IOSTANDARD LVCMOS33 } [get_ports {led[11]}]
+set_property -dict { PACKAGE_PIN P3   IOSTANDARD LVCMOS33 } [get_ports {led[12]}]
+set_property -dict { PACKAGE_PIN N3   IOSTANDARD LVCMOS33 } [get_ports {led[13]}]
+set_property -dict { PACKAGE_PIN P1   IOSTANDARD LVCMOS33 } [get_ports {led[14]}]
+set_property -dict { PACKAGE_PIN L1   IOSTANDARD LVCMOS33 } [get_ports {led[15]}]
+
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+`
+      },
+      {
+        path: 'sim/tb_audio_duplex.v',
+        type: 'sim',
+        content: `// ============================================================================
+// Self-Checking Testbench: Basys 3 Full-Duplex Audio (basys3_mic_top)
+//   Verifies:
+//     1. Philips I2S SCK & WS generation + ja_bclk == ja_sck & ja_lrc == ja_ws
+//     2. Built-in Philips I2S INMP441 responder (24'h400000) -> Mic VU led[6:0]
+//     3. Live Loopback -> MAX98357A Philips I2S DIN == 24'h400000 & Spk VU led[14:8]
+//     4. 3-byte self-sync UART packet on RsTx with MSB=1 on Byte 0 (0xA0, 0x00, 0x00)
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module tb_audio_duplex;
+    localparam integer SIM_CLKS_PER_BIT = 4;
+    localparam integer SIM_I2S_SCK_DIV  = 2;
+    localparam [23:0]  TEST_SAMPLE      = 24'h400000; // +0.5 full scale (-6 dBFS)
+
+    reg         clk;
+    reg         btnC;
+    reg  [1:0]  sw;
+    wire        ja_sck;
+    wire        ja_ws;
+    reg         ja_sd;
+    wire        ja_lr;
+    wire        ja_bclk;
+    wire        ja_lrc;
+    wire        ja_din;
+    wire        ja_amp_sd;
+    reg         RsRx;
+    wire        RsTx;
+    wire [15:0] led;
+
+    basys3_mic_top #(
+        .CLKS_PER_BIT (SIM_CLKS_PER_BIT),
+        .I2S_SCK_DIV  (SIM_I2S_SCK_DIV)
+    ) dut (
+        .clk       (clk),
+        .btnC      (btnC),
+        .sw        (sw),
+        .ja_sck    (ja_sck),
+        .ja_ws     (ja_ws),
+        .ja_sd     (ja_sd),
+        .ja_lr     (ja_lr),
+        .ja_bclk   (ja_bclk),
+        .ja_lrc    (ja_lrc),
+        .ja_din    (ja_din),
+        .ja_amp_sd (ja_amp_sd),
+        .RsRx      (RsRx),
+        .RsTx      (RsTx),
+        .led       (led)
+    );
+
+    always #5 clk = ~clk;
+
+    // ------------------------------------------------------------------------
+    // Built-in Philips I2S INMP441 Responder (1-SCK MSB delay, drives ja_sd)
+    // ------------------------------------------------------------------------
+    reg        mic_prev_ws;
+    reg [4:0]  mic_slot_bit;
+    reg [23:0] mic_shreg;
+    reg        mic_active;
+
+    always @(posedge ja_sck or posedge btnC) begin
+        if (btnC) begin
+            mic_prev_ws  <= 1'b0;
+            mic_slot_bit <= 5'd0;
+            mic_active   <= 1'b0;
+        end else begin
+            if (ja_ws !== mic_prev_ws) begin
+                mic_prev_ws  <= ja_ws;
+                mic_slot_bit <= 5'd1;
+                mic_active   <= (ja_ws == ja_lr);
+            end else if (mic_slot_bit != 5'd31) begin
+                mic_slot_bit <= mic_slot_bit + 5'd1;
+            end
+        end
+    end
+
+    always @(negedge ja_sck or posedge btnC) begin
+        if (btnC) begin
+            ja_sd     <= 1'b0;
+            mic_shreg <= 24'd0;
+        end else if (mic_active && mic_slot_bit == 5'd1) begin
+            ja_sd     <= TEST_SAMPLE[23];
+            mic_shreg <= {TEST_SAMPLE[22:0], 1'b0};
+        end else if (mic_active && mic_slot_bit >= 5'd2 && mic_slot_bit <= 5'd24) begin
+            ja_sd     <= mic_shreg[23];
+            mic_shreg <= {mic_shreg[22:0], 1'b0};
+        end else begin
+            ja_sd <= 1'b0;
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Built-in Philips I2S MAX98357A Receiver Monitor (captures ja_din)
+    // ------------------------------------------------------------------------
+    reg        amp_prev_lrc;
+    reg [4:0]  amp_slot_bit;
+    reg [23:0] amp_rx_shift;
+    reg [23:0] amp_captured;
+    reg        amp_matched;
+
+    always @(posedge ja_bclk or posedge btnC) begin
+        if (btnC) begin
+            amp_prev_lrc <= 1'b0;
+            amp_slot_bit <= 5'd0;
+            amp_rx_shift <= 24'd0;
+            amp_captured <= 24'd0;
+            amp_matched  <= 1'b0;
+        end else begin
+            if (ja_lrc !== amp_prev_lrc) begin
+                amp_prev_lrc <= ja_lrc;
+                amp_slot_bit <= 5'd1;
+                amp_rx_shift <= 24'd0;
+            end else begin
+                if (amp_slot_bit >= 5'd1 && amp_slot_bit <= 5'd24) begin
+                    amp_rx_shift <= {amp_rx_shift[22:0], ja_din};
+                    if (amp_slot_bit == 5'd24) begin
+                        amp_captured <= {amp_rx_shift[22:0], ja_din};
+                        if ({amp_rx_shift[22:0], ja_din} == TEST_SAMPLE) begin
+                            amp_matched <= 1'b1;
+                        end
+                    end
+                end
+                if (amp_slot_bit != 5'd31) begin
+                    amp_slot_bit <= amp_slot_bit + 5'd1;
+                end
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Built-in 8N1 UART TX Monitor (decodes 3-byte self-sync packets on RsTx)
+    // ------------------------------------------------------------------------
+    reg [1:0]  um_state;
+    reg [3:0]  um_cnt;
+    reg [2:0]  um_bit;
+    reg [7:0]  um_shreg;
+    reg [7:0]  uart_b0;
+    reg [7:0]  uart_b1;
+    reg [7:0]  uart_b2;
+    reg        uart_pkt_ok;
+    reg [1:0]  uart_pkt_idx;
+
+    always @(posedge clk) begin
+        if (btnC) begin
+            um_state     <= 2'd0;
+            um_cnt       <= 4'd0;
+            um_bit       <= 3'd0;
+            um_shreg     <= 8'h00;
+            uart_b0      <= 8'h00;
+            uart_b1      <= 8'h00;
+            uart_b2      <= 8'h00;
+            uart_pkt_ok  <= 1'b0;
+            uart_pkt_idx <= 2'd0;
+        end else begin
+            case (um_state)
+                2'd0: begin
+                    if (RsTx == 1'b0) begin
+                        um_state <= 2'd1;
+                        um_cnt   <= 4'd1; // Mid-start-bit sample at CLKS_PER_BIT=4
+                    end
+                end
+                2'd1: begin
+                    if (um_cnt == 4'd0) begin
+                        um_state <= 2'd2;
+                        um_cnt   <= SIM_CLKS_PER_BIT - 1;
+                        um_bit   <= 3'd0;
+                    end else begin
+                        um_cnt <= um_cnt - 4'd1;
+                    end
+                end
+                2'd2: begin
+                    if (um_cnt == 4'd0) begin
+                        um_cnt   <= SIM_CLKS_PER_BIT - 1;
+                        um_shreg <= {RsTx, um_shreg[7:1]};
+                        if (um_bit == 3'd7) begin
+                            um_state <= 2'd3;
+                        end else begin
+                            um_bit <= um_bit + 3'd1;
+                        end
+                    end else begin
+                        um_cnt <= um_cnt - 4'd1;
+                    end
+                end
+                2'd3: begin
+                    if (um_cnt == 4'd0) begin
+                        um_state <= 2'd0;
+                        if (RsTx == 1'b1 && !uart_pkt_ok) begin
+                            if (uart_pkt_idx == 2'd0 && um_shreg == 8'hA0) begin
+                                uart_b0      <= um_shreg;
+                                uart_pkt_idx <= 2'd1;
+                            end else if (uart_pkt_idx == 2'd1) begin
+                                uart_b1      <= um_shreg;
+                                uart_pkt_idx <= 2'd2;
+                            end else if (uart_pkt_idx == 2'd2) begin
+                                uart_b2      <= um_shreg;
+                                uart_pkt_idx <= 2'd0;
+                                uart_pkt_ok  <= 1'b1;
+                            end
+                        end
+                    end else begin
+                        um_cnt <= um_cnt - 4'd1;
+                    end
+                end
+                default: um_state <= 2'd0;
+            endcase
+        end
+    end
+
+    integer cyc;
+    integer sck_rises;
+    integer ws_edges;
+    integer clk_mismatch;
+    integer err_cnt;
+    reg     prev_sck;
+    reg     prev_ws_chk;
+
+    initial begin
+        $dumpfile("tb_audio_duplex.vcd");
+        $dumpvars(0, tb_audio_duplex);
+
+        clk          = 1'b0;
+        btnC         = 1'b1;
+        sw           = 2'b00; // sw[0]=0 (Left mic), sw[1]=0 (Live Mic->Speaker loopback)
+        ja_sd        = 1'b0;
+        RsRx         = 1'b1;
+        sck_rises    = 0;
+        ws_edges     = 0;
+        clk_mismatch = 0;
+        err_cnt      = 0;
+        prev_sck     = 1'b0;
+        prev_ws_chk  = 1'b0;
+
+        #40;
+        btnC = 1'b0;
+
+        // Run ~900 clocks (~3.5 full stereo I2S frames @ I2S_SCK_DIV=2)
+        for (cyc = 0; cyc < 900; cyc = cyc + 1) begin
+            @(posedge clk);
+            if (prev_sck == 1'b0 && ja_sck == 1'b1) sck_rises = sck_rises + 1;
+            if (ja_ws !== prev_ws_chk)              ws_edges  = ws_edges + 1;
+            if (ja_bclk !== ja_sck || ja_lrc !== ja_ws || ja_amp_sd !== 1'b1) begin
+                clk_mismatch = clk_mismatch + 1;
+            end
+            prev_sck    = ja_sck;
+            prev_ws_chk = ja_ws;
+        end
+
+        // Check 1: SCK, WS, BCLK, LRC & Amp SD_MODE
+        if (sck_rises < 100 || ws_edges < 4 || clk_mismatch != 0) begin
+            $display("FAIL [I2S Clocks]: sck_rises=%0d ws_edges=%0d clk_mismatch=%0d",
+                     sck_rises, ws_edges, clk_mismatch);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [I2S Clocks]: SCK rises=%0d, WS edges=%0d, ja_bclk==ja_sck, ja_lrc==ja_ws, ja_amp_sd=1.",
+                     sck_rises, ws_edges);
+        end
+
+        // Check 2: INMP441 24-bit Philips I2S Capture + Mic VU Meter (led[6:0])
+        if (led[6:0] == 7'd0) begin
+            $display("FAIL [Mic RX + VU]: expected Mic VU led[6:0] > 0 for 24'h400000, got 0x%02h", led[6:0]);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [Mic RX + VU]: Captured 24'h400000 -> Mic VU led[6:0]=7'b%07b.", led[6:0]);
+        end
+
+        // Check 3: Live Loopback -> MAX98357A DIN + Speaker VU Meter (led[14:8])
+        if (!amp_matched || led[14:8] == 7'd0) begin
+            $display("FAIL [Loopback + Spk VU]: amp_matched=%0d amp_captured=0x%06h spk_vu=0x%02h",
+                     amp_matched, amp_captured, led[14:8]);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [Loopback + Spk VU]: MAX98357A captured 0x%06h -> Spk VU led[14:8]=7'b%07b.",
+                     amp_captured, led[14:8]);
+        end
+
+        // Check 4: 3-Byte Self-Sync UART Packet on RsTx (Byte0=0xA0 MSB=1, Byte1=0x00, Byte2=0x00)
+        if (!uart_pkt_ok || uart_b0 !== 8'hA0 || uart_b1[7] !== 1'b0 || uart_b2[7] !== 1'b0) begin
+            $display("FAIL [UART 3-Byte Sync]: ok=%0d b0=0x%02h b1=0x%02h b2=0x%02h",
+                     uart_pkt_ok, uart_b0, uart_b1, uart_b2);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("PASS [UART 3-Byte Sync]: RsTx packet [0x%02h, 0x%02h, 0x%02h] (MSB=1 sync verified).",
+                     uart_b0, uart_b1, uart_b2);
+        end
+
+        if (err_cnt == 0) begin
+            $display("=== ALL BASYS3 FULL-DUPLEX AUDIO TESTS PASSED ===");
+        end else begin
+            $display("=== BASYS3 FULL-DUPLEX AUDIO TESTBENCH FAILED WITH %0d ERRORS ===", err_cnt);
+        end
+
+        #40;
+        $finish;
+    end
+endmodule
+`
+      }
+    ]
   }
 ];
 

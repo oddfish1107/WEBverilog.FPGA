@@ -983,8 +983,8 @@ await test('18. Dot 4 Grand Finale (Full Tcl Engine, wave_gen + VoiceBridge 2026
   }
   assert.equal(loopCaught, true, 'Infinite Tcl while loop must be caught cleanly by watchdog');
 
-  // 18b. 12 Demos including #11 vivado_wave_gen_basys3 & #12 voicebridge_v1_starter (both synthesize with 0 DRC errors!)
-  assert.equal(DEMO_PROJECTS.length, 12, 'Expected 12 bundled demos including wave_gen & VoiceBridge 2026 Starter');
+  // 18b. Demos including #11 vivado_wave_gen_basys3, #12 voicebridge_v1_starter & #13 basys3_audio_duplex (all synthesize with 0 DRC errors!)
+  assert.equal(DEMO_PROJECTS.length, 13, 'Expected 13 bundled demos including wave_gen, VoiceBridge Starter & Full-Duplex Audio');
   for (const demoId of ['vivado_wave_gen_basys3', 'voicebridge_v1_starter']) {
     const demo = DEMO_PROJECTS.find((p) => p.id === demoId);
     assert.ok(demo, `Missing demo ${demoId}`);
@@ -1017,6 +1017,115 @@ await test('18. Dot 4 Grand Finale (Full Tcl Engine, wave_gen + VoiceBridge 2026
   });
   assert.equal(acProj.part, 'xc7a200tfbg676-2');
   assert.equal(acProj.boardPart, 'xilinx.com:ac701:part0:1.4');
+});
+
+// 19. v2025.8.0 Tinkercad Virtual Breadboard, Real-Time ERC & Cycle-Exact Full-Duplex I2S Audio (Demo #13)
+await test('19. Tinkercad Virtual Breadboard, 7-Rule ERC & Cycle-Exact Full-Duplex Audio (INMP441 + MAX98357A + Demo #13)', async () => {
+  const { BreadboardCircuit, BreadboardDeviceRuntime, getBreadboardStripId } = await import(
+    '../public/js/hardware/breadboard-engine.js'
+  );
+
+  // 19a. Breadboard internal copper strip topology
+  assert.equal(getBreadboardStripId('bb:c10_a'), getBreadboardStripId('bb:c10_e'), 'Rows a-e in same column must share a strip');
+  assert.notEqual(getBreadboardStripId('bb:c10_e'), getBreadboardStripId('bb:c10_f'), 'Center ravine must separate e and f');
+  assert.equal(getBreadboardStripId('bb:top_pos_1'), getBreadboardStripId('bb:top_pos_50'), 'Top + rail must be continuous');
+
+  // 19b. Preset Audio Song Cong (JA) & Full VoiceBridge (JA + JB LCD) must pass ERC with 0 errors
+  const circuit = new BreadboardCircuit();
+  circuit.loadPreset('audio_duplex_ja');
+  const solJa = circuit.solve();
+  assert.equal(solJa.errors.length, 0, `audio_duplex_ja ERC errors: ${JSON.stringify(solJa.errors)}`);
+  assert.equal(solJa.devices.inmp441.ok, true, 'INMP441 should be OK on audio_duplex_ja');
+  assert.equal(solJa.devices.max98357a.ok, true, 'MAX98357A should be OK on audio_duplex_ja');
+  assert.equal(solJa.devices.max98357a.speakerOk, true, 'Speaker 8 Ohm should be OK on audio_duplex_ja');
+  assert.equal(solJa.devices.psu5v.enabled, true, '5V PSU should be enabled on audio_duplex_ja');
+  assert.equal(solJa.devices.psu5v.shortCircuit, false, '5V PSU should not be shorted on audio_duplex_ja');
+
+  circuit.loadPreset('voicebridge_full');
+  const solFull = circuit.solve();
+  assert.equal(solFull.errors.length, 0, `voicebridge_full ERC errors: ${JSON.stringify(solFull.errors)}`);
+  assert.equal(solFull.devices.lcd1602.ok, true, 'LCD1602 I2C should be OK on voicebridge_full');
+
+  // 19c. ERC Fault Detection (5 critical hardware wiring mistakes)
+  // Fault 1: Missing Common GND between Basys 3 and 5V PSU
+  const cGnd = new BreadboardCircuit();
+  cGnd.loadPreset('audio_duplex_ja');
+  cGnd.removeWire('w_ja_common_gnd');
+  assert.ok(cGnd.solve().errors.some((e) => e.code === 'ERR_NO_COMMON_GND'), 'Must flag ERR_NO_COMMON_GND');
+
+  // Fault 2: MAX98357A VIN powered from Basys 3 Pmod 3.3V (JA6)
+  const cAmp3v3 = new BreadboardCircuit();
+  cAmp3v3.addWire({ from: 'max98357a:VIN', to: 'basys3_ja:JA6', color: 'red' });
+  assert.ok(cAmp3v3.solve().errors.some((e) => e.code === 'ERR_AMP_ON_PMOD_3V3'), 'Must flag ERR_AMP_ON_PMOD_3V3');
+
+  // Fault 3: BTL Speaker output shorted to GND
+  const cSpkGnd = new BreadboardCircuit();
+  cSpkGnd.loadPreset('audio_duplex_ja');
+  cSpkGnd.addWire({ from: 'speaker_8ohm:NEG', to: 'basys3_ja:JA5', color: 'black' });
+  assert.ok(cSpkGnd.solve().errors.some((e) => e.code === 'ERR_SPEAKER_TO_GND'), 'Must flag ERR_SPEAKER_TO_GND');
+
+  // Fault 4: Direct 5V-to-GND Short Circuit
+  const cShort = new BreadboardCircuit();
+  cShort.addWire({ from: 'psu_5v:V5', to: 'psu_5v:GND', color: 'red' });
+  const solShort = cShort.solve();
+  assert.ok(solShort.errors.some((e) => e.code === 'ERR_SHORT_CIRCUIT'), 'Must flag ERR_SHORT_CIRCUIT');
+  assert.equal(solShort.hasShortCircuit, true, 'hasShortCircuit must be true');
+
+  // Fault 5: Swapped SCK / WS pins on INMP441
+  const cSwap = new BreadboardCircuit();
+  cSwap.loadPreset('audio_duplex_ja');
+  cSwap.removeWire('w_mic_sck');
+  cSwap.removeWire('w_mic_ws');
+  cSwap.addWire({ from: 'basys3_ja:JA1', to: 'inmp441:WS', color: 'yellow' });
+  cSwap.addWire({ from: 'basys3_ja:JA2', to: 'inmp441:SCK', color: 'orange' });
+  assert.ok(cSwap.solve().warnings.some((w) => w.code === 'WARN_I2S_SWAP'), 'Must warn WARN_I2S_SWAP');
+
+  // 19d. End-to-End Cycle-Exact FPGA + Breadboard Full-Duplex Audio Loopback (Demo #13)
+  const audioDemo = DEMO_PROJECTS.find((p) => p.id === 'basys3_audio_duplex');
+  assert.ok(audioDemo, 'Missing Demo #13 basys3_audio_duplex');
+  const audioXdc = audioDemo.files.find((f) => f.type === 'xdc')?.content || '';
+  const synthAudio = await runFullSynthesis(
+    audioDemo.files.filter((f) => f.type === 'verilog'),
+    audioXdc,
+    { topModule: audioDemo.topModule, forceLocalWasm: true, preferBackend: false }
+  );
+  assert.equal(synthAudio.ok, true, 'Demo #13 synthesis must succeed');
+  const parsedAudioXdc = parseXdc(audioXdc, synthAudio.topPorts);
+  const audioDrcErrors = runVivadoDrc(synthAudio.topPorts, parsedAudioXdc).filter((d) => d.severity === 'ERROR');
+  assert.equal(audioDrcErrors.length, 0, `Demo #13 expected 0 DRC errors, got ${JSON.stringify(audioDrcErrors)}`);
+
+  const audioPinMap = {};
+  for (const [k, v] of Object.entries(parsedAudioXdc.ports || {})) if (v.pin) audioPinMap[k] = v.pin;
+  const audioSim = new Basys3JitSimulator();
+  audioSim.compile(synthAudio.simJson, audioDemo.topModule, audioPinMap);
+
+  const liveCircuit = new BreadboardCircuit();
+  liveCircuit.loadPreset('audio_duplex_ja');
+  const liveRuntime = new BreadboardDeviceRuntime(liveCircuit);
+  liveRuntime.setMicSource('sine440');
+  audioSim.setPmodCycleCallback((masks, setBit, cycle) => {
+    liveRuntime.onPmodEdge(masks, setBit, cycle);
+  });
+
+  // Step 24,000 FPGA cycles (~11.7 full 24-bit I2S frames at 100 MHz / 2048 cycles per frame)
+  const snap = audioSim.stepCycles(24000);
+  const micVuLeds = snap.ledMask & 0x7f;
+  const spkVuLeds = (snap.ledMask >> 8) & 0x7f;
+  const tele = liveRuntime.getTelemetry();
+  assert.ok(micVuLeds > 0, `Expected INMP441 Mic VU LED0-6 active, got 0x${micVuLeds.toString(16)}`);
+  assert.ok(spkVuLeds > 0, `Expected MAX98357A Speaker VU LED8-14 active, got 0x${spkVuLeds.toString(16)}`);
+  assert.ok(tele.spkFrameCount >= 4, `Expected >= 4 decoded MAX98357A I2S frames, got ${tele.spkFrameCount}`);
+  assert.ok(liveRuntime.popSpeakerAudioBuffer().length > 0, 'Expected non-empty decoded speaker PCM buffer');
+
+  // Removing Common GND breaks MAX98357A cleanly in real time
+  liveCircuit.removeWire('w_ja_common_gnd');
+  liveRuntime.refreshCircuit();
+  const brokenSol = liveCircuit.solve();
+  assert.equal(brokenSol.devices.max98357a.ok, false, 'MAX98357A must fail when Common GND is disconnected');
+  assert.ok(
+    brokenSol.errors.some((e) => e.code === 'ERR_NO_COMMON_GND'),
+    'Live ERC solution must report ERR_NO_COMMON_GND'
+  );
 });
 
 console.log('============================================================================');

@@ -33,6 +33,7 @@ import {
 } from '../hardware/basys3-vga-uart.js';
 import { VivadoHardwareDebugStudio } from '../hardware/hardware-debug-studio.js';
 import { VirtualPmodRack } from '../hardware/pmod-peripherals.js';
+import { VirtualBreadboardStudio } from '../hardware/virtual-breadboard-ui.js';
 import { VivadoSchematicViewer } from './schematic-viewer.js';
 import { VivadoWaveformViewer } from './waveform-viewer.js';
 import {
@@ -339,6 +340,8 @@ class VivadoWebStudioApp {
     this.pmodInspector = null;
     this.hwDebugStudio = null;
     this.virtualPmodRack = null;
+    this.breadboardStudio = null;
+    this._activeBreadboardCycleHook = null;
     this.jitSim = null;
     this._serialBridgeRunning = false;
     this._serialBridgeStatus = { running: false, host: '127.0.0.1', tcpPort: 7777, tcpClients: 0 };
@@ -860,6 +863,7 @@ class VivadoWebStudioApp {
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
     this.hwDebugStudio?.setSimulator?.(null);
+    this._syncBreadboardSimulator(null);
     this.synthesisResult = null;
     this.implResult = null;
     this.implComplete = false;
@@ -1917,6 +1921,53 @@ class VivadoWebStudioApp {
           onAudioActivity: () => {},
         });
       }
+      if (mounts.breadboardMount) {
+        this.breadboardStudio = new VirtualBreadboardStudio(mounts.breadboardMount, {
+          onAttachCycleHook: (fnOrNull) => {
+            this._activeBreadboardCycleHook = typeof fnOrNull === 'function' ? fnOrNull : null;
+            this.jitSim?.setPmodCycleCallback?.(this._activeBreadboardCycleHook);
+          },
+          onSetPmodInputBit: (header, bit, val) => {
+            this.jitSim?.setPmodInput?.(header, bit, val);
+          },
+          onCircuitChange: (solution) => {
+            if (!solution) return;
+            const shorts = Array.isArray(solution.shorts) ? solution.shorts : [];
+            const ercErrors = Array.isArray(solution.ercErrors)
+              ? solution.ercErrors
+              : Array.isArray(solution.errors)
+                ? solution.errors
+                : [];
+            const hasShort = Boolean(
+              solution.hasShortCircuit || solution.shortCircuit || solution.hasShort || shorts.length > 0
+            );
+            if (hasShort) {
+              const detail =
+                shorts[0]?.message ||
+                ercErrors[0]?.message ||
+                shorts[0]?.detail ||
+                (typeof shorts[0] === 'string' ? shorts[0] : 'VCC-to-GND or bus contention detected');
+              this._setStatusHint(`Breadboard Short Circuit: ${detail}`, 'warn');
+            } else if (ercErrors.length > 0) {
+              const firstErr =
+                ercErrors[0]?.message ||
+                ercErrors[0]?.detail ||
+                (typeof ercErrors[0] === 'string' ? ercErrors[0] : `${ercErrors.length} ERC error(s)`);
+              this._setStatusHint(`Breadboard ERC: ${firstErr}`, 'warn');
+            } else if (solution.wireCount > 0) {
+              this._setStatusHint(`Breadboard ERC OK (${solution.wireCount} wires verified)`, 'ok');
+            } else {
+              this._setStatusHint('Breadboard ready (0 wires)', '');
+            }
+          },
+          onLog: (msg, level) => {
+            this.tclConsole?.print?.(
+              msg,
+              level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info'
+            );
+          },
+        });
+      }
 
       if (typeof this.virtualBoard.attachPeripherals === 'function') {
         this.virtualBoard.attachPeripherals({
@@ -1925,6 +1976,7 @@ class VivadoWebStudioApp {
           pmodInspector: this.pmodInspector,
           debugStudio: this.hwDebugStudio,
           virtualPmods: this.virtualPmodRack,
+          breadboard: this.breadboardStudio,
         });
       }
 
@@ -2347,6 +2399,7 @@ class VivadoWebStudioApp {
     this.uartTerminal?.clearScreen?.();
     this.jitSim = null;
     this.hwDebugStudio?.setSimulator?.(null);
+    this._syncBreadboardSimulator(null);
     this.synthesisResult = null;
     this.implResult = null;
     this.implComplete = false;
@@ -4684,6 +4737,7 @@ class VivadoWebStudioApp {
     this.pendingBitstream = false;
     this.virtualBoard?.setBitfileLoaded?.(false, '');
     this.hwDebugStudio?.setSimulator?.(null);
+    this._syncBreadboardSimulator(null);
     this._syncHardwareDebugState();
     this.netlistTree?.clear?.();
     this._updateTopStatusBadge('Ready', 'neutral');
@@ -5703,10 +5757,18 @@ class VivadoWebStudioApp {
     this.tclConsole?.print(`INFO: [Hardware] ${hint}`, 'info');
   }
 
+  _syncBreadboardSimulator(sim) {
+    this.breadboardStudio?.attachSimulator?.(sim || null);
+    if (sim && this._activeBreadboardCycleHook) {
+      sim.setPmodCycleCallback?.(this._activeBreadboardCycleHook);
+    }
+  }
+
   _programPendingBitstreamToBoard({ fromQspi = false } = {}) {
     if (!this.jitSim || !this.virtualBoard || !this.project) return false;
     this.virtualBoard.attachSimulator?.(this.jitSim, this.synthesisResult);
     this.hwDebugStudio?.setSimulator?.(this.jitSim);
+    this._syncBreadboardSimulator(this.jitSim);
     this.virtualBoard.setBitfileLoaded?.(true, this.project.topModule);
     this.virtualBoard.setTurboMode?.(Boolean(this.project.recommendedTurbo));
     this.virtualBoard.start?.();
@@ -6071,6 +6133,7 @@ class VivadoWebStudioApp {
 
     this.virtualBoard?.attachSimulator?.(sim, this.synthesisResult);
     this.hwDebugStudio?.setSimulator?.(sim);
+    this._syncBreadboardSimulator(sim);
     this.virtualBoard?.setTurboMode?.(Boolean(this.project.recommendedTurbo));
 
     const nGates = sim.info?.numCombCells ?? sim.info?.cells ?? 0;

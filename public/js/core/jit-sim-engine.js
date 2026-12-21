@@ -1618,6 +1618,34 @@ export class Basys3JitSimulator {
     this.buttons = { btnC: 0, btnU: 0, btnL: 0, btnR: 0, btnD: 0 };
     this.pmodInputs = { JA: 0, JB: 0, JC: 0, JXADC: 0 };
 
+    // Cycle-exact Pmod hardware callback hook (Virtual Breadboard I2S/I2C peripherals)
+    this._pmodCycleCallback = null;
+    this._prevPmodOut = { JA: -1, JB: -1, JC: -1, JXADC: -1 };
+    this._pmodFastNets = new Int32Array(32);
+    this._pmodInputMutated = false;
+    this._setPmodInputBitFast = (header, bit, val) => {
+      const hdr = this.pmodNets[header] ? header : String(header || '').toUpperCase();
+      const netsArr = this.pmodNets[hdr];
+      if (!netsArr) return;
+      const b = bit & 7;
+      const bVal = val ? 1 : 0;
+      if (bVal) this.pmodInputs[hdr] |= (1 << b);
+      else this.pmodInputs[hdr] &= ~(1 << b);
+      const netId = netsArr[b];
+      if (netId >= 2) {
+        const dir = this.pmodDirs[hdr][b];
+        if (dir === 'input' || dir === 'inout') {
+          if (this.nets[netId] !== bVal) {
+            this.nets[netId] = bVal;
+            this._pmodInputMutated = true;
+          }
+          this._prevPmodOut[hdr] = bVal
+            ? (this._prevPmodOut[hdr] | (1 << b))
+            : (this._prevPmodOut[hdr] & ~(1 << b));
+        }
+      }
+    };
+
     // Simulation counters & physics state
     this.totalCycles = 0;
     this._combDirty = true;
@@ -2335,10 +2363,12 @@ export class Basys3JitSimulator {
 
       const portKey = String(rawPortBit || '').trim();
       const hit = this.portBitToNet.get(portKey) || this.portBitToNet.get(portKey.toLowerCase());
-      if (!hit || hit.net < 2) return false;
+      const isPmodConstOut = hit && hit.net >= 0 && hit.direction === 'output' &&
+        (pinInfo.group === 'JA' || pinInfo.group === 'JB' || pinInfo.group === 'JC' || pinInfo.group === 'JXADC');
+      if (!hit || (hit.net < 2 && !isPmodConstOut)) return false;
 
       this._assignSlot(pinInfo, hit.net, hit.direction);
-      assignedNets.add(hit.net);
+      if (hit.net >= 2) assignedNets.add(hit.net);
       return true;
     };
 
@@ -2413,7 +2443,17 @@ export class Basys3JitSimulator {
     this.hasLed = this.ledNets.some((n) => n >= 2);
     this.hasSevenSeg = this.anNets.some((n) => n >= 2) || this.segNets.some((n) => n >= 2);
     this.vgaConnected = (this.vgaHsyncNet >= 2 || this.vgaVsyncNet >= 2);
-    this.hasPmod = PMOD_HEADERS.some((h) => this.pmodNets[h].some((n) => n >= 2));
+    this.hasPmod = PMOD_HEADERS.some((h) => this.pmodNets[h].some((n) => n >= 0));
+    if (!this._pmodFastNets || this._pmodFastNets.length !== 32) {
+      this._pmodFastNets = new Int32Array(32);
+    }
+    for (let h = 0; h < 4; h++) {
+      const arr = this.pmodNets[PMOD_HEADERS[h]];
+      const base = h * 8;
+      for (let b = 0; b < 8; b++) {
+        this._pmodFastNets[base + b] = arr[b] >= 1 ? arr[b] : 0;
+      }
+    }
   }
 
   _autoMatchPortBit(clean, stem, idx, width, minIndex, hasExplicitBtnC) {
@@ -2518,7 +2558,7 @@ export class Basys3JitSimulator {
       if (cp === 'PS2Clk' || pinInfo.pin === 'C17') { if (overwrite || this.ps2ClkNet < 2) this.ps2ClkNet = net; }
       else if (cp === 'PS2Data' || pinInfo.pin === 'B17') { if (overwrite || this.ps2DataNet < 2) this.ps2DataNet = net; }
     } else if ((g === 'JA' || g === 'JB' || g === 'JC' || g === 'JXADC') && idx !== null && idx >= 0 && idx < 8) {
-      if (overwrite || this.pmodNets[g][idx] < 2) {
+      if (overwrite || this.pmodNets[g][idx] < 0) {
         this.pmodNets[g][idx] = net;
         this.pmodDirs[g][idx] = direction;
       }
@@ -2591,6 +2631,9 @@ export class Basys3JitSimulator {
     this._lastScanActivityCycle = -1;
     this._measuredMultiplexHz = 0;
     this._activeDigitsRecent = 0;
+
+    // Reset Pmod transition tracker so next cycle emits fresh initial masks
+    this._prevPmodOut = { JA: -1, JB: -1, JC: -1, JXADC: -1 };
 
     // Reset turbo counter trackers
     for (const tc of this._turboCounters) {
@@ -2774,6 +2817,32 @@ export class Basys3JitSimulator {
     this._combDirty = true;
   }
 
+  setPmodCycleCallback(cb) {
+    this._pmodCycleCallback = typeof cb === 'function' ? cb : null;
+    this._prevPmodOut = { JA: -1, JB: -1, JC: -1, JXADC: -1 };
+  }
+
+  _stepPmodCycleHook(pmodCb, curCycle) {
+    const v = this.nets;
+    const pn = this._pmodFastNets;
+    const ja = v[pn[0]]  | (v[pn[1]]  << 1) | (v[pn[2]]  << 2) | (v[pn[3]]  << 3) | (v[pn[4]]  << 4) | (v[pn[5]]  << 5) | (v[pn[6]]  << 6) | (v[pn[7]]  << 7);
+    const jb = v[pn[8]]  | (v[pn[9]]  << 1) | (v[pn[10]] << 2) | (v[pn[11]] << 3) | (v[pn[12]] << 4) | (v[pn[13]] << 5) | (v[pn[14]] << 6) | (v[pn[15]] << 7);
+    const jc = v[pn[16]] | (v[pn[17]] << 1) | (v[pn[18]] << 2) | (v[pn[19]] << 3) | (v[pn[20]] << 4) | (v[pn[21]] << 5) | (v[pn[22]] << 6) | (v[pn[23]] << 7);
+    const jx = v[pn[24]] | (v[pn[25]] << 1) | (v[pn[26]] << 2) | (v[pn[27]] << 3) | (v[pn[28]] << 4) | (v[pn[29]] << 5) | (v[pn[30]] << 6) | (v[pn[31]] << 7);
+    const prev = this._prevPmodOut;
+    if (ja !== prev.JA || jb !== prev.JB || jc !== prev.JC || jx !== prev.JXADC) {
+      prev.JA = ja;
+      prev.JB = jb;
+      prev.JC = jc;
+      prev.JXADC = jx;
+      this._pmodInputMutated = false;
+      pmodCb({ JA: ja, JB: jb, JC: jc, JXADC: jx }, this._setPmodInputBitFast, curCycle);
+      if (this._pmodInputMutated) {
+        this._evalComb(v);
+      }
+    }
+  }
+
   getPmodOutputMask(header) {
     const hdr = String(header || '').toUpperCase();
     if (!(hdr in this.pmodNets)) return 0;
@@ -2785,7 +2854,7 @@ export class Basys3JitSimulator {
     const nets = this.pmodNets[hdr];
     let mask = 0;
     for (let b = 0; b < 8; b++) {
-      if (nets[b] >= 2 && v[nets[b]]) mask |= (1 << b);
+      if (nets[b] >= 1 && v[nets[b]]) mask |= (1 << b);
     }
     return mask & 0xff;
   }
@@ -3422,7 +3491,7 @@ export class Basys3JitSimulator {
       const nets = this.pmodNets[hdr];
       let mask = 0;
       for (let b = 0; b < 8; b++) {
-        if (nets[b] >= 2 && v[nets[b]]) mask |= (1 << b);
+        if (nets[b] >= 1 && v[nets[b]]) mask |= (1 << b);
       }
       out[hdr] = mask;
     }
@@ -3544,6 +3613,9 @@ export class Basys3JitSimulator {
     const hasProbes = probes.length > 0;
     const ilaSamples = hasProbes ? [] : null;
     const ilaStride = hasProbes ? Math.max(1, Math.floor(n / 16)) : 0;
+
+    // Checked ONCE before hot loop -> zero overhead & zero closure capture when null
+    const pmodCb = this.hasPmod ? this._pmodCycleCallback : null;
 
     let nextEventCycle = this._peekNextEventCycle();
     let curCycle = this.totalCycles;
@@ -3675,6 +3747,11 @@ export class Basys3JitSimulator {
           values[pr.name] = typeof val === 'bigint' ? Number(val & 0xffffffffn) : val;
         }
         ilaSamples.push({ cycle: curCycle, values });
+      }
+
+      // 8. Cycle-exact Pmod hardware callback hook (zero overhead when pmodCb === null)
+      if (pmodCb !== null) {
+        this._stepPmodCycleHook(pmodCb, curCycle);
       }
     }
 
