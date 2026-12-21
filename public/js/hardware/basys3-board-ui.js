@@ -186,8 +186,16 @@ export class VirtualBasys3Board {
     this.running = false;
     this.speedPreset = 'max_rt';
     this.turboMode = false;
+    this.ecoMode = false;
     this.bounceEnabled = false;
     this.switchesWord = 0x0000;
+    this._interactionBusy = false;
+    this._workerUnsub = null;
+    this._workerCompiledUnsub = null;
+    this._lastIlaDrawMs = 0;
+    this._lastTelemetryDrawMs = 0;
+    this._ilaCssW = 0;
+    this._ilaCssH = 0;
 
     // Stage viewport Zoom & Pan state
     this.zoom = 1;
@@ -272,7 +280,7 @@ export class VirtualBasys3Board {
       this._buildDom();
       this._bindEvents();
       this._syncAllControls();
-      this._drawIlaCanvas();
+      this._drawIlaCanvas({ force: true });
     }
   }
 
@@ -280,10 +288,40 @@ export class VirtualBasys3Board {
      Public Hardware Manager API (Section 2.5 Contract)
      ======================================================================== */
 
+  _isWorkerSimActive() {
+    return Boolean(this.sim && this.sim.isWorkerActive);
+  }
+
+  _detachWorkerListeners() {
+    if (typeof this._workerUnsub === 'function') {
+      try {
+        this._workerUnsub();
+      } catch (_err) {
+        // ignore
+      }
+    }
+    this._workerUnsub = null;
+
+    if (typeof this._workerCompiledUnsub === 'function') {
+      try {
+        this._workerCompiledUnsub();
+      } catch (_err) {
+        // ignore
+      }
+    }
+    this._workerCompiledUnsub = null;
+  }
+
   /**
-   * Attach a compiled Basys3JitSimulator instance and optional synthesis result.
+   * Attach a compiled Basys3JitSimulator or Basys3WorkerSimClient instance and optional synthesis result.
    */
   attachSimulator(jitSim, synthesisResult = null) {
+    // Clean up any previous Worker subscriptions and pause old worker loop if replacing
+    if (this.sim && this.sim !== jitSim && this.sim.isWorkerActive) {
+      this.sim.pauseWorkerLoop?.();
+    }
+    this._detachWorkerListeners();
+
     this.sim = jitSim || null;
     this.synthesisResult = synthesisResult || null;
 
@@ -292,7 +330,22 @@ export class VirtualBasys3Board {
     }
 
     if (this.sim) {
-      // Sync physical board switches, latched buttons, PMOD inputs, and turbo setting
+      // Subscribe once to off-thread Worker snapshots & async compile completion
+      if (this.sim.isWorkerActive && typeof this.sim.onSnapshot === 'function') {
+        this._workerUnsub = this.sim.onSnapshot((snapshot, meta) => {
+          this._onWorkerSnapshot(snapshot, meta);
+        });
+      }
+      if (this.sim.isWorkerActive && typeof this.sim.onCompiled === 'function') {
+        this._workerCompiledUnsub = this.sim.onCompiled(() => {
+          if (this._destroyed) return;
+          this._refreshAvailableProbes();
+          this._renderProbePopoverList();
+          this._updateRibbonStatus();
+        });
+      }
+
+      // Sync physical board switches, latched buttons, PMOD inputs, speed, turbo, and eco settings
       this._pushSwitchesToSim();
       for (const def of BUTTON_DEFS) {
         if (this.buttonActive[def.role]) {
@@ -307,7 +360,10 @@ export class VirtualBasys3Board {
           }
         }
       }
+      const preset = SPEED_PRESETS[this.speedPreset] || SPEED_PRESETS.max_rt;
+      this.sim.setSpeedPreset?.(this.speedPreset, preset.hz);
       this.sim.setTurboMode?.(this.turboMode, 1000);
+      this.sim.setEcoMode?.(this.ecoMode);
       this._refreshAvailableProbes();
     } else {
       this.availableSimProbes = [];
@@ -319,7 +375,7 @@ export class VirtualBasys3Board {
     this._clearVisualOutputs();
     this._renderProbePopoverList();
     this._updateRibbonStatus();
-    this._drawIlaCanvas();
+    this._drawIlaCanvas({ force: true });
     this.peripherals.debugStudio?.setSimulator?.(this.sim);
     this.peripherals.breadboard?.attachSimulator?.(this.sim);
     this._syncDebugStudioConnection();
@@ -542,22 +598,46 @@ export class VirtualBasys3Board {
 
     this._syncHardwareConnectionDom();
     this._pushHwStateToBreadboard();
-    this._scheduleNextFrame();
-    this._log('Hardware clock started (100.000 MHz oscillator W5).', 'info');
+    if (this._isWorkerSimActive()) {
+      const preset = SPEED_PRESETS[this.speedPreset] || SPEED_PRESETS.max_rt;
+      this.sim.setSpeedPreset?.(this.speedPreset, preset.hz);
+      this.sim.setTurboMode?.(this.turboMode, 1000);
+      this.sim.setEcoMode?.(this.ecoMode);
+      this.sim.startWorkerLoop?.({
+        speedPreset: this.speedPreset,
+        targetHz: preset.hz,
+        turboMode: this.turboMode,
+        ecoMode: this.ecoMode,
+      });
+      this._log('Hardware clock started (100.000 MHz oscillator W5 — Worker Multi-Core).', 'info');
+    } else {
+      this._scheduleNextFrame();
+      this._log('Hardware clock started (100.000 MHz oscillator W5).', 'info');
+    }
     this._emitStateChange();
     return true;
+  }
+
+  /**
+   * Alias for start() to match run()/pause() transport semantics.
+   */
+  run() {
+    return this.start();
   }
 
   /**
    * Pause continuous simulation loop.
    */
   pause() {
+    if (this._isWorkerSimActive()) {
+      this.sim.pauseWorkerLoop?.();
+    }
     if (!this.running && this._rafId === null && this._timerFallbackId === null) return;
     this.running = false;
     this._cancelScheduledFrame();
     this.measuredHz = 0;
     this._updateRibbonStatus();
-    this._updateTelemetryDom();
+    this._updateTelemetryDom(this._lastSnapshot, { force: true });
     this._pushHwStateToBreadboard();
     this._emitStateChange();
   }
@@ -596,10 +676,21 @@ export class VirtualBasys3Board {
       typeof this.sim.stepCycles === 'function'
     ) {
       const snap = this.sim.stepCycles(1);
-      this._applySnapshot(snap);
+      if (this._isWorkerSimActive()) {
+        // Worker will post back the fresh post-reset snapshot via onSnapshot -> _onWorkerSnapshot
+        this._updateTelemetryDom(this._lastSnapshot, { force: true });
+        this._drawIlaCanvas({ force: true });
+        this._pushHwStateToBreadboard();
+      } else if (snap && typeof snap === 'object' && typeof snap.then !== 'function') {
+        this._applySnapshot(snap);
+      } else {
+        this._updateTelemetryDom(this._lastSnapshot, { force: true });
+        this._drawIlaCanvas({ force: true });
+        this._pushHwStateToBreadboard();
+      }
     } else {
-      this._updateTelemetryDom();
-      this._drawIlaCanvas();
+      this._updateTelemetryDom(this._lastSnapshot, { force: true });
+      this._drawIlaCanvas({ force: true });
       this._pushHwStateToBreadboard();
     }
 
@@ -641,6 +732,13 @@ export class VirtualBasys3Board {
       this._syncInputsToSim();
       this._syncHardwareConnectionDom();
       this._emitConnectionChange();
+    }
+
+    if (this._isWorkerSimActive()) {
+      // Worker steps asynchronously and delivers the fresh snapshot via onSnapshot -> _onWorkerSnapshot
+      const snapshot = this.sim.stepCycles(count);
+      this._emitStateChange();
+      return snapshot ?? null;
     }
 
     const t0 = nowMs();
@@ -1069,6 +1167,48 @@ export class VirtualBasys3Board {
     this._emitStateChange();
   }
 
+  /**
+   * Toggle Eco Mode for low-power laptops (forwards to Web Worker and throttles
+   * ILA canvas & telemetry text redraws to ~10–12 FPS).
+   */
+  setEcoMode(enabled) {
+    this.ecoMode = Boolean(enabled);
+    this.sim?.setEcoMode?.(this.ecoMode);
+    if (this.dom.ecoModeCheck) {
+      this.dom.ecoModeCheck.checked = this.ecoMode;
+    }
+    if (this.dom.ecoModeLabel) {
+      this.dom.ecoModeLabel.classList.toggle('is-eco-active', this.ecoMode);
+      this.dom.ecoModeLabel.style.borderColor = this.ecoMode ? 'rgba(46, 229, 107, 0.65)' : '';
+      this.dom.ecoModeLabel.style.background = this.ecoMode ? 'rgba(46, 229, 107, 0.14)' : '';
+      this.dom.ecoModeLabel.style.color = this.ecoMode ? '#2ee56b' : '';
+    }
+    this._log(
+      this.ecoMode
+        ? 'Eco Mode enabled (low-power ~10–12 FPS ILA & telemetry refresh for laptops).'
+        : 'Eco Mode disabled (standard interactive refresh rate).',
+      'info'
+    );
+    this._emitStateChange();
+    return this.ecoMode;
+  }
+
+  /**
+   * Prioritize drag/pan smoothness while the user interacts with Breadboard or Stage.
+   * When busy=true, skips heavy ILA canvas repaints and telemetry DOM writes while
+   * keeping ILA sample ingestion in memory; flushes immediately on busy=false.
+   */
+  setInteractionBusy(busy) {
+    const next = Boolean(busy);
+    const prev = this._interactionBusy;
+    this._interactionBusy = next;
+    if (prev && !next) {
+      this._updateTelemetryDom(this._lastSnapshot, { force: true });
+      this._drawIlaCanvas({ force: true });
+    }
+    return this._interactionBusy;
+  }
+
   setSpeedPreset(presetKey) {
     if (!SPEED_PRESETS[presetKey]) return;
     this.speedPreset = presetKey;
@@ -1076,6 +1216,8 @@ export class VirtualBasys3Board {
     if (this.dom.speedSelect) {
       this.dom.speedSelect.value = presetKey;
     }
+    const preset = SPEED_PRESETS[presetKey];
+    this.sim?.setSpeedPreset?.(this.speedPreset, preset.hz);
     this._emitStateChange();
   }
 
@@ -1094,6 +1236,9 @@ export class VirtualBasys3Board {
       running: this.running,
       speedPreset: this.speedPreset,
       turboMode: this.turboMode,
+      ecoMode: this.ecoMode,
+      workerActive: this._isWorkerSimActive(),
+      interactionBusy: this._interactionBusy,
       bounceEnabled: this.bounceEnabled,
       switchesWord: this.switchesWord,
       buttons: { ...this.buttonActive },
@@ -1114,6 +1259,7 @@ export class VirtualBasys3Board {
     if (this._destroyed) return;
     this._destroyed = true;
     this.pause();
+    this._detachWorkerListeners();
 
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
@@ -1345,6 +1491,14 @@ export class VirtualBasys3Board {
     this.dom.targetText = targetText;
     this.dom.ribbonDoneTag = doneTag;
 
+    // Compact Simulation Engine Status Badge (Worker Multi-Core vs Main Thread)
+    const engineBadge = document.createElement('span');
+    engineBadge.id = 'vb3-engine-badge';
+    engineBadge.className = 'vb3-scan-badge is-idle vb3-engine-badge';
+    engineBadge.textContent = 'Main Thread';
+    engineBadge.title = 'FPGA simulation execution engine';
+    this.dom.engineBadge = engineBadge;
+
     // Micro-USB Cable Plug / Unplug Toggle Button
     const usbToggleBtn = document.createElement('button');
     usbToggleBtn.type = 'button';
@@ -1441,6 +1595,20 @@ export class VirtualBasys3Board {
     this.dom.bounceLabel = bounceLabel;
     this.dom.bounceCheck = bounceCheck;
 
+    // Compact Eco Mode checkbox (low-power laptop mode)
+    const ecoModeLabel = document.createElement('label');
+    ecoModeLabel.className = 'vb3-toggle-check';
+    ecoModeLabel.title = 'Low-power Eco Mode: reduces simulation budget & throttles ILA/telemetry redraws to ~10–12 FPS';
+    const ecoModeCheck = document.createElement('input');
+    ecoModeCheck.type = 'checkbox';
+    ecoModeCheck.id = 'vb3-eco-mode-check';
+    ecoModeCheck.checked = this.ecoMode;
+    const ecoModeSpan = document.createElement('span');
+    ecoModeSpan.textContent = 'Eco Mode';
+    ecoModeLabel.append(ecoModeCheck, ecoModeSpan);
+    this.dom.ecoModeLabel = ecoModeLabel;
+    this.dom.ecoModeCheck = ecoModeCheck;
+
     // Quick Switch Hex/Bin Setter
     const hexGroup = document.createElement('div');
     hexGroup.className = 'vb3-hex-group';
@@ -1471,12 +1639,14 @@ export class VirtualBasys3Board {
 
     topRow.append(
       targetPill,
+      engineBadge,
       usbToggleBtn,
       this._makeDivider(),
       transportGroup,
       speedSelect,
       turboLabel,
       bounceLabel,
+      ecoModeLabel,
       this._makeDivider(),
       hexGroup
     );
@@ -2298,6 +2468,10 @@ export class VirtualBasys3Board {
       this.setBounceEnabled(e.target.checked);
     });
 
+    this._on(this.dom.ecoModeCheck, 'change', (e) => {
+      this.setEcoMode(e.target.checked);
+    });
+
     // Breadboard & Quick Pmod Lab tab switcher
     this._on(this.dom.pmodTabBreadboardBtn, 'click', () => this.setPmodLabView('breadboard'));
     this._on(this.dom.pmodTabQuickBtn, 'click', () => this.setPmodLabView('quick'));
@@ -2524,7 +2698,7 @@ export class VirtualBasys3Board {
 
     this._on(this.dom.ilaClearBtn, 'click', () => {
       this._clearIlaBuffer();
-      this._drawIlaCanvas();
+      this._drawIlaCanvas({ force: true });
     });
 
     this._on(this.dom.ilaExportVcdBtn, 'click', () => {
@@ -2578,7 +2752,7 @@ export class VirtualBasys3Board {
         const frac = Math.min(0.9999, Math.max(0, relX / plotW));
         this.ilaHoverSample = Math.floor(frac * this.ilaCapturedCount);
       }
-      this._drawIlaCanvas();
+      this._drawIlaCanvas({ force: true });
     });
 
     this._on(this.dom.ilaCanvas, 'pointerleave', () => {
@@ -2586,7 +2760,7 @@ export class VirtualBasys3Board {
       if (this.dom.ilaCursorReadout) {
         this.dom.ilaCursorReadout.textContent = 'Hover waveform to inspect sample values';
       }
-      this._drawIlaCanvas();
+      this._drawIlaCanvas({ force: true });
     });
 
     // 8. Stage Viewport Zoom & Pan (Wheel zoom-to-cursor, Drag Pan, Floating Controls, Auto-Fit)
@@ -2597,7 +2771,11 @@ export class VirtualBasys3Board {
       this._resizeObserver = new ResizeObserver((entries) => {
         for (const entry of entries) {
           if (entry.target === this.dom.ilaCanvasWrap) {
-            this._drawIlaCanvas();
+            const boxW = entry.contentRect?.width;
+            const boxH = entry.contentRect?.height;
+            if (boxW > 0) this._ilaCssW = Math.round(boxW);
+            if (boxH > 0) this._ilaCssH = Math.round(boxH);
+            this._drawIlaCanvas({ force: true });
           } else if (entry.target === this.dom.stageViewport) {
             const w = this.dom.stageViewport?.clientWidth || 0;
             const h = this.dom.stageViewport?.clientHeight || 0;
@@ -2828,10 +3006,23 @@ export class VirtualBasys3Board {
     }
   }
 
+  _onWorkerSnapshot(snapshot, meta) {
+    if (this._destroyed || !snapshot) return;
+    if (meta && typeof meta.measuredHz === 'number' && Number.isFinite(meta.measuredHz)) {
+      this.measuredHz = meta.measuredHz;
+    } else if (typeof snapshot.measuredHz === 'number' && Number.isFinite(snapshot.measuredHz)) {
+      this.measuredHz = snapshot.measuredHz;
+    }
+    if (meta && meta.breadboardTelemetry !== undefined) {
+      snapshot.breadboardTelemetry = meta.breadboardTelemetry;
+    }
+    this._applySnapshot(snapshot);
+  }
+
   _onAnimationFrame(timestamp) {
     this._rafId = null;
     this._timerFallbackId = null;
-    if (!this.running || this._destroyed) return;
+    if (!this.running || this._destroyed || this._isWorkerSimActive()) return;
 
     if (!this.isPoweredAndConnected()) {
       this.pause();
@@ -2863,9 +3054,13 @@ export class VirtualBasys3Board {
       const snapshot = this.sim.stepCycles(cyclesToRun);
       const computeMs = Math.max(0.05, nowMs() - t0);
 
-      // Dynamic 60 FPS budget controller (~9.5ms compute target inside 16.6ms frame)
+      // Dynamic 60 FPS budget controller (4.5ms normal, 2.5ms Eco, 1.5ms during drag/pan)
       if (preset.hz === null) {
-        const TARGET_BUDGET_MS = 9.5;
+        const TARGET_BUDGET_MS = this._interactionBusy
+          ? 1.5
+          : this.ecoMode
+            ? 2.5
+            : 4.5;
         if (computeMs > 24) {
           this.adaptiveCyclesPerFrame = Math.max(1_000, Math.floor(this.adaptiveCyclesPerFrame * 0.48));
         } else if (computeMs < 0.25) {
@@ -2922,13 +3117,15 @@ export class VirtualBasys3Board {
         this._renderPmodFromSnapshot(snapshot);
         this._renderUartActivity(snapshot);
       }
-      this._updateTelemetryDom(snapshot);
+      if (!this._interactionBusy) {
+        this._updateTelemetryDom(snapshot);
+      }
     }
 
-    // Record Virtual ILA samples & redraw waveform strip
+    // Record Virtual ILA samples & redraw waveform strip (skip canvas paint while dragging/panning)
     if (!this.ilaPaused) {
       this._ingestIlaFromSnapshot(snapshot);
-      if (this.dom.ilaCanvas) {
+      if (this.dom.ilaCanvas && !this._interactionBusy) {
         this._drawIlaCanvas();
       }
     }
@@ -3054,8 +3251,18 @@ export class VirtualBasys3Board {
     }
   }
 
-  _updateTelemetryDom(snapshot = this._lastSnapshot) {
+  _updateTelemetryDom(snapshot = this._lastSnapshot, { force = false } = {}) {
     if (!this.dom.metricTime) return;
+    if (!force && this._interactionBusy) return;
+    if (!force && this.ecoMode) {
+      const now = nowMs();
+      if (this._lastTelemetryDrawMs > 0 && (now - this._lastTelemetryDrawMs) < 85) {
+        return;
+      }
+      this._lastTelemetryDrawMs = now;
+    } else if (force) {
+      this._lastTelemetryDrawMs = nowMs();
+    }
     this.dom.metricTime.textContent = formatSimTimeNs(this.simTimeNs);
     this.dom.metricCycles.textContent = Math.floor(this.totalCycles).toLocaleString('en-US');
     this.dom.metricSpeed.textContent = formatFreqHz(this.measuredHz);
@@ -3253,14 +3460,29 @@ export class VirtualBasys3Board {
     return this.ilaCycleStamps[ringIdx];
   }
 
-  _drawIlaCanvas() {
+  _drawIlaCanvas({ force = false } = {}) {
+    if (!force && this._interactionBusy) return;
     const canvas = this.dom.ilaCanvas;
     const wrap = this.dom.ilaCanvasWrap;
     if (!canvas || !wrap) return;
 
+    const now = nowMs();
+    const minIntervalMs = this.ecoMode ? 100 : 50;
+    if (!force && this._lastIlaDrawMs > 0 && (now - this._lastIlaDrawMs) < minIntervalMs) {
+      return;
+    }
+    this._lastIlaDrawMs = now;
+
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const cssW = Math.max(300, wrap.clientWidth || 760);
-    const cssH = Math.max(120, wrap.clientHeight || 156);
+    // Use ResizeObserver-cached CSS dimensions to eliminate forced layout reflow every frame
+    if (!(this._ilaCssW > 0) || !(this._ilaCssH > 0)) {
+      const measuredW = wrap.clientWidth || 0;
+      const measuredH = wrap.clientHeight || 0;
+      if (measuredW > 0) this._ilaCssW = measuredW;
+      if (measuredH > 0) this._ilaCssH = measuredH;
+    }
+    const cssW = Math.max(300, this._ilaCssW || 760);
+    const cssH = Math.max(120, this._ilaCssH || 156);
     const targetW = Math.floor(cssW * dpr);
     const targetH = Math.floor(cssH * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -3463,7 +3685,7 @@ export class VirtualBasys3Board {
         }
         this.sim?.setWatchedProbes?.(this.selectedSimProbeNames);
         this._rebuildIlaChannels();
-        this._drawIlaCanvas();
+        this._drawIlaCanvas({ force: true });
       });
       const txt = document.createElement('span');
       txt.textContent = probe.width > 1 ? `${probe.name} [${probe.width}b]` : probe.name;
@@ -3626,7 +3848,9 @@ export class VirtualBasys3Board {
       const previewFn = this.sim.peekSnapshot || this.sim.evalCombinational;
       if (typeof previewFn === 'function') {
         const snap = previewFn.call(this.sim);
-        if (snap) this._applySnapshot(snap);
+        if (!this._isWorkerSimActive() && snap && typeof snap === 'object' && typeof snap.then !== 'function') {
+          this._applySnapshot(snap);
+        }
       }
     }
   }
@@ -3667,6 +3891,16 @@ export class VirtualBasys3Board {
 
     if (this.dom.targetText) {
       this.dom.targetText.textContent = this._getTargetLabel();
+    }
+
+    if (this.dom.engineBadge) {
+      const isWorker = this._isWorkerSimActive();
+      this.dom.engineBadge.textContent = isWorker ? 'Worker Multi-Core' : 'Main Thread';
+      this.dom.engineBadge.classList.toggle('is-idle', !isWorker);
+      this.dom.engineBadge.classList.toggle('is-worker-active', isWorker);
+      this.dom.engineBadge.title = isWorker
+        ? 'FPGA simulation running off-thread in dedicated Web Worker (zero main-thread lag)'
+        : 'FPGA simulation running on Main Thread (adaptive fallback mode)';
     }
 
     if (this.dom.runBtn) {

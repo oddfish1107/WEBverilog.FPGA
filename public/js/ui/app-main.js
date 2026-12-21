@@ -21,6 +21,7 @@ import {
   generateVerilogNetlistFromYosysJson,
 } from '../core/yosys-compile.js';
 import { Basys3JitSimulator } from '../core/jit-sim-engine.js';
+import { Basys3WorkerSimClient } from '../core/fpga-worker-client.js';
 import {
   parseVcd,
   runBehavioralSimulation,
@@ -619,6 +620,10 @@ class VivadoWebStudioApp {
     if (this.project && this.projectStore.getProject(this.project.id)) {
       this.saveProjectToStorage();
     }
+    this.virtualBoard?.attachSimulator?.(null);
+    this._terminateHardwareSimulator();
+    this.hwDebugStudio?.setSimulator?.(null);
+    this._syncBreadboardSimulator(null);
     this.showStartPage();
   }
 
@@ -859,9 +864,10 @@ class VivadoWebStudioApp {
 
     this.virtualBoard?.pause?.();
     this.virtualBoard?.setBitfileLoaded?.(false, '');
+    this.virtualBoard?.attachSimulator?.(null);
     this.vgaMonitor?.reset?.();
     this.uartTerminal?.clearScreen?.();
-    this.jitSim = null;
+    this._terminateHardwareSimulator();
     this.hwDebugStudio?.setSimulator?.(null);
     this._syncBreadboardSimulator(null);
     this.synthesisResult = null;
@@ -1923,6 +1929,7 @@ class VivadoWebStudioApp {
       }
       if (mounts.breadboardMount) {
         this.breadboardStudio = new VirtualBreadboardStudio(mounts.breadboardMount, {
+          onInteractionStateChange: (busy) => this.virtualBoard?.setInteractionBusy?.(busy),
           onAttachCycleHook: (fnOrNull) => {
             this._activeBreadboardCycleHook = typeof fnOrNull === 'function' ? fnOrNull : null;
             this.jitSim?.setPmodCycleCallback?.(this._activeBreadboardCycleHook);
@@ -2399,9 +2406,10 @@ class VivadoWebStudioApp {
     // Pause running simulation cleanly when changing project
     this.virtualBoard?.pause?.();
     this.virtualBoard?.setBitfileLoaded?.(false, '');
+    this.virtualBoard?.attachSimulator?.(null);
     this.vgaMonitor?.reset?.();
     this.uartTerminal?.clearScreen?.();
-    this.jitSim = null;
+    this._terminateHardwareSimulator();
     this.hwDebugStudio?.setSimulator?.(null);
     this._syncBreadboardSimulator(null);
     this.synthesisResult = null;
@@ -5761,18 +5769,55 @@ class VivadoWebStudioApp {
     this.tclConsole?.print(`INFO: [Hardware] ${hint}`, 'info');
   }
 
+  _terminateHardwareSimulator() {
+    if (this.jitSim) {
+      try {
+        this.jitSim.pauseWorkerLoop?.();
+        this.jitSim.terminate?.();
+      } catch {
+        /* ignore worker teardown errors */
+      }
+      this.jitSim = null;
+    }
+  }
+
+  _createHardwareSimulator() {
+    this._terminateHardwareSimulator();
+    return new Basys3WorkerSimClient({ preferWorker: true });
+  }
+
   _syncBreadboardSimulator(sim) {
     this.breadboardStudio?.attachSimulator?.(sim || null);
-    if (sim && this._activeBreadboardCycleHook) {
-      sim.setPmodCycleCallback?.(this._activeBreadboardCycleHook);
+    if (sim) {
+      if (this._activeBreadboardCycleHook) {
+        sim.setPmodCycleCallback?.(this._activeBreadboardCycleHook);
+      }
+      this.breadboardStudio?.syncToWorker?.();
     }
   }
 
   _programPendingBitstreamToBoard({ fromQspi = false } = {}) {
-    if (!this.jitSim || !this.virtualBoard || !this.project) return false;
+    if (!this.virtualBoard || !this.project) return false;
+    if (!this.jitSim) {
+      if (!this.synthesisResult?.simJson) return false;
+      const topPorts = this._getTopPorts();
+      const parsedXdc = parseXdc(this._getProjectXdcText(), topPorts);
+      const pinMap = {};
+      for (const [portBit, cfg] of Object.entries(parsedXdc.ports || {})) {
+        if (cfg.pin) pinMap[portBit] = cfg.pin;
+      }
+      const sim = this._createHardwareSimulator();
+      sim.compile(
+        this.synthesisResult.simJson,
+        this.synthesisResult.topModule || this.project.topModule,
+        pinMap
+      );
+      this.jitSim = sim;
+    }
     this.virtualBoard.attachSimulator?.(this.jitSim, this.synthesisResult);
     this.hwDebugStudio?.setSimulator?.(this.jitSim);
     this._syncBreadboardSimulator(this.jitSim);
+    this.breadboardStudio?.syncToWorker?.();
     this.virtualBoard.setBitfileLoaded?.(true, this.project.topModule);
     this.virtualBoard.setTurboMode?.(Boolean(this.project.recommendedTurbo));
     this.virtualBoard.start?.();
@@ -6024,7 +6069,7 @@ class VivadoWebStudioApp {
           for (const [portBit, cfg] of Object.entries(parsedXdc.ports || {})) {
             if (cfg.pin) pinMap[portBit] = cfg.pin;
           }
-          const sim = new Basys3JitSimulator();
+          const sim = this._createHardwareSimulator();
           sim.compile(
             this.synthesisResult.simJson,
             this.synthesisResult.topModule || this.project.topModule,
@@ -6126,24 +6171,29 @@ class VivadoWebStudioApp {
       if (cfg.pin) pinMap[portBit] = cfg.pin;
     }
 
-    const sim = new Basys3JitSimulator();
-    sim.compile(
+    const sim = this._createHardwareSimulator();
+    const compileResult = sim.compile(
       this.synthesisResult.simJson,
       this.synthesisResult.topModule || this.project.topModule,
       pinMap
     );
+    if (compileResult && typeof compileResult.then === 'function') {
+      await compileResult;
+    }
     this.jitSim = sim;
     this.bitstreamReady = true;
 
     this.virtualBoard?.attachSimulator?.(sim, this.synthesisResult);
     this.hwDebugStudio?.setSimulator?.(sim);
     this._syncBreadboardSimulator(sim);
+    this.breadboardStudio?.syncToWorker?.();
     this.virtualBoard?.setTurboMode?.(Boolean(this.project.recommendedTurbo));
 
     const nGates = sim.info?.numCombCells ?? sim.info?.cells ?? 0;
     const nFfs = sim.info?.numFfCells ?? sim.info?.ffs ?? 0;
+    const simEngineLabel = sim.isWorkerActive ? 'Worker Multi-Core JIT' : 'JIT';
     this.tclConsole?.print(
-      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to JIT (${nGates} gates, ${nFfs} FFs).`,
+      `INFO: [Bitgen] Virtual Bitstream "${this.project.topModule}.bit" generated & compiled to ${simEngineLabel} (${nGates} gates, ${nFfs} FFs).`,
       'info'
     );
 

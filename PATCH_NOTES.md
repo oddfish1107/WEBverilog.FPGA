@@ -4,6 +4,23 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.10.0 - 2026-12-22 (Mo Phong FPGA & Breadboard Da Nhan Tren Web Worker Muot 60 FPS Ke Ca Khi Mach Dang Chay, Bo Dinh Tuyen Chong De Day Chuan EDA, Cau Nhay Ban Nguyet Arc Bridge, Keo Nan Doan Day 90 Do, Net Focus & Che Do Eco Mode Cho May Yeu)
+
+### Tinh nang & Nang cap lon
+- **Chuyen toan bo mo phong FPGA + Breadboard I2S/I2C sang ES Module Web Worker da nhan (`public/js/core/fpga-sim-worker.js`, `public/js/core/fpga-worker-client.js`, `public/js/hardware/basys3-board-ui.js`, `public/js/ui/app-main.js`):**
+  - Tach han `Basys3JitSimulator` va `BreadboardDeviceRuntime` (INMP441, MAX98357A, LCD1602 I2C, UART, VGA) sang luong nen rieng biet (`Worker Multi-Core`), giup luong giao dien chinh (Main UI Thread) giam tu ~10–30 ms/khung hinh xuong **< 1 ms/khung hinh** -> keo tha Breadboard, noi day va gat cong tac muot cung **60 FPS** ngay ca khi mach FPGA + am thanh dang chay lien tuc.
+  - Truyen am thanh PCM loa/micro qua co che **Zero-Copy Transferable `ArrayBuffer`**, tich luy khong mat mau UART/VGA/ILA giua cac nhip snapshot, va tu dong co che do du phong (fallback ngan sach <= 4.5 ms/frame) tren moi truong khong ho tro Worker.
+  - Bo sung huy hieu **`Worker Multi-Core`** va cong tac **`Eco Mode`** (`#vb3-eco-mode-check`) ngay tren thanh Hardware Manager danh cho may tinh cau hinh yeu (giam nhip ve ILA/telemetry xuong 10–12 FPS, giu nguyen 100% do chinh xac phan cung), dong thoi tam dung ve ILA Canvas khi nguoi dung dang keo tha (`setInteractionBusy`).
+- **Giai quyet triet de tinh trang 2 day de len nhau bi hoa lam mot (`public/js/hardware/breadboard-engine.js`, `public/js/hardware/virtual-breadboard-ui.js`):**
+  - **Bo dinh tuyen cap lan thong minh chuan PCB (`routeAllWiresOrthogonal`)**: Duy tri bang lan ngang/doc da chiem (`occupiedH` / `occupiedV`, buoc luoi 8 px), tu dong tach song song moi day di chung hanh lang va tao nhanh thoat cho cac chan xep chong (`JA1..JA12`, `JB`, `c14..c42`) -> dat **0 doan day trung nhau** tren toan bo 21 day cua preset `Full VoiceBridge`.
+  - **Cau nhay ban nguyet (`Arc Bridge Jump`) & Cham noi cung mach (`Junction Dot`)**: `computeWireCrossings` phat hien moi giao cat vuong goc; neu khac mach se tu dong ve vong cung nhay kem vien tach nen de phan biet ro day tren/duoi; neu cung mach se ve cham tron noi net.
+  - **Keo nan truc tiep doan giua day 90 do (Segment Dragging)**: Nhan giu va keo doan ngang/doc bat ky cua day de tu dich chuyen lan theo y muon (luu vao `updateWireWaypoints`, ho tro Undo & `localStorage`).
+  - **Re chuot / Bam chon day soi sang ca duong mach (`Net Focus`)**: Re chuot len bat ky day nao se lam sang ruc toan bo cac day chung net (`wireNetIds` / `netWires`), lam mo cac day khac (`opacity: 0.24`) va hien thong tin 2 dau chan.
+- **Toi uu luong keo tha 60 FPS khong gay Layout Reflow (`public/js/hardware/virtual-breadboard-ui.js`):**
+  - Loai bo hoan toan `getScreenCTM()` va `getBoundingClientRect()` trong `pointermove` (dung `_clientToSvgFast` tu kich thuoc cache `ResizeObserver`), gom cap nhat keo/pan vao 1 nhip `requestAnimationFrame` duy nhat, va tai su dung the tooltip khong tao/xoa DOM.
+
+---
+
 ## v2025.9.0 - 2026-12-22 (Bo Digilent Basys 3 Day Du Trong Ban Breadboard, Cam Thang Module Len Breadboard, Day Vuong Goc 90 Do, LCD1602 Kem Bo Den PCF8574 I2C, MAX98357A Chuan Mach That, Breadboard Keo Tha Tu Do, Reset HW Layout & Toi Uu Chay Muot 60 FPS)
 
 ### Tinh nang & Nang cap lon

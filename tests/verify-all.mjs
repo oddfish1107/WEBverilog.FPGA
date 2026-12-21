@@ -1222,6 +1222,183 @@ await test('20. Patch v2025.9.0 (Snap-to-Breadboard, 90-Deg Orthogonal Wires, PC
   assert.equal(board.pmodLabView, 'breadboard', 'resetHardwareLayout must restore Unified Basys 3 + Breadboard view');
 });
 
+// 21. v2025.10.0 Multi-Core Web Worker FPGA + Breadboard Engine, Zero-Overlap PCB Wire Router, Arc Bridge Jumps & Eco Mode
+await test('21. Patch v2025.10.0 (Multi-Core Web Worker, Zero-Overlap Wire Router, Arc Bridges, Net Focus & Eco Mode)', async () => {
+  const { Basys3WorkerSimClient } = await import('../public/js/core/fpga-worker-client.js');
+  const { createFpgaWorkerController } = await import('../public/js/core/fpga-sim-worker.js');
+  const {
+    BreadboardCircuit,
+    routeAllWiresOrthogonal,
+    computeWireCrossings,
+  } = await import('../public/js/hardware/breadboard-engine.js');
+  const { VBB_COMPONENT_PIN_OFFSETS, VBB_BB_COL_START_X, VBB_BB_COL_PITCH, VBB_BB_ROWS_Y } = await import(
+    '../public/js/hardware/breadboard-components-svg.js'
+  );
+  const { VirtualBasys3Board } = await import('../public/js/hardware/basys3-board-ui.js');
+
+  // 21a. Multi-Core Worker protocol end-to-end (Client <-> createFpgaWorkerController over mock postMessage + Transferable tracking)
+  const audioDemo = DEMO_PROJECTS.find((p) => p.id === 'basys3_audio_duplex');
+  const audioXdc = audioDemo.files.find((f) => f.type === 'xdc')?.content || '';
+  const synthAudio = await runFullSynthesis(
+    audioDemo.files.filter((f) => f.type === 'verilog'),
+    audioXdc,
+    { topModule: audioDemo.topModule, forceLocalWasm: true, preferBackend: false }
+  );
+  const parsedXdc = parseXdc(audioXdc, synthAudio.topPorts);
+  const pinMap = {};
+  for (const [k, v] of Object.entries(parsedXdc.ports || {})) if (v.pin) pinMap[k] = v.pin;
+
+  let transferredBuffers = 0;
+  let workerClientRef = null;
+  const mockWorker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(msg) {
+      controller.handleMessage(msg);
+    },
+    terminate() {
+      controller.handleMessage({ type: 'pause' });
+    },
+  };
+  const controller = createFpgaWorkerController((msg, transfers) => {
+    if (Array.isArray(transfers)) transferredBuffers += transfers.length;
+    mockWorker.onmessage?.({ data: msg });
+  });
+  workerClientRef = new Basys3WorkerSimClient({
+    preferWorker: true,
+    workerFactory: () => mockWorker,
+  });
+  assert.equal(workerClientRef.isWorkerActive, true, 'Mock Worker client must report isWorkerActive=true');
+
+  let compiledFired = false;
+  let lastWorkerSnap = null;
+  workerClientRef.onCompiled(() => { compiledFired = true; });
+  workerClientRef.onSnapshot((snap) => { lastWorkerSnap = snap; });
+
+  workerClientRef.compile(synthAudio.simJson, audioDemo.topModule, pinMap);
+  assert.equal(compiledFired, true, 'Worker compiled event must fire');
+  assert.ok(workerClientRef.listProbes().length > 0, 'Worker client must expose probes immediately');
+
+  const bb = new BreadboardCircuit();
+  bb.loadPreset('audio_duplex_ja');
+  workerClientRef.syncBreadboardState(bb.serialize(), true);
+  workerClientRef.setMicSource('sine440');
+  workerClientRef.stepCycles(24000);
+  assert.ok(lastWorkerSnap, 'Worker must emit snapshot after stepCycles');
+  assert.ok((lastWorkerSnap.ledMask & 0x7f) > 0, 'Worker full-duplex audio must light Mic VU LED0-6');
+  assert.ok(((lastWorkerSnap.ledMask >> 8) & 0x7f) > 0, 'Worker full-duplex audio must light Speaker VU LED8-14');
+  assert.ok(transferredBuffers > 0, 'Worker must transfer speaker PCM ArrayBuffer zero-copy');
+  assert.ok(workerClientRef.popSpeakerAudioBuffer(1024).length > 0, 'Client ring buffer must receive Worker PCM');
+  workerClientRef.setEcoMode(true);
+  workerClientRef.terminate();
+
+  // 21b. BreadboardCircuit net membership (wireNetIds / netWires) & updateWireWaypoints
+  const fullCircuit = new BreadboardCircuit();
+  fullCircuit.loadPreset('voicebridge_full');
+  const fullSol = fullCircuit.solve();
+  assert.equal(Object.keys(fullSol.wireNetIds).length, 21, 'All 21 wires must have canonical net IDs');
+  assert.ok(Object.keys(fullSol.netWires).length >= 10, 'Expected multiple distinct electrical nets');
+  const gndNet = fullSol.wireNetIds['w_ja_common_gnd'];
+  assert.ok(fullSol.netWires[gndNet].length >= 4, 'Common GND net should group all GND wires together');
+  assert.equal(fullCircuit.updateWireWaypoints('w_mic_sck', [{ x: 180, y: 340 }]), true);
+  assert.deepEqual(fullCircuit.wires.find((w) => w.id === 'w_mic_sck').waypoints, [{ x: 180, y: 340 }]);
+
+  // 21c. Zero-Overlap PCB Wire Router & Arc Bridge Crossing Detector on all 21 voicebridge_full wires
+  const basePos = {
+    basys3_board: { x: 24, y: 20 },
+    breadboard: { x: 88, y: 396 },
+    speaker_8ohm: { x: 526, y: 32 },
+    psu_5v: { x: 706, y: 28 },
+    lcd1602_i2c: { x: 920, y: 24 },
+  };
+  const resolveEndpoint = (ep) => {
+    if (ep.startsWith('bb:')) {
+      const mRail = /^bb:(top_pos|top_neg|bot_pos|bot_neg)_(\d+)$/.exec(ep);
+      if (mRail) {
+        const idx0 = Number(mRail[2]) - 1;
+        const g = Math.floor(idx0 / 5);
+        const k = idx0 % 5;
+        return {
+          x: basePos.breadboard.x + VBB_BB_COL_START_X + (1.6 + g * 6.0 + (g >= 5 ? 1.8 : 0) + k) * VBB_BB_COL_PITCH,
+          y: basePos.breadboard.y + VBB_BB_ROWS_Y[mRail[1]],
+        };
+      }
+      const mTerm = /^bb:c(\d+)_([a-j])$/.exec(ep);
+      if (mTerm) {
+        return {
+          x: basePos.breadboard.x + VBB_BB_COL_START_X + (Number(mTerm[1]) - 1) * VBB_BB_COL_PITCH,
+          y: basePos.breadboard.y + VBB_BB_ROWS_Y[mTerm[2]],
+        };
+      }
+    }
+    if (ep.startsWith('basys3_')) {
+      const off = VBB_COMPONENT_PIN_OFFSETS.basys3_board[ep];
+      return { x: basePos.basys3_board.x + off.x, y: basePos.basys3_board.y + off.y };
+    }
+    const [comp] = ep.split(':');
+    if (comp === 'max98357a') {
+      const anchor = VBB_COMPONENT_PIN_OFFSETS.max98357a['max98357a:LRC'];
+      const off = VBB_COMPONENT_PIN_OFFSETS.max98357a[ep];
+      const baseX = basePos.breadboard.x + VBB_BB_COL_START_X + 35 * VBB_BB_COL_PITCH - anchor.x;
+      const baseY = basePos.breadboard.y + VBB_BB_ROWS_Y.f - anchor.y;
+      return { x: baseX + off.x, y: baseY + off.y };
+    }
+    const off = VBB_COMPONENT_PIN_OFFSETS[comp][ep];
+    return { x: basePos[comp].x + off.x, y: basePos[comp].y + off.y };
+  };
+
+  const cleanCircuit = new BreadboardCircuit();
+  cleanCircuit.loadPreset('voicebridge_full');
+  const cleanSol = cleanCircuit.solve();
+  const specs = cleanCircuit.wires.map((w) => ({
+    id: w.id,
+    from: w.from,
+    to: w.to,
+    p0: resolveEndpoint(w.from),
+    p1: resolveEndpoint(w.to),
+    waypoints: [],
+    color: w.color,
+    netId: cleanSol.wireNetIds[w.id] || '',
+  }));
+  const routed = routeAllWiresOrthogonal(specs, { trackStep: 8 });
+  assert.equal(routed.length, 21);
+
+  // Verify 0 collinear overlaps between any two distinct wires!
+  let overlaps = 0;
+  for (let i = 0; i < routed.length; i++) {
+    for (let j = i + 1; j < routed.length; j++) {
+      for (const s1 of routed[i].segments) {
+        for (const s2 of routed[j].segments) {
+          if (s1.orientation !== s2.orientation) continue;
+          if (s1.orientation === 'h' && Math.abs(s1.y1 - s2.y1) < 1e-3) {
+            const lo = Math.max(Math.min(s1.x1, s1.x2), Math.min(s2.x1, s2.x2));
+            const hi = Math.min(Math.max(s1.x1, s1.x2), Math.max(s2.x1, s2.x2));
+            if (hi - lo > 1) overlaps++;
+          } else if (s1.orientation === 'v' && Math.abs(s1.x1 - s2.x1) < 1e-3) {
+            const lo = Math.max(Math.min(s1.y1, s1.y2), Math.min(s2.y1, s2.y2));
+            const hi = Math.min(Math.max(s1.y1, s1.y2), Math.max(s2.y1, s2.y2));
+            if (hi - lo > 1) overlaps++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(overlaps, 0, `Expected 0 collinear wire overlaps across all 21 wires, found ${overlaps}`);
+
+  const crossings = computeWireCrossings(routed, { cornerMargin: 7 });
+  const totalJumps = Object.values(crossings.jumpsByWireId).reduce((acc, arr) => acc + arr.length, 0);
+  assert.ok(totalJumps > 0, 'Expected Arc Bridge jumps at perpendicular different-net crossings');
+
+  // 21d. Zero-reflow pointermove & Eco Mode / Interaction Busy contracts
+  const board = new VirtualBasys3Board(null);
+  board.setEcoMode(true);
+  assert.equal(board.ecoMode, true);
+  board.setInteractionBusy(true);
+  assert.equal(board._interactionBusy, true);
+  board.setInteractionBusy(false);
+  assert.equal(board._interactionBusy, false);
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');

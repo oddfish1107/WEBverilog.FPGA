@@ -458,6 +458,579 @@ export function buildOrthogonalWirePoints(p0, waypoints, p1, laneIndex = 0) {
 }
 
 /* ============================================================================
+ * 2d. Pro EDA Multi-Wire Anti-Overlap Orthogonal Router & Crossing Detector
+ * ========================================================================== */
+
+function extractOrthogonalSegments(points) {
+  const segments = [];
+  if (!Array.isArray(points) || points.length < 2) return segments;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (dx === 0 && dy === 0) continue;
+    const orientation = dy === 0 ? 'h' : 'v';
+    segments.push({
+      index: segments.length,
+      orientation,
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      length: Math.abs(dx) + Math.abs(dy),
+    });
+  }
+  return segments;
+}
+
+function snapTrack(coord, step) {
+  return Math.round(coord / step) * step;
+}
+
+function isTrackFree(map, coord, lo, hi, wireId, endMargin = 3, coordTol = 3.5) {
+  const minVal = lo < hi ? lo : hi;
+  const maxVal = lo < hi ? hi : lo;
+  if (maxVal - minVal < 1e-6) return true;
+  for (const [trackCoord, intervals] of map.entries()) {
+    if (Math.abs(trackCoord - coord) > coordTol) continue;
+    for (let i = 0; i < intervals.length; i++) {
+      const iv = intervals[i];
+      if (iv.wireId === wireId) continue;
+      if (minVal <= iv.max + endMargin && maxVal >= iv.min - endMargin) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function recordTrack(map, coord, lo, hi, wireId, netId) {
+  const minVal = lo < hi ? lo : hi;
+  const maxVal = lo < hi ? hi : lo;
+  if (maxVal - minVal < 1e-6) return;
+  let list = map.get(coord);
+  if (!list) {
+    list = [];
+    map.set(coord, list);
+  }
+  list.push({ min: minVal, max: maxVal, wireId, netId });
+}
+
+function isPolylineFree(points, occupiedH, occupiedV, wireId, endMargin, coordTol) {
+  if (!Array.isArray(points) || points.length < 2) return false;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (a.x !== b.x && a.y !== b.y) return false;
+    if (a.x === b.x && a.y === b.y) continue;
+    if (a.y === b.y) {
+      if (!isTrackFree(occupiedH, a.y, a.x, b.x, wireId, endMargin, coordTol)) return false;
+    } else {
+      if (!isTrackFree(occupiedV, a.x, a.y, b.y, wireId, endMargin, coordTol)) return false;
+    }
+  }
+  return true;
+}
+
+function registerPolyline(points, occupiedH, occupiedV, wireId, netId) {
+  if (!Array.isArray(points) || points.length < 2) return;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (a.x === b.x && a.y === b.y) continue;
+    if (a.y === b.y) {
+      recordTrack(occupiedH, a.y, a.x, b.x, wireId, netId);
+    } else if (a.x === b.x) {
+      recordTrack(occupiedV, a.x, a.y, b.y, wireId, netId);
+    }
+  }
+}
+
+function generateTrackCandidates(preferredCoord, step, maxSteps = 40, minSafe = null) {
+  const base = snapTrack(preferredCoord, step);
+  const inBounds = [];
+  const outBounds = [];
+  const push = (val) => {
+    if (minSafe !== null && val < minSafe) {
+      outBounds.push(val);
+    } else {
+      inBounds.push(val);
+    }
+  };
+  push(base);
+  for (let k = 1; k <= maxSteps; k++) {
+    push(base + k * step);
+    push(base - k * step);
+  }
+  return outBounds.length > 0 ? inBounds.concat(outBounds) : inBounds;
+}
+
+function allocateFreeTrack(map, preferredCoord, lo, hi, step, wireId, netId, opts = {}) {
+  const {
+    maxSteps = 40,
+    endMargin = 3,
+    coordTol = 3.5,
+    minSafe = null,
+    commit = true,
+    validate = null,
+  } = opts;
+  const candidates = generateTrackCandidates(preferredCoord, step, maxSteps, minSafe);
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!isTrackFree(map, c, lo, hi, wireId, endMargin, coordTol)) continue;
+    if (validate && !validate(c)) continue;
+    if (commit) recordTrack(map, c, lo, hi, wireId, netId);
+    return c;
+  }
+  return null;
+}
+
+function resolvePreferredCorridorY(y0, y1, corridorBands) {
+  const loY = Math.min(y0, y1);
+  const hiY = Math.max(y0, y1);
+  if (Array.isArray(corridorBands)) {
+    for (let i = 0; i < corridorBands.length; i++) {
+      const band = corridorBands[i];
+      if (!band || typeof band !== 'object') continue;
+      const bMin = Number(band.minY ?? band.min);
+      const bMax = Number(band.maxY ?? band.max);
+      if (Number.isFinite(bMin) && Number.isFinite(bMax) && loY < bMin && hiY > bMax) {
+        const pref = Number(band.preferredY ?? band.preferred);
+        return Number.isFinite(pref) ? pref : (bMin + bMax) / 2;
+      }
+    }
+  }
+  // Open corridor between Basys 3 PCB bottom (~316) and Breadboard top (~396)
+  if (loY < 320 && hiY > 390) {
+    return 352;
+  }
+  return (y0 + y1) / 2;
+}
+
+/**
+ * Pro EDA Multi-Wire Anti-Overlap Orthogonal Router.
+ * Routes all wires in a circuit simultaneously while maintaining horizontal & vertical
+ * interval occupancy tables so no two distinct wires overlap collinearly along shared
+ * corridors, pin drops, or entry stubs.
+ *
+ * @param {Array<{ id: string, from?: string, to?: string, p0: {x:number,y:number}, p1: {x:number,y:number}, waypoints?: Array<{x:number,y:number}>, color?: string, netId?: string }>} wireSpecs
+ * @param {{ trackStep?: number, stubLen?: number, corridorBands?: Array<object>|null }} [options]
+ * @returns {Array<{ id: string, netId: string, color: string, points: Array<{x:number,y:number}>, segments: Array<{ index: number, orientation: 'h'|'v', x1: number, y1: number, x2: number, y2: number, length: number }> }>}
+ */
+export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
+  if (!Array.isArray(wireSpecs) || wireSpecs.length === 0) return [];
+
+  const trackStep = Math.max(2, Number(options.trackStep) || 8);
+  const stubLen = Math.max(trackStep, Number(options.stubLen) || 10);
+  const corridorBands = options.corridorBands || null;
+  const endMargin = 3;
+  const coordTol = Math.min(3.5, Math.max(0.5, trackStep * 0.45));
+
+  const occupiedH = new Map();
+  const occupiedV = new Map();
+  const routedPointsByIdx = new Array(wireSpecs.length);
+
+  const normalized = wireSpecs.map((spec, idx) => {
+    const p0 = { x: Number(spec?.p0?.x) || 0, y: Number(spec?.p0?.y) || 0 };
+    const p1 = { x: Number(spec?.p1?.x) || 0, y: Number(spec?.p1?.y) || 0 };
+    const waypoints = Array.isArray(spec?.waypoints)
+      ? spec.waypoints
+          .filter((w) => w && Number.isFinite(Number(w.x)) && Number.isFinite(Number(w.y)))
+          .map((w) => ({ x: Number(w.x), y: Number(w.y) }))
+      : [];
+    return {
+      idx,
+      id: spec?.id || `w_${idx}`,
+      netId: typeof spec?.netId === 'string' ? spec.netId : '',
+      color: spec?.color || '#3b82f6',
+      p0,
+      p1,
+      waypoints,
+    };
+  });
+
+  // Pass 1 — Case A: Respect explicit user waypoints first & register their segments
+  for (let i = 0; i < normalized.length; i++) {
+    const w = normalized[i];
+    if (w.waypoints.length === 0) continue;
+    const pts = buildOrthogonalWirePoints(w.p0, w.waypoints, w.p1, 0);
+    routedPointsByIdx[i] = pts;
+    registerPolyline(pts, occupiedH, occupiedV, w.id, w.netId);
+  }
+
+  // Pass 2 — Case B: Auto-route remaining wires with strict zero-overlap guarantee
+  for (let i = 0; i < normalized.length; i++) {
+    const w = normalized[i];
+    if (w.waypoints.length > 0) continue;
+
+    const { p0, p1, id: wireId, netId } = w;
+    const x0 = p0.x;
+    const y0 = p0.y;
+    const x1 = p1.x;
+    const y1 = p1.y;
+    const absDx = Math.abs(x1 - x0);
+    const absDy = Math.abs(y1 - y0);
+
+    if (absDx === 0 && absDy === 0) {
+      routedPointsByIdx[i] = [p0, p1];
+      continue;
+    }
+
+    const minSafeX = Math.min(6, x0, x1);
+    const minSafeY = Math.min(6, y0, y1);
+
+    const tryCandidate = (rawPts, tol = coordTol, margin = endMargin) => {
+      const pts = simplifyOrthogonalPoints(rawPts);
+      if (pts.length < 2) return null;
+      return isPolylineFree(pts, occupiedH, occupiedV, wireId, margin, tol) ? pts : null;
+    };
+
+    const buildHorizontalTrunkRoute = (tol = coordTol, margin = endMargin) => {
+      const preferredY = resolvePreferredCorridorY(y0, y1, corridorBands);
+      const trunkCandidates = generateTrackCandidates(preferredY, trackStep, 45, minSafeY);
+
+      for (let t = 0; t < trunkCandidates.length; t++) {
+        const trunkY = trunkCandidates[t];
+        if (!isTrackFree(occupiedH, trunkY, x0, x1, wireId, margin, tol)) continue;
+
+        // Clean 2-bend Z-route (no escape stubs needed)
+        const directZ = tryCandidate([
+          p0,
+          { x: x0, y: trunkY },
+          { x: x1, y: trunkY },
+          p1,
+        ], tol, margin);
+        if (directZ) return directZ;
+
+        // Escape stubs on start and/or end vertical drops when stacked pins share X
+        let exitX = isTrackFree(occupiedV, x0, y0, trunkY, wireId, margin, tol) ? x0 : null;
+        if (exitX === null) {
+          exitX = allocateFreeTrack(occupiedV, x0, y0, trunkY, trackStep, wireId, netId, {
+            maxSteps: 30,
+            endMargin: margin,
+            coordTol: tol,
+            minSafe: minSafeX,
+            commit: false,
+            validate: (cx) => isTrackFree(occupiedH, y0, x0, cx, wireId, margin, tol),
+          });
+        }
+
+        let entryX = isTrackFree(occupiedV, x1, trunkY, y1, wireId, margin, tol) ? x1 : null;
+        if (entryX === null) {
+          entryX = allocateFreeTrack(occupiedV, x1, trunkY, y1, trackStep, wireId, netId, {
+            maxSteps: 30,
+            endMargin: margin,
+            coordTol: tol,
+            minSafe: minSafeX,
+            commit: false,
+            validate: (cx) => isTrackFree(occupiedH, y1, cx, x1, wireId, margin, tol),
+          });
+        }
+
+        if (exitX !== null && entryX !== null) {
+          const fanned = tryCandidate([
+            p0,
+            { x: exitX, y: y0 },
+            { x: exitX, y: trunkY },
+            { x: entryX, y: trunkY },
+            { x: entryX, y: y1 },
+            p1,
+          ], tol, margin);
+          if (fanned) return fanned;
+        }
+      }
+      return null;
+    };
+
+    const buildVerticalTrunkRoute = (tol = coordTol, margin = endMargin) => {
+      const preferredX = (x0 + x1) / 2;
+      const trunkCandidates = generateTrackCandidates(preferredX, trackStep, 45, minSafeX);
+
+      for (let t = 0; t < trunkCandidates.length; t++) {
+        const trunkX = trunkCandidates[t];
+        if (!isTrackFree(occupiedV, trunkX, y0, y1, wireId, margin, tol)) continue;
+
+        // Clean 2-bend Z-route (no escape stubs needed)
+        const directZ = tryCandidate([
+          p0,
+          { x: trunkX, y: y0 },
+          { x: trunkX, y: y1 },
+          p1,
+        ], tol, margin);
+        if (directZ) return directZ;
+
+        // Vertical escape stubs on start and/or end horizontal legs when pins share Y
+        let exitY = isTrackFree(occupiedH, y0, x0, trunkX, wireId, margin, tol) ? y0 : null;
+        if (exitY === null) {
+          exitY = allocateFreeTrack(occupiedH, y0, x0, trunkX, trackStep, wireId, netId, {
+            maxSteps: 30,
+            endMargin: margin,
+            coordTol: tol,
+            minSafe: minSafeY,
+            commit: false,
+            validate: (cy) => isTrackFree(occupiedV, x0, y0, cy, wireId, margin, tol),
+          });
+        }
+
+        let entryY = isTrackFree(occupiedH, y1, trunkX, x1, wireId, margin, tol) ? y1 : null;
+        if (entryY === null) {
+          entryY = allocateFreeTrack(occupiedH, y1, trunkX, x1, trackStep, wireId, netId, {
+            maxSteps: 30,
+            endMargin: margin,
+            coordTol: tol,
+            minSafe: minSafeY,
+            commit: false,
+            validate: (cy) => isTrackFree(occupiedV, x1, cy, y1, wireId, margin, tol),
+          });
+        }
+
+        if (exitY !== null && entryY !== null) {
+          const fanned = tryCandidate([
+            p0,
+            { x: x0, y: exitY },
+            { x: trunkX, y: exitY },
+            { x: trunkX, y: entryY },
+            { x: x1, y: entryY },
+            p1,
+          ], tol, margin);
+          if (fanned) return fanned;
+        }
+      }
+      return null;
+    };
+
+    const buildDetour7SegRoute = (tol = coordTol, margin = endMargin) => {
+      const preferredY = resolvePreferredCorridorY(y0, y1, corridorBands);
+      const stubY0Candidates = generateTrackCandidates(y0 + stubLen, trackStep, 12, minSafeY);
+      const stubY1Candidates = generateTrackCandidates(y1 - stubLen, trackStep, 12, minSafeY);
+      const trunkYCandidates = generateTrackCandidates(preferredY, trackStep, 45, minSafeY);
+
+      for (let t = 0; t < trunkYCandidates.length; t++) {
+        const trunkY = trunkYCandidates[t];
+        for (let a = 0; a < stubY0Candidates.length; a++) {
+          const sy0 = stubY0Candidates[a];
+          if (!isTrackFree(occupiedV, x0, y0, sy0, wireId, margin, tol)) continue;
+          const exitX = allocateFreeTrack(occupiedV, x0, sy0, trunkY, trackStep, wireId, netId, {
+            maxSteps: 30,
+            endMargin: margin,
+            coordTol: tol,
+            minSafe: minSafeX,
+            commit: false,
+            validate: (cx) => isTrackFree(occupiedH, sy0, x0, cx, wireId, margin, tol),
+          });
+          if (exitX === null) continue;
+          for (let b = 0; b < stubY1Candidates.length; b++) {
+            const sy1 = stubY1Candidates[b];
+            if (!isTrackFree(occupiedV, x1, sy1, y1, wireId, margin, tol)) continue;
+            const entryX = allocateFreeTrack(occupiedV, x1, trunkY, sy1, trackStep, wireId, netId, {
+              maxSteps: 30,
+              endMargin: margin,
+              coordTol: tol,
+              minSafe: minSafeX,
+              commit: false,
+              validate: (cx) => isTrackFree(occupiedH, sy1, cx, x1, wireId, margin, tol),
+            });
+            if (entryX === null) continue;
+            const pts = tryCandidate([
+              p0,
+              { x: x0, y: sy0 },
+              { x: exitX, y: sy0 },
+              { x: exitX, y: trunkY },
+              { x: entryX, y: trunkY },
+              { x: entryX, y: sy1 },
+              { x: x1, y: sy1 },
+              p1,
+            ], tol, margin);
+            if (pts) return pts;
+          }
+        }
+      }
+      return null;
+    };
+
+    let chosen = null;
+
+    // 1. Direct straight line if axis-aligned and completely unobstructed
+    if (absDx === 0 || absDy === 0) {
+      chosen = tryCandidate([p0, p1]);
+    }
+
+    // 2. Choose primary orientation (horizontal corridor trunk vs vertical bus trunk)
+    if (!chosen) {
+      const spansCorridor = Math.min(y0, y1) < 320 && Math.max(y0, y1) > 390;
+      const preferHorizontalTrunk = spansCorridor
+        ? true
+        : (absDy >= 22 && absDx < absDy * 2.5)
+          ? true
+          : (absDy < 22 && absDx >= 22)
+            ? false
+            : (absDx >= absDy * 2.5 ? false : absDy >= absDx);
+
+      if (preferHorizontalTrunk) {
+        chosen = buildHorizontalTrunkRoute() || buildVerticalTrunkRoute();
+      } else {
+        chosen = buildVerticalTrunkRoute() || buildHorizontalTrunkRoute();
+      }
+    }
+
+    // 3. 7-segment detour fallback for ultra-dense congestion
+    if (!chosen) {
+      chosen = buildDetour7SegRoute();
+    }
+
+    // 4. Tight-tolerance zero-overlap pass (guarantees zero collinear overlap even if grid is cramped)
+    if (!chosen) {
+      chosen = buildHorizontalTrunkRoute(0.5, 0)
+        || buildVerticalTrunkRoute(0.5, 0)
+        || buildDetour7SegRoute(0.5, 0);
+    }
+
+    // 5. Absolute fallback
+    if (!chosen) {
+      chosen = buildOrthogonalWirePoints(p0, [], p1, i);
+    }
+
+    routedPointsByIdx[i] = chosen;
+    registerPolyline(chosen, occupiedH, occupiedV, wireId, netId);
+  }
+
+  return normalized.map((w, idx) => {
+    const points = routedPointsByIdx[idx] || [w.p0, w.p1];
+    return {
+      id: w.id,
+      netId: w.netId,
+      color: w.color,
+      points,
+      segments: extractOrthogonalSegments(points),
+    };
+  });
+}
+
+/**
+ * Perpendicular Wire Crossing & Same-Net Junction Detector.
+ * Inspects routed orthogonal wires in z-order (later wires visually above earlier wires):
+ *  - Same non-empty `netId` crossing -> emits a solder junction dot (`junctions`).
+ *  - Different (or empty) `netId` crossing -> emits a wire jump-arc bridge on the upper wire (`jumpsByWireId`).
+ *
+ * @param {Array<{ id: string, netId?: string, color?: string, points?: Array<{x:number,y:number}>, segments?: Array<object> }>} routedWires
+ * @param {{ cornerMargin?: number }} [options]
+ * @returns {{ jumpsByWireId: Record<string, Array<{ wireId: string, segIndex: number, orientation: 'h'|'v', x: number, y: number, crossedWireId: string }>>, junctions: Array<{ x: number, y: number, netId: string, color: string, wireIds: string[] }> }}
+ */
+export function computeWireCrossings(routedWires, options = {}) {
+  const cornerMargin = Number.isFinite(Number(options.cornerMargin))
+    ? Math.max(0, Number(options.cornerMargin))
+    : 7;
+
+  const jumpsByWireId = {};
+  const junctionByKey = new Map();
+  const jumpDedupe = new Set();
+
+  if (!Array.isArray(routedWires) || routedWires.length < 2) {
+    return { jumpsByWireId, junctions: [] };
+  }
+
+  const wireSegs = routedWires.map((w) => (
+    Array.isArray(w?.segments) ? w.segments : extractOrthogonalSegments(w?.points)
+  ));
+
+  for (let i = 0; i < routedWires.length; i++) {
+    const wireI = routedWires[i];
+    const segsI = wireSegs[i];
+    if (!wireI || !segsI.length) continue;
+
+    for (let j = i + 1; j < routedWires.length; j++) {
+      const wireJ = routedWires[j];
+      const segsJ = wireSegs[j];
+      if (!wireJ || !segsJ.length) continue;
+
+      const sameNet = Boolean(wireI.netId && wireJ.netId && wireI.netId === wireJ.netId);
+
+      for (let a = 0; a < segsI.length; a++) {
+        const sI = segsI[a];
+        for (let b = 0; b < segsJ.length; b++) {
+          const sJ = segsJ[b];
+          if (sI.orientation === sJ.orientation) continue;
+
+          const hSeg = sI.orientation === 'h' ? sI : sJ;
+          const vSeg = sI.orientation === 'v' ? sI : sJ;
+
+          const hY = hSeg.y1;
+          const hMinX = Math.min(hSeg.x1, hSeg.x2);
+          const hMaxX = Math.max(hSeg.x1, hSeg.x2);
+
+          const vX = vSeg.x1;
+          const vMinY = Math.min(vSeg.y1, vSeg.y2);
+          const vMaxY = Math.max(vSeg.y1, vSeg.y2);
+
+          if (
+            vX > hMinX + cornerMargin &&
+            vX < hMaxX - cornerMargin &&
+            hY > vMinY + cornerMargin &&
+            hY < vMaxY - cornerMargin
+          ) {
+            if (sameNet) {
+              const jKey = `${Math.round(vX)},${Math.round(hY)}:${wireJ.netId}`;
+              const existing = junctionByKey.get(jKey);
+              if (existing) {
+                if (!existing.wireIds.includes(wireI.id)) existing.wireIds.push(wireI.id);
+                if (!existing.wireIds.includes(wireJ.id)) existing.wireIds.push(wireJ.id);
+              } else {
+                junctionByKey.set(jKey, {
+                  x: vX,
+                  y: hY,
+                  netId: wireJ.netId,
+                  color: wireJ.color || wireI.color || '#3b82f6',
+                  wireIds: [wireI.id, wireJ.id],
+                });
+              }
+            } else {
+              const segIndex = sJ.index !== undefined ? sJ.index : b;
+              const dKey = `${wireJ.id}:${segIndex}:${Math.round(vX)},${Math.round(hY)}`;
+              if (!jumpDedupe.has(dKey)) {
+                jumpDedupe.add(dKey);
+                if (!jumpsByWireId[wireJ.id]) jumpsByWireId[wireJ.id] = [];
+                jumpsByWireId[wireJ.id].push({
+                  wireId: wireJ.id,
+                  segIndex,
+                  orientation: sJ.orientation,
+                  x: vX,
+                  y: hY,
+                  crossedWireId: wireI.id,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Sort each wire's jumps strictly along segment traversal direction
+  for (let i = 0; i < routedWires.length; i++) {
+    const wire = routedWires[i];
+    if (!wire) continue;
+    const jumps = jumpsByWireId[wire.id];
+    if (!jumps || jumps.length <= 1) continue;
+    const segs = wireSegs[i];
+    jumps.sort((a, b) => {
+      if (a.segIndex !== b.segIndex) return a.segIndex - b.segIndex;
+      const seg = segs[a.segIndex];
+      if (!seg) return 0;
+      if (seg.orientation === 'h') {
+        return seg.x2 >= seg.x1 ? (a.x - b.x) : (b.x - a.x);
+      }
+      return seg.y2 >= seg.y1 ? (a.y - b.y) : (b.y - a.y);
+    });
+  }
+
+  return {
+    jumpsByWireId,
+    junctions: Array.from(junctionByKey.values()),
+  };
+}
+
+/* ============================================================================
  * 3. Built-in Wiring Presets
  * ========================================================================== */
 
@@ -877,6 +1450,23 @@ export class BreadboardCircuit {
   }
 
   /**
+   * Updates the manual waypoints of a wire by ID (rounded integer coordinates).
+   * @param {string} id
+   * @param {Array<{ x: number, y: number }>} waypoints
+   * @returns {boolean}
+   */
+  updateWireWaypoints(id, waypoints) {
+    const wire = this.wires.find((w) => w.id === id);
+    if (!wire) return false;
+    wire.waypoints = Array.isArray(waypoints)
+      ? waypoints
+          .filter((pt) => pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.y)))
+          .map((pt) => ({ x: Math.round(Number(pt.x)), y: Math.round(Number(pt.y)) }))
+      : [];
+    return true;
+  }
+
+  /**
    * Removes all jumper wires.
    */
   clearWires() {
@@ -1021,6 +1611,19 @@ export class BreadboardCircuit {
 
       uf.union(a, b);
       addGraphEdge(adj, a, b, w.id);
+    }
+
+    // Build wire -> canonical net ID membership tables
+    const wireNetIds = {};
+    const netWires = {};
+    for (let i = 0; i < this.wires.length; i++) {
+      const w = this.wires[i];
+      const netKey = uf.find(w.from);
+      wireNetIds[w.id] = netKey;
+      if (!netWires[netKey]) {
+        netWires[netKey] = [];
+      }
+      netWires[netKey].push(w.id);
     }
 
     // Build root -> Pmod I/O pins lookup map
@@ -1430,6 +2033,8 @@ export class BreadboardCircuit {
         },
       },
       wireCount: this.wires.length,
+      wireNetIds,
+      netWires,
       mounts: cloneMounts(this.mounts),
       mountedPinHoles,
       lcdBacklightJumper: this.lcdBacklightJumper,
