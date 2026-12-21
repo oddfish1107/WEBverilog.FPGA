@@ -4674,44 +4674,56 @@ export class VirtualBreadboardStudio {
     });
 
     add(window, 'keydown', (ev) => {
-      const tag = ev.target?.tagName?.toLowerCase?.() || '';
-      const inEditable =
-        tag === 'input' ||
+      const target = ev.target;
+      const tag = target?.tagName?.toLowerCase?.() || '';
+      const inputType = tag === 'input' ? (target.getAttribute?.('type') || 'text').toLowerCase() : '';
+      const isTextInput = tag === 'input' && !['checkbox', 'radio', 'range', 'button', 'submit', 'color', 'file'].includes(inputType);
+      const inTextEditor =
+        isTextInput ||
         tag === 'textarea' ||
-        tag === 'select' ||
-        Boolean(ev.target?.isContentEditable) ||
-        Boolean(ev.target?.closest?.('.cm-editor, .monaco-editor, [contenteditable="true"]'));
+        Boolean(target?.isContentEditable) ||
+        Boolean(target?.closest?.('.cm-editor, .monaco-editor, [contenteditable="true"]'));
 
       if (ev.key === 'Escape' && this._wiring) {
         this._cancelWiring();
         return;
       }
-      if (inEditable) return;
+      if (inTextEditor) return;
 
       const key = (ev.key || '').toLowerCase();
+      const code = ev.code || '';
       const mod = ev.ctrlKey || ev.metaKey;
+      const isUndoKey = (key === 'z' || code === 'KeyZ') && !ev.shiftKey;
+      const isRedoKey = (key === 'y' || code === 'KeyY') || ((key === 'z' || code === 'KeyZ') && ev.shiftKey);
 
-      if (ev.code === 'Space') {
+      if (code === 'Space' && tag !== 'button' && tag !== 'select') {
         this._spaceDown = true;
       }
-      if ((ev.key === 'Delete' || ev.key === 'Backspace') && this._selectedWireId) {
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && this._selectedWireId && this._isWorkbenchVisible()) {
         ev.preventDefault();
         this._deleteSelectedWire();
         return;
       }
       if (mod && !ev.altKey && this._isWorkbenchVisible()) {
-        if (key === 'z' && !ev.shiftKey) {
-          if (this._undoStack.length > 0) {
-            ev.preventDefault();
-            ev.stopPropagation();
+        if (isUndoKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (this._wiring) {
+            if (this._wiring.waypoints.length > 0) {
+              this._wiring.waypoints.pop();
+              this._updateWiringPreview();
+            } else {
+              this._cancelWiring();
+            }
+          } else if (this._undoStack.length > 0) {
             this._undo();
           }
           return;
         }
-        if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+        if (isRedoKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
           if (this._redoStack.length > 0) {
-            ev.preventDefault();
-            ev.stopPropagation();
             this._redo();
           }
           return;
