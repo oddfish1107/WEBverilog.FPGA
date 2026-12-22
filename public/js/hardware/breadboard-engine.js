@@ -2279,6 +2279,10 @@ export class BreadboardDeviceRuntime {
     this._micRingCount = 0;
     this._customClip = null;
     this._customClipPos = 0;
+    this._liveMicChunk = null;
+    this._liveMicChunkPos = 0;
+    this._liveMicPeak = 0;
+    this._liveMicLastPushMs = 0;
 
     // Speaker audio output ring buffer (for Web Audio playback)
     this._spkRing = new Float32Array(SPK_RING_CAPACITY);
@@ -2351,6 +2355,9 @@ export class BreadboardDeviceRuntime {
     this._micSample24 = 0;
     this._micFrameCount = 0;
     this._micSampleIndex = 0;
+    // Intentionally preserve this._customClip across Reset GSR / recompile; rewind playback head
+    this._customClipPos = 0;
+    this._liveMicChunkPos = 0;
 
     // MAX98357A I2S RX state
     this._ampPrevBclk = -1;
@@ -2469,9 +2476,14 @@ export class BreadboardDeviceRuntime {
    * microphone stream or decoded `.wav`/`.mp3` file.
    *
    * @param {Float32Array|number[]} samples
+   * @param {'live_mic'|'custom_pcm'|null} [modeOverride=null]
    */
-  pushExternalMicSamples(samples) {
+  pushExternalMicSamples(samples, modeOverride = null) {
     if (!samples || samples.length === 0) return;
+
+    if (modeOverride === 'custom_pcm' || modeOverride === 'live_mic') {
+      this._micSource = modeOverride;
+    }
 
     if (this._micSource === 'custom_pcm') {
       // Store full uploaded audio clip for seamless looping
@@ -2485,7 +2497,48 @@ export class BreadboardDeviceRuntime {
       return;
     }
 
-    // Stream into FIFO ring buffer (for 'live_mic' or pre-buffered custom samples)
+    if (this._micSource === 'live_mic') {
+      // Low-latency real-time live microphone chunk with gentle soft-clipping preamp (tanh(2.4x))
+      const len = samples.length;
+      const chunk = new Float32Array(len);
+      let blockPeak = 0;
+      for (let i = 0; i < len; i++) {
+        const raw = Number(samples[i]) || 0;
+        const preamped = Math.tanh(raw * 2.4);
+        chunk[i] = preamped;
+        const absVal = preamped < 0 ? -preamped : preamped;
+        if (absVal > blockPeak) blockPeak = absVal;
+      }
+      this._liveMicChunk = chunk;
+      this._liveMicChunkPos = 0;
+      this._liveMicPeak = blockPeak > this._liveMicPeak
+        ? blockPeak
+        : (this._liveMicPeak * 0.7 + blockPeak * 0.3);
+      this._liveMicLastPushMs = Date.now();
+
+      // Update _micLevel immediately so INMP441 VU responds even at lower simulation frame rates
+      const smoothed = this._micLevel * 0.65 + blockPeak * 0.35;
+      this._micLevel = blockPeak > smoothed ? blockPeak : smoothed;
+
+      // Also feed FIFO ring as secondary fallback
+      const ring = this._micRing;
+      let w = this._micRingWrite;
+      let count = this._micRingCount;
+      for (let i = 0; i < len; i++) {
+        ring[w] = chunk[i];
+        w = (w + 1) & (MIC_RING_CAPACITY - 1);
+        if (count < MIC_RING_CAPACITY) {
+          count++;
+        } else {
+          this._micRingRead = (this._micRingRead + 1) & (MIC_RING_CAPACITY - 1);
+        }
+      }
+      this._micRingWrite = w;
+      this._micRingCount = count;
+      return;
+    }
+
+    // Stream into FIFO ring buffer (for pre-buffered custom samples)
     const ring = this._micRing;
     let w = this._micRingWrite;
     let count = this._micRingCount;
@@ -2528,12 +2581,21 @@ export class BreadboardDeviceRuntime {
         sampleFloat = 0;
       }
     } else if (this._micSource === 'live_mic') {
-      if (this._micRingCount > 0) {
+      if (
+        this._liveMicChunk &&
+        this._liveMicChunk.length > 0 &&
+        (Date.now() - this._liveMicLastPushMs) < 350
+      ) {
+        sampleFloat = this._liveMicChunk[this._liveMicChunkPos % this._liveMicChunk.length];
+        this._liveMicChunkPos = (this._liveMicChunkPos + 1) % this._liveMicChunk.length;
+      } else if (this._micRingCount > 0) {
         sampleFloat = this._micRing[this._micRingRead];
         this._micRingRead = (this._micRingRead + 1) & (MIC_RING_CAPACITY - 1);
         this._micRingCount--;
+        this._liveMicPeak *= 0.92;
       } else {
         sampleFloat = 0;
+        this._liveMicPeak *= 0.85;
       }
     } else {
       // 'voice_burst': lively speech-formant harmonic burst (active immediately at n=0)
@@ -2867,6 +2929,12 @@ export class BreadboardDeviceRuntime {
     }
 
     return {
+      micSource: this._micSource,
+      liveMicActive:
+        this._micSource === 'live_mic' &&
+        Boolean(this._liveMicChunk) &&
+        (Date.now() - this._liveMicLastPushMs) < 400,
+      liveMicPeak: this._liveMicPeak,
       micLevel: this._micLevel,
       micChannel: this._micChannel,
       micSampleHex: formatHex24(this._micSample24),
@@ -2874,6 +2942,8 @@ export class BreadboardDeviceRuntime {
       spkLevel: this._spkLevel,
       spkSampleHex: formatHex24(this._spkSample24),
       spkFrameCount: this._spkFrameCount,
+      spkBufferedSamples: this._spkRingCount,
+      sampleRate: AUDIO_SR,
       spkWaveform: wave,
       psuCurrentMa: Math.round(psuCurrentMa * 10) / 10,
       lcdLines: this._lcdPowered ? this.lcd.getLines() : BLANK_LCD_LINES.slice(),

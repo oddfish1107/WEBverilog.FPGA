@@ -13,7 +13,7 @@
 import { Basys3JitSimulator } from './jit-sim-engine.js';
 import { BreadboardCircuit, BreadboardDeviceRuntime } from '../hardware/breadboard-engine.js';
 
-const SPK_CLIENT_RING_CAPACITY = 16384; // power of 2 for bitmask wrapping
+const SPK_CLIENT_RING_CAPACITY = 32768; // power of 2 for bitmask wrapping
 const SPK_CLIENT_RING_MASK = SPK_CLIENT_RING_CAPACITY - 1;
 const NS_PER_CYCLE = 10;
 
@@ -73,6 +73,9 @@ function createDefaultXadcState() {
 
 function createDefaultBreadboardTelemetry() {
   return {
+    micSource: 'voice_burst',
+    liveMicActive: false,
+    liveMicPeak: 0,
     micLevel: 0,
     micChannel: 'OFF',
     micSampleHex: '0x000000',
@@ -80,6 +83,8 @@ function createDefaultBreadboardTelemetry() {
     spkLevel: 0,
     spkSampleHex: '0x000000',
     spkFrameCount: 0,
+    spkBufferedSamples: 0,
+    sampleRate: 48000,
     spkWaveform: new Float32Array(128),
     psuCurrentMa: 0,
     lcdLines: ['                ', '                '],
@@ -157,6 +162,7 @@ export class Basys3WorkerSimClient {
     this._snapshotListeners = new Set();
     this._compiledListeners = new Set();
     this._errorListeners = new Set();
+    this._spkListeners = new Set();
 
     // Worker vs Local Fallback initialization
     this._worker = null;
@@ -263,6 +269,13 @@ export class Basys3WorkerSimClient {
           }
           if (msg.speakerPcm && msg.speakerPcm.length > 0) {
             this._pushSpeakerRing(msg.speakerPcm);
+            for (const cb of this._spkListeners) {
+              try {
+                cb(msg.speakerPcm);
+              } catch {
+                /* isolate listener errors */
+              }
+            }
           }
           if (msg.snapshot) {
             this._lastSnapshot = msg.snapshot;
@@ -659,6 +672,14 @@ export class Basys3WorkerSimClient {
     };
   }
 
+  onSpeakerPcm(cb) {
+    if (typeof cb !== 'function') return () => {};
+    this._spkListeners.add(cb);
+    return () => {
+      this._spkListeners.delete(cb);
+    };
+  }
+
   /* ========================================================================
    * Basys 3 Hardware Controls & Probes (Drop-In Basys3JitSimulator API)
    * ====================================================================== */
@@ -896,7 +917,7 @@ export class Basys3WorkerSimClient {
     }
   }
 
-  pushExternalMicSamples(samples, sampleRate = 48000) {
+  pushExternalMicSamples(samples, sampleRate = 48000, mode = null) {
     if (!samples || samples.length === 0) return;
 
     if (this.isWorkerActive) {
@@ -904,13 +925,20 @@ export class Basys3WorkerSimClient {
       const copy = new Float32Array(samples.length);
       copy.set(samples);
       this._post(
-        { type: 'pushExternalMicSamples', samples: copy, sampleRate },
+        { type: 'pushExternalMicSamples', samples: copy, sampleRate, mode },
         [copy.buffer]
       );
       return;
     }
 
-    this._localBbRuntime.pushExternalMicSamples(samples, sampleRate);
+    this._localBbRuntime.pushExternalMicSamples(samples, mode);
+  }
+
+  getSpeakerBufferedCount() {
+    if (this.isWorkerActive) {
+      return this._spkRingCount;
+    }
+    return this._localBbRuntime?.getTelemetry?.().spkBufferedSamples ?? 0;
   }
 
   getBreadboardTelemetry() {
@@ -964,6 +992,7 @@ export class Basys3WorkerSimClient {
     this._snapshotListeners.clear();
     this._compiledListeners.clear();
     this._errorListeners.clear();
+    this._spkListeners.clear();
     this._clearSpeakerRing();
     this._userPmodCycleCallback = null;
   }

@@ -4,6 +4,20 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.11.1 - 2026-12-22 (Stream Loa Lien Tuc Khong Ngat Quang, Nghe Truoc WAV/MP3 Ngay Khi Tai Len & Sua Dut Diem Thu Giong Noi Truc Tiep Live Browser Mic)
+
+### Sua loi & Nang cap am thanh Breadboard Lab
+- **Sua dut diem che do thu giong noi truc tiep `Live Browser Mic` (`public/js/hardware/breadboard-engine.js`, `public/js/hardware/virtual-breadboard-ui.js`, `public/js/core/fpga-sim-worker.js`, `public/js/core/fpga-worker-client.js`):**
+  - Bo sung `await ctx.resume()` ngay sau khi khoi tao `AudioContext` (khac phuc loi Chrome/Edge treo o trang thai `suspended` khien `onaudioprocess` khong bao gio chay), bat loc tieng on/vong (`echoCancellation`, `noiseSuppression`, `autoGainControl`) va tach duong capture qua `Gain(0)`.
+  - Bo sung bo dem truc tiep do tre thap `_liveMicChunk` + tien khuech dai mem `tanh(s * 2.4)` trong `BreadboardDeviceRuntime` de giong noi tu micro laptop hien ngay len thanh VU INMP441, den `LED0–6`, `LED8–14` va oscilloscope `MAX98357A` khong bi tre 1.36 giay.
+  - Bo sung cong monitor giong noi thoi gian thuc duoc khoa chat theo trang thai phan cung that (chi mo am khi `Stream Speaker: ON` + du `INMP441 OK` + `MAX98357A OK` + `Loa 8 Ohm OK` + `5V PSU ON` + FPGA dang xuat khung I2S; dut day hoac tat nguon 5V la ngat tieng tuc thi) va huy hieu trang thai `#vbb-mic-status-pill` (`MIC LIVE` / `Mic Denied`).
+- **Stream loa lien tuc (`Stream Speaker: ON/OFF`) khong bi dung sau 1 doan ngan (`public/js/hardware/virtual-breadboard-ui.js`, `public/js/core/fpga-worker-client.js`):**
+  - Mo rong ring buffer PCM tu Worker len `32768` mau + su kien `onSpeakerPcm` ket hop bo phat `ScriptProcessorNode` lien tuc (`#vbb-btn-stream-spk`) co noi suy chong dut quang va crossfade 32 mau chong tieng tach/no (van giu nut `Play Burst` ben canh).
+- **Nghe truoc WAV/MP3 ngay khi tai len (`#vbb-btn-preview-audio`):**
+  - Khi tai file `.wav`/`.mp3`, tu dong hien ten file + thoi luong trong danh sach nguon Mic (`Clip: <ten> (<giay>s)`), bao toan clip qua `Reset (GSR)`, kich hoat nut **`Preview Clip` / `Stop Preview`** va phat nghe truoc ngay lap tuc.
+
+---
+
 ## v2025.11.0 - 2026-12-22 (Sua Dung Chieu Vat Ly Cong Pmod JA Basys 3, Bam Chan Xuyen Day Khong Bi Chan, Tu Dong Chia Mau Day Auto-Color & Keo Sap Xep / Cam Lai Dau Moi Day)
 
 ### Tinh nang & Sua loi quan trong

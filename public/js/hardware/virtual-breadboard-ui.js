@@ -1,7 +1,7 @@
 /**
  * WEBverilog.FPGA — Tinkercad-Style Interactive Breadboard & Unified Basys 3 Workbench
  * File: public/js/hardware/virtual-breadboard-ui.js
- * Patch v2025.11.0
+ * Patch v2025.11.1
  *
  * Ultra-smooth 60 FPS interactive hardware desk featuring:
  *   - Full Unified Digilent Basys 3 PCB (draggable, interactive switches/buttons/USB, live LEDs & 7-seg)
@@ -1885,15 +1885,52 @@ export class VirtualBreadboardStudio {
     this._tooltipTitleEl = null;
     this._tooltipSubEl = null;
 
-    // Audio state
+    // Audio state (Live Browser Mic, Uploaded WAV/MP3 Preview & Continuous Speaker Stream)
     this._micSource = 'voice_burst';
     this._liveMicStream = null;
     this._liveMicCtx = null;
+    this._liveMicSourceNode = null;
     this._liveMicProc = null;
+    this._liveMicSilentGain = null;
+    this._liveMicMonitorFilter = null;
+    this._liveMicMonitorGain = null;
+    this._liveMicActive = false;
+    this._liveMicLevel = 0;
+    this._liveMicSampleRate = 48000;
+    this._liveMicStatus = '';
+    this._liveMicStatusText = '';
+    this._liveMicStatusTitle = '';
+
+    this._uploadedFileName = '';
+    this._uploadedAudioDuration = 0;
+    this._uploadedMono48k = null;
+    this._previewSourceNode = null;
+    this._previewGainNode = null;
+    this._previewPlaying = false;
+
     this._spkAudioCtx = null;
     this._spkGainNode = null;
+    this._spkStreamProc = null;
+    this._spkStreaming = false;
     this._spkVolume = 0.7;
     this._spkMuted = false;
+    this._spkUnsub = null;
+
+    this._streamQueue = new Float32Array(65536);
+    this._streamRead = 0;
+    this._streamWrite = 0;
+    this._streamCount = 0;
+    this._streamTempBuf = new Float32Array(4096);
+    this._streamLastWave = new Float32Array(128);
+    this._streamLastWaveLen = 0;
+    this._streamWavePhase = 0;
+    this._streamFadeGain = 0;
+    this._streamPrevOutSample = 0;
+    this._streamClipPos = 0;
+
+    this._lastSpkFrameCount = -1;
+    this._lastSpkFrameAdvanceMs = 0;
+    this._fpgaAudioActive = false;
 
     // Positions, sizes, pin offsets & entity refs
     this._positions = this._loadPositions();
@@ -1974,6 +2011,10 @@ export class VirtualBreadboardStudio {
    * ------------------------------------------------------------------------ */
 
   attachSimulator(sim) {
+    if (typeof this._spkUnsub === 'function') {
+      try { this._spkUnsub(); } catch { /* ignore */ }
+      this._spkUnsub = null;
+    }
     this._sim = sim || null;
     if (this._sim) {
       if (typeof this._sim.setPmodCycleHook === 'function') {
@@ -1982,6 +2023,13 @@ export class VirtualBreadboardStudio {
         this._sim.attachPmodHook(this._cycleHookFn);
       } else if (typeof this._sim.setPmodCycleCallback === 'function') {
         this._sim.setPmodCycleCallback(this._cycleHookFn);
+      }
+      if (typeof this._sim.onSpeakerPcm === 'function') {
+        try {
+          this._spkUnsub = this._sim.onSpeakerPcm((chunk) => this._onWorkerSpeakerPcm(chunk));
+        } catch {
+          this._spkUnsub = null;
+        }
       }
     }
     this._attachCycleHook();
@@ -2033,6 +2081,24 @@ export class VirtualBreadboardStudio {
       ? snapshot.breadboardTelemetry
       : (typeof this.runtime.getTelemetry === 'function' ? (this.runtime.getTelemetry() || {}) : {});
     this._lastTelemetry = tel;
+
+    // 3. Track active FPGA I2S audio frames, feed fallback speaker stream FIFO, and update live mic gate
+    this._updateFpgaAudioActive(tel, now);
+    if (this._spkStreaming) {
+      if (!this._sim?.isWorkerActive) {
+        const localPcm = this.runtime.popSpeakerAudioBuffer?.(4096);
+        if (localPcm && localPcm.length > 0) {
+          this._enqueueSpeakerStreamSamples(localPcm, now);
+        }
+      } else if (!this._spkUnsub && typeof this._sim.popSpeakerAudioBuffer === 'function') {
+        const workerPcm = this._sim.popSpeakerAudioBuffer(4096);
+        if (workerPcm && typeof workerPcm.then !== 'function' && workerPcm.length > 0) {
+          this._enqueueSpeakerStreamSamples(workerPcm, now);
+        }
+      }
+    }
+    this._syncLiveMicMonitorGate(now);
+
     this._updateLiveHardwareVisuals(tel);
   }
 
@@ -2202,6 +2268,10 @@ export class VirtualBreadboardStudio {
     if (this._onAttachCycleHook) {
       this._onAttachCycleHook(null);
     }
+    if (typeof this._spkUnsub === 'function') {
+      try { this._spkUnsub(); } catch { /* ignore */ }
+      this._spkUnsub = null;
+    }
     if (this._sim) {
       try {
         if (typeof this._sim.setPmodCycleHook === 'function') {
@@ -2214,7 +2284,10 @@ export class VirtualBreadboardStudio {
         // Ignore
       }
     }
+    this._stopSpeakerStream();
+    this._stopUploadedClipPreview();
     this._stopLiveMic();
+    this._uploadedMono48k = null;
     if (this._spkAudioCtx) {
       try {
         this._spkAudioCtx.close();
@@ -2738,6 +2811,7 @@ export class VirtualBreadboardStudio {
     this.runtime.refreshCircuit();
     this._saveCircuit();
     this.syncToWorker();
+    this._syncLiveMicMonitorGate();
     if (this._dom) {
       this._renderAll();
     }
@@ -2996,7 +3070,22 @@ export class VirtualBreadboardStudio {
     btnLoadAudio.title = 'Decode local WAV/MP3 file into INMP441 microphone buffer';
     btnLoadAudio.addEventListener('click', () => audioFileInput.click());
 
-    micGroup.append(micLbl, micSelect, btnLoadAudio, audioFileInput);
+    const btnPreviewAudio = document.createElement('button');
+    btnPreviewAudio.type = 'button';
+    btnPreviewAudio.id = 'vbb-btn-preview-audio';
+    btnPreviewAudio.className = 'vbb-btn';
+    btnPreviewAudio.textContent = 'Preview Clip';
+    btnPreviewAudio.title = 'Play or stop an instant preview of the uploaded WAV/MP3 clip';
+    btnPreviewAudio.disabled = true;
+    btnPreviewAudio.hidden = true;
+    btnPreviewAudio.addEventListener('click', () => this._toggleUploadedClipPreview());
+
+    const micStatusPill = document.createElement('span');
+    micStatusPill.id = 'vbb-mic-status-pill';
+    micStatusPill.className = 'vbb-pill';
+    micStatusPill.hidden = true;
+
+    micGroup.append(micLbl, micSelect, btnLoadAudio, btnPreviewAudio, micStatusPill, audioFileInput);
 
     // Speaker controls
     const spkGroup = document.createElement('div');
@@ -3005,11 +3094,20 @@ export class VirtualBreadboardStudio {
     spkLbl.className = 'vbb-label';
     spkLbl.textContent = 'Speaker:';
 
+    const btnStreamSpk = document.createElement('button');
+    btnStreamSpk.type = 'button';
+    btnStreamSpk.id = 'vbb-btn-stream-spk';
+    btnStreamSpk.className = 'vbb-btn';
+    btnStreamSpk.textContent = 'Stream Speaker: OFF';
+    btnStreamSpk.title = 'Toggle continuous real-time audio stream from MAX98357A + 8Ω Speaker';
+    btnStreamSpk.addEventListener('click', () => this.toggleSpeakerStream());
+
     const btnPlaySpk = document.createElement('button');
     btnPlaySpk.type = 'button';
+    btnPlaySpk.id = 'vbb-btn-play-spk';
     btnPlaySpk.className = 'vbb-btn';
-    btnPlaySpk.textContent = 'Play Speaker Audio';
-    btnPlaySpk.title = 'Play decoded I2S PCM audio captured from MAX98357A + 8Ω Speaker';
+    btnPlaySpk.textContent = 'Play Burst';
+    btnPlaySpk.title = 'Play one-shot burst of decoded I2S PCM audio captured from MAX98357A + 8Ω Speaker';
     btnPlaySpk.addEventListener('click', () => this._playSpeakerBuffer());
 
     const volSlider = document.createElement('input');
@@ -3021,9 +3119,14 @@ export class VirtualBreadboardStudio {
     volSlider.title = 'Speaker Volume (0–100%)';
     volSlider.addEventListener('input', () => {
       this._spkVolume = Number(volSlider.value) / 100;
-      if (this._spkGainNode && !this._spkMuted) {
-        this._spkGainNode.gain.value = this._spkVolume;
+      const gainVal = this._spkMuted ? 0 : this._spkVolume;
+      if (this._spkGainNode) {
+        this._spkGainNode.gain.value = gainVal;
       }
+      if (this._previewGainNode) {
+        this._previewGainNode.gain.value = gainVal;
+      }
+      this._syncLiveMicMonitorGate();
     });
 
     const btnMute = document.createElement('button');
@@ -3034,12 +3137,17 @@ export class VirtualBreadboardStudio {
       this._spkMuted = !this._spkMuted;
       btnMute.textContent = this._spkMuted ? 'Unmute' : 'Mute';
       btnMute.classList.toggle('is-off', this._spkMuted);
+      const gainVal = this._spkMuted ? 0 : this._spkVolume;
       if (this._spkGainNode) {
-        this._spkGainNode.gain.value = this._spkMuted ? 0 : this._spkVolume;
+        this._spkGainNode.gain.value = gainVal;
       }
+      if (this._previewGainNode) {
+        this._previewGainNode.gain.value = gainVal;
+      }
+      this._syncLiveMicMonitorGate();
     });
 
-    spkGroup.append(spkLbl, btnPlaySpk, volSlider, btnMute);
+    spkGroup.append(spkLbl, btnStreamSpk, btnPlaySpk, volSlider, btnMute);
 
     // 5V Lab PSU + Snap Hint
     const psuGroup = document.createElement('div');
@@ -3192,6 +3300,11 @@ export class VirtualBreadboardStudio {
       btnResetLayout,
       zoomReadout,
       micSelect,
+      btnLoadAudio,
+      btnPreviewAudio,
+      micStatusPill,
+      audioFileInput,
+      btnStreamSpk,
       btnPlaySpk,
       volSlider,
       btnMute,
@@ -3539,9 +3652,24 @@ export class VirtualBreadboardStudio {
     if (btnRedo) btnRedo.disabled = this._redoStack.length === 0;
     btnDeleteWire.disabled = !this._selectedWireId;
 
-    btnPsuToggle.textContent = this._psuEnabled ? '5V PSU: ON' : '5V PSU: OFF';
-    btnPsuToggle.classList.toggle('is-on', this._psuEnabled);
-    btnPsuToggle.classList.toggle('is-off', !this._psuEnabled);
+    if (btnPsuToggle) {
+      btnPsuToggle.textContent = this._psuEnabled ? '5V PSU: ON' : '5V PSU: OFF';
+      btnPsuToggle.classList.toggle('is-on', this._psuEnabled);
+      btnPsuToggle.classList.toggle('is-off', !this._psuEnabled);
+    }
+
+    if (this._dom.btnStreamSpk) {
+      this._dom.btnStreamSpk.textContent = this._spkStreaming ? 'Stream Speaker: ON' : 'Stream Speaker: OFF';
+      this._dom.btnStreamSpk.classList.toggle('is-on', this._spkStreaming);
+    }
+
+    if (this._dom.btnPreviewAudio) {
+      const hasClip = Boolean(this._uploadedMono48k && this._uploadedMono48k.length > 0);
+      this._dom.btnPreviewAudio.disabled = !hasClip;
+      this._dom.btnPreviewAudio.hidden = !hasClip;
+      this._dom.btnPreviewAudio.textContent = this._previewPlaying ? 'Stop Preview' : 'Preview Clip';
+      this._dom.btnPreviewAudio.classList.toggle('is-on', this._previewPlaying);
+    }
 
     zoomReadout.textContent = `${Math.round(this._zoom * 100)}%`;
 
@@ -4239,24 +4367,12 @@ export class VirtualBreadboardStudio {
       }
     }
 
-    // 2. INMP441 live VU ring + bar (quantized dirty-check)
-    const micLvl = clamp(Number(tel.micLevel ?? 0), 0, 1);
-    const micQ = Math.round(micLvl * 100);
-    if (micQ !== this._lastMicLevelQ && refs.inmp441) {
-      this._lastMicLevelQ = micQ;
-      if (typeof refs.inmp441.updateVu === 'function') {
-        refs.inmp441.updateVu(micLvl);
-      } else if (refs.inmp441.vuBar) {
-        const maxW = refs.inmp441._vuMaxW || 34;
-        const barW = Math.max(2, Math.round(micLvl * maxW));
-        setAttrIfChanged(refs.inmp441.vuBar, 'width', barW);
-        setAttrIfChanged(
-          refs.inmp441.vuBar,
-          'fill',
-          micLvl > 0.8 ? '#ef4444' : (micLvl > 0.45 ? '#eab308' : '#22c55e')
-        );
-      }
-    }
+    // 2. INMP441 live VU ring + bar (quantized dirty-check; blends direct live mic level when active)
+    const rawMicLvl = clamp(Number(tel.micLevel ?? 0), 0, 1);
+    const micLvl = (this._micSource === 'live_mic' && this._liveMicActive)
+      ? Math.max(rawMicLvl, this._liveMicLevel)
+      : rawMicLvl;
+    this._updateInmp441Vu(micLvl);
 
     // 3. MAX98357A live oscilloscope polyline
     const wave = tel.spkWaveform || tel.speakerWaveform || tel.waveform || null;
@@ -5673,17 +5789,161 @@ export class VirtualBreadboardStudio {
   }
 
   /* ------------------------------------------------------------------------ *
-   * Web Audio Integration: Mic Sources, WAV/MP3 Upload & Speaker Playback    *
+   * Web Audio Integration: Live Mic, WAV/MP3 Preview & Continuous Speaker    *
    * ------------------------------------------------------------------------ */
 
+  _nowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+  }
+
+  _formatShortClipName(name) {
+    const clean = String(name || 'clip').trim();
+    if (clean.length <= 18) return clean;
+    return `${clean.slice(0, 15)}…`;
+  }
+
+  _setMicStatusPill(state, text, title = '') {
+    this._liveMicStatus = state || '';
+    this._liveMicStatusText = text || '';
+    this._liveMicStatusTitle = title || '';
+    const pill = this._dom?.micStatusPill;
+    if (!pill) return;
+    if (!text) {
+      pill.hidden = true;
+      return;
+    }
+    pill.hidden = false;
+    pill.className = state ? `vbb-pill is-${state}` : 'vbb-pill';
+    setTextIfChanged(pill, text);
+    if (title) pill.title = title;
+  }
+
+  _updateInmp441Vu(micLvl) {
+    const refs = this._modRefs;
+    if (!refs?.inmp441) return;
+    const clamped = clamp(Number(micLvl) || 0, 0, 1);
+    const micQ = Math.round(clamped * 100);
+    if (micQ === this._lastMicLevelQ) return;
+    this._lastMicLevelQ = micQ;
+    if (typeof refs.inmp441.updateVu === 'function') {
+      refs.inmp441.updateVu(clamped);
+    } else if (refs.inmp441.vuBar) {
+      const maxW = refs.inmp441._vuMaxW || 34;
+      const barW = Math.max(2, Math.round(clamped * maxW));
+      setAttrIfChanged(refs.inmp441.vuBar, 'width', barW);
+      setAttrIfChanged(
+        refs.inmp441.vuBar,
+        'fill',
+        clamped > 0.8 ? '#ef4444' : (clamped > 0.45 ? '#eab308' : '#22c55e')
+      );
+    }
+  }
+
+  _isSpeakerHardwareOk() {
+    const sol = this._solution || this.circuit?.solve?.() || {};
+    const dev = sol.devices || {};
+    const amp = dev.max98357a || {};
+    const psu = dev.psu5v || {};
+    return Boolean(
+      amp.ok &&
+      amp.speakerOk &&
+      psu.enabled &&
+      !psu.shortCircuit &&
+      !sol.hasShortCircuit
+    );
+  }
+
+  _isLiveMicMonitorHardwareOk() {
+    const sol = this._solution || this.circuit?.solve?.() || {};
+    const dev = sol.devices || {};
+    const mic = dev.inmp441 || {};
+    const amp = dev.max98357a || {};
+    const psu = dev.psu5v || {};
+    return Boolean(
+      mic.ok &&
+      amp.ok &&
+      amp.speakerOk &&
+      psu.enabled &&
+      !psu.shortCircuit &&
+      !sol.hasShortCircuit
+    );
+  }
+
+  _updateFpgaAudioActive(tel, nowMs = null) {
+    const now = nowMs ?? this._nowMs();
+    const fc = Number(tel?.spkFrameCount ?? 0);
+    if (Number.isFinite(fc)) {
+      if (this._lastSpkFrameCount < 0) {
+        this._lastSpkFrameCount = fc;
+        if (fc > 0 && (Number(tel?.spkLevel) || 0) > 0.001) {
+          this._lastSpkFrameAdvanceMs = now;
+        }
+      } else if (fc > this._lastSpkFrameCount) {
+        this._lastSpkFrameCount = fc;
+        this._lastSpkFrameAdvanceMs = now;
+      } else if (fc < this._lastSpkFrameCount) {
+        // Simulation reset
+        this._lastSpkFrameCount = fc;
+        this._lastSpkFrameAdvanceMs = fc > 0 ? now : 0;
+      }
+    }
+    this._fpgaAudioActive = Boolean(
+      this._lastSpkFrameAdvanceMs > 0 && (now - this._lastSpkFrameAdvanceMs) <= 1200
+    );
+    return this._fpgaAudioActive;
+  }
+
+  _isFpgaAudioActiveNow(nowMs = null) {
+    const now = nowMs ?? this._nowMs();
+    this._fpgaAudioActive = Boolean(
+      this._lastSpkFrameAdvanceMs > 0 && (now - this._lastSpkFrameAdvanceMs) <= 1200
+    );
+    return this._fpgaAudioActive;
+  }
+
+  _syncLiveMicMonitorGate(nowMs = null) {
+    const gainNode = this._liveMicMonitorGain;
+    const ctx = this._liveMicCtx;
+    if (!gainNode || !ctx) return false;
+
+    const fpgaActive = this._isFpgaAudioActiveNow(nowMs);
+    const gateOpen = Boolean(
+      this._spkStreaming &&
+      this._micSource === 'live_mic' &&
+      this._liveMicActive &&
+      this._isLiveMicMonitorHardwareOk() &&
+      fpgaActive
+    );
+
+    const targetGain = gateOpen ? (this._spkMuted ? 0 : this._spkVolume * 0.85) : 0;
+    try {
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      if (typeof gainNode.gain.setTargetAtTime === 'function') {
+        gainNode.gain.setTargetAtTime(targetGain, t, targetGain > 0 ? 0.025 : 0.012);
+      } else {
+        gainNode.gain.value = targetGain;
+      }
+    } catch {
+      try { gainNode.gain.value = targetGain; } catch { /* ignore */ }
+    }
+    return gateOpen;
+  }
+
   async _handleMicSourceChange(mode) {
+    if (mode !== 'custom_pcm') {
+      this._stopUploadedClipPreview();
+    }
     this._micSource = mode;
+
     if (mode === 'live_mic') {
       const ok = await this._startLiveMic();
       if (ok) {
         this.runtime.setMicSource('live_mic');
         this.syncToWorker();
-        this._onLog?.('[Breadboard] Live browser microphone connected to INMP441', 'info');
+        this._syncLiveMicMonitorGate();
+        this._onLog?.('[Breadboard] Live browser microphone connected to INMP441 (enable "Stream Speaker: ON" + valid circuit to hear live voice)', 'info');
       } else {
         this._micSource = 'voice_burst';
         if (this._dom?.micSelect) this._dom.micSelect.value = 'voice_burst';
@@ -5694,62 +5954,197 @@ export class VirtualBreadboardStudio {
     }
 
     this._stopLiveMic();
+    if (mode === 'custom_pcm' && this._uploadedMono48k && this._uploadedMono48k.length > 0) {
+      const shortName = this._formatShortClipName(this._uploadedFileName);
+      this._setMicStatusPill(
+        'ok',
+        `Loaded: ${shortName}`,
+        `Uploaded clip "${this._uploadedFileName}" (${this._uploadedAudioDuration.toFixed(2)}s @ 48 kHz)`
+      );
+    } else {
+      this._setMicStatusPill('', '', '');
+    }
+
     this.runtime.setMicSource(mode);
     this.syncToWorker();
   }
 
   async _startLiveMic() {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      this._setMicStatusPill('warn', 'No Mic', 'Browser microphone API (getUserMedia) unavailable in this environment');
       this._onLog?.('[Breadboard] Browser microphone API unavailable in this environment', 'warn');
       return false;
     }
     try {
       this._stopLiveMic();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (constraintErr) {
+        if (constraintErr?.name === 'NotAllowedError' || constraintErr?.name === 'PermissionDeniedError') {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      const AudioCtx = (typeof window !== 'undefined') ? (window.AudioContext || window.webkitAudioContext) : null;
+      if (!AudioCtx) {
+        for (const track of stream.getTracks()) {
+          try { track.stop(); } catch { /* ignore */ }
+        }
+        this._setMicStatusPill('warn', 'No Mic', 'Web Audio API unavailable');
+        this._onLog?.('[Breadboard] Web Audio API unavailable for live microphone', 'warn');
+        return false;
+      }
+
       const ctx = new AudioCtx();
+      // CRITICAL FIX: Chrome/Edge leave AudioContext suspended after async getUserMedia unless resumed explicitly!
+      if (typeof ctx.resume === 'function') {
+        await ctx.resume();
+      }
+
       const src = ctx.createMediaStreamSource(stream);
       const proc = ctx.createScriptProcessor(1024, 1, 1);
 
+      // CRITICAL FIX: Silent sink keeps onaudioprocess ticking WITHOUT leaking raw unfiltered mic audio to speakers!
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
+      // Separate strictly hardware-gated Real-Time Live Voice Monitor branch
+      const monitorFilter = ctx.createBiquadFilter();
+      monitorFilter.type = 'lowpass';
+      monitorFilter.frequency.value = 3800;
+      const monitorGain = ctx.createGain();
+      monitorGain.gain.value = 0;
+
+      this._liveMicStream = stream;
+      this._liveMicCtx = ctx;
+      this._liveMicSourceNode = src;
+      this._liveMicProc = proc;
+      this._liveMicSilentGain = silentGain;
+      this._liveMicMonitorFilter = monitorFilter;
+      this._liveMicMonitorGain = monitorGain;
+      this._liveMicActive = true;
+      this._liveMicLevel = 0;
+      this._liveMicSampleRate = ctx.sampleRate || 48000;
+
+      let lastPillTipMs = 0;
+
       proc.onaudioprocess = (ev) => {
+        if (!this._liveMicActive) return;
         const input = ev.inputBuffer.getChannelData(0);
-        if (input && input.length > 0) {
-          const targetRate = 48000;
-          let outSamples;
-          if (Math.abs(ctx.sampleRate - targetRate) < 100) {
-            outSamples = new Float32Array(input);
-          } else {
-            const ratio = ctx.sampleRate / targetRate;
-            const len = Math.max(1, Math.floor(input.length / ratio));
-            outSamples = new Float32Array(len);
-            for (let i = 0; i < len; i++) {
-              outSamples[i] = input[Math.min(input.length - 1, Math.floor(i * ratio))];
-            }
+        if (!input || input.length === 0) return;
+
+        // 1. Measure live mic RMS & peak for instant INMP441 VU + pill tooltip feedback
+        let sumSq = 0;
+        let peak = 0;
+        for (let i = 0; i < input.length; i++) {
+          const v = input[i];
+          sumSq += v * v;
+          const av = v < 0 ? -v : v;
+          if (av > peak) peak = av;
+        }
+        const rms = Math.sqrt(sumSq / input.length);
+        const instantLvl = clamp(Math.max(rms * 2.2, peak * 0.85), 0, 1);
+        this._liveMicLevel = this._liveMicLevel * 0.55 + instantLvl * 0.45;
+        this._updateInmp441Vu(this._liveMicLevel);
+
+        const now = this._nowMs();
+        if (now - lastPillTipMs >= 160 && this._dom?.micStatusPill) {
+          lastPillTipMs = now;
+          const pct = Math.round(this._liveMicLevel * 100);
+          const gateState = this._syncLiveMicMonitorGate(now) ? 'Voice Monitor ACTIVE' : 'Voice Monitor GATED';
+          this._dom.micStatusPill.title = `MIC LIVE · ${Math.round(ctx.sampleRate)} Hz · Input ${pct}% · ${gateState}`;
+        } else {
+          this._syncLiveMicMonitorGate(now);
+        }
+
+        // 2. Resample cleanly to 48 kHz Float32Array and push to BOTH local runtime & Worker bridge
+        const targetRate = 48000;
+        let outSamples;
+        if (Math.abs(ctx.sampleRate - targetRate) < 100) {
+          outSamples = new Float32Array(input);
+        } else {
+          const ratio = ctx.sampleRate / targetRate;
+          const len = Math.max(1, Math.floor(input.length / ratio));
+          outSamples = new Float32Array(len);
+          for (let i = 0; i < len; i++) {
+            const pos = i * ratio;
+            const idx = Math.floor(pos);
+            const frac = pos - idx;
+            const s0 = input[Math.min(input.length - 1, idx)];
+            const s1 = input[Math.min(input.length - 1, idx + 1)];
+            outSamples[i] = s0 + (s1 - s0) * frac;
           }
-          this.runtime.pushExternalMicSamples(outSamples);
-          if (this._sim?.isWorkerActive && typeof this._sim.pushExternalMicSamples === 'function') {
-            this._sim.pushExternalMicSamples(outSamples, targetRate);
-          }
+        }
+
+        if (typeof this.runtime?.pushExternalMicSamples === 'function') {
+          this.runtime.pushExternalMicSamples(outSamples, 'live_mic');
+        }
+        if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
+          this._sim.pushExternalMicSamples(outSamples, targetRate, 'live_mic');
         }
       };
 
       src.connect(proc);
-      proc.connect(ctx.destination);
+      proc.connect(silentGain);
+      silentGain.connect(ctx.destination);
 
-      this._liveMicStream = stream;
-      this._liveMicCtx = ctx;
-      this._liveMicProc = proc;
+      src.connect(monitorFilter);
+      monitorFilter.connect(monitorGain);
+      monitorGain.connect(ctx.destination);
+
+      this._setMicStatusPill(
+        'ok',
+        'MIC LIVE',
+        `MIC LIVE · ${Math.round(ctx.sampleRate)} Hz · Waiting for voice input`
+      );
+      this._syncLiveMicMonitorGate();
       return true;
     } catch (err) {
-      this._onLog?.(`[Breadboard] Microphone permission denied: ${err?.message || err}`, 'warn');
+      this._stopLiveMic();
+      const errName = String(err?.name || '');
+      const isNoDevice = errName === 'NotFoundError' || errName === 'DevicesNotFoundError';
+      const pillLabel = isNoDevice ? 'No Mic' : 'Mic Denied';
+      const pillState = isNoDevice ? 'warn' : 'err';
+      const detail = err?.message || String(err);
+      this._setMicStatusPill(pillState, pillLabel, `${pillLabel}: ${detail}`);
+      this._onLog?.(`[Breadboard] Live Browser Mic failed (${pillLabel}): ${detail}`, 'warn');
       return false;
     }
   }
 
   _stopLiveMic() {
+    this._liveMicActive = false;
+    this._liveMicLevel = 0;
     if (this._liveMicProc) {
+      try { this._liveMicProc.onaudioprocess = null; } catch { /* ignore */ }
       try { this._liveMicProc.disconnect(); } catch { /* ignore */ }
       this._liveMicProc = null;
+    }
+    if (this._liveMicSilentGain) {
+      try { this._liveMicSilentGain.disconnect(); } catch { /* ignore */ }
+      this._liveMicSilentGain = null;
+    }
+    if (this._liveMicMonitorGain) {
+      try { this._liveMicMonitorGain.gain.value = 0; } catch { /* ignore */ }
+      try { this._liveMicMonitorGain.disconnect(); } catch { /* ignore */ }
+      this._liveMicMonitorGain = null;
+    }
+    if (this._liveMicMonitorFilter) {
+      try { this._liveMicMonitorFilter.disconnect(); } catch { /* ignore */ }
+      this._liveMicMonitorFilter = null;
+    }
+    if (this._liveMicSourceNode) {
+      try { this._liveMicSourceNode.disconnect(); } catch { /* ignore */ }
+      this._liveMicSourceNode = null;
     }
     if (this._liveMicStream) {
       for (const track of this._liveMicStream.getTracks()) {
@@ -5771,32 +6166,159 @@ export class VirtualBreadboardStudio {
       return;
     }
     try {
+      this._stopUploadedClipPreview();
       this._stopLiveMic();
+
       const arrayBuf = await file.arrayBuffer();
       const ctx = new AudioCtx();
       const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+      const numChannels = Math.max(1, decoded.numberOfChannels || 1);
       const ch0 = decoded.getChannelData(0);
+      const ch1 = numChannels > 1 ? decoded.getChannelData(1) : null;
+
       const targetRate = 48000;
       const ratio = decoded.sampleRate / targetRate;
       const outLen = Math.max(1, Math.floor(ch0.length / ratio));
       const mono = new Float32Array(outLen);
 
       for (let i = 0; i < outLen; i++) {
-        mono[i] = ch0[Math.min(ch0.length - 1, Math.floor(i * ratio))];
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const i0 = Math.min(ch0.length - 1, idx);
+        const i1 = Math.min(ch0.length - 1, idx + 1);
+        const s0 = ch1 ? (ch0[i0] + ch1[i0]) * 0.5 : ch0[i0];
+        const s1 = ch1 ? (ch0[i1] + ch1[i1]) * 0.5 : ch0[i1];
+        mono[i] = s0 + (s1 - s0) * frac;
       }
       try { await ctx.close(); } catch { /* ignore */ }
 
+      this._uploadedFileName = file.name;
+      this._uploadedAudioDuration = Number.isFinite(decoded.duration) && decoded.duration > 0
+        ? decoded.duration
+        : (outLen / targetRate);
+      this._uploadedMono48k = mono;
+      this._streamClipPos = 0;
+
+      const shortName = this._formatShortClipName(file.name);
+      const durStr = this._uploadedAudioDuration.toFixed(1);
+
+      if (this._dom?.micSelect) {
+        let opt = this._dom.micSelect.querySelector('option[value="custom_pcm"]');
+        if (!opt) {
+          opt = document.createElement('option');
+          opt.value = 'custom_pcm';
+          this._dom.micSelect.appendChild(opt);
+        }
+        opt.textContent = `Clip: ${shortName} (${durStr}s)`;
+        this._dom.micSelect.value = 'custom_pcm';
+      }
+
+      if (this._dom?.btnPreviewAudio) {
+        this._dom.btnPreviewAudio.disabled = false;
+        this._dom.btnPreviewAudio.hidden = false;
+      }
+      this._setMicStatusPill(
+        'ok',
+        `Loaded: ${shortName}`,
+        `Loaded "${file.name}" (${this._uploadedAudioDuration.toFixed(2)}s @ 48 kHz) into INMP441`
+      );
+
       this._micSource = 'custom_pcm';
       this.runtime.setMicSource('custom_pcm');
-      this.runtime.pushExternalMicSamples(mono);
+      this.runtime.pushExternalMicSamples(mono, 'custom_pcm');
       this.syncToWorker();
-      if (this._sim?.isWorkerActive && typeof this._sim.pushExternalMicSamples === 'function') {
-        this._sim.pushExternalMicSamples(mono, targetRate);
+      if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
+        this._sim.pushExternalMicSamples(mono, targetRate, 'custom_pcm');
       }
-      this._onLog?.(`[Breadboard] Loaded "${file.name}" (${(outLen / targetRate).toFixed(2)}s @ 48 kHz) into INMP441`, 'info');
+
+      this._onLog?.(
+        `[Breadboard] Loaded "${file.name}" (${this._uploadedAudioDuration.toFixed(2)}s @ 48 kHz) into INMP441 — playing instant preview`,
+        'info'
+      );
+
+      // Auto-start clean instant preview right on upload (user can click "Stop Preview" anytime)
+      this._startUploadedClipPreview();
     } catch (err) {
       this._onLog?.(`[Breadboard] Failed to decode audio file: ${err?.message || err}`, 'error');
     }
+  }
+
+  _startUploadedClipPreview() {
+    if (!this._uploadedMono48k || this._uploadedMono48k.length === 0) {
+      this._onLog?.('[Breadboard] No uploaded WAV/MP3 clip loaded to preview yet', 'warn');
+      return false;
+    }
+    this._stopUploadedClipPreview();
+
+    const ctx = this._ensureSpeakerAudioCtx();
+    if (!ctx) {
+      this._onLog?.('[Breadboard] Web Audio API unavailable for clip preview', 'warn');
+      return false;
+    }
+
+    try {
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        ctx.resume().catch(() => {});
+      }
+      const samples = this._uploadedMono48k;
+      const audioBuf = ctx.createBuffer(1, samples.length, 48000);
+      audioBuf.copyToChannel(samples, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = this._spkMuted ? 0 : this._spkVolume;
+
+      src.connect(gainNode);
+      gainNode.connect(ctx.destination);
+
+      this._previewSourceNode = src;
+      this._previewGainNode = gainNode;
+      this._previewPlaying = true;
+
+      src.onended = () => {
+        if (this._previewSourceNode === src) {
+          this._stopUploadedClipPreview();
+        }
+      };
+
+      src.start();
+      this._renderToolbarState();
+      return true;
+    } catch (err) {
+      this._stopUploadedClipPreview();
+      this._onLog?.(`[Breadboard] Clip preview failed: ${err?.message || err}`, 'warn');
+      return false;
+    }
+  }
+
+  _stopUploadedClipPreview() {
+    if (this._previewSourceNode) {
+      const src = this._previewSourceNode;
+      this._previewSourceNode = null;
+      try { src.onended = null; } catch { /* ignore */ }
+      try { src.stop(); } catch { /* ignore */ }
+      try { src.disconnect(); } catch { /* ignore */ }
+    }
+    if (this._previewGainNode) {
+      try { this._previewGainNode.disconnect(); } catch { /* ignore */ }
+      this._previewGainNode = null;
+    }
+    const wasPlaying = this._previewPlaying;
+    this._previewPlaying = false;
+    if (wasPlaying || this._dom?.btnPreviewAudio) {
+      this._renderToolbarState();
+    }
+  }
+
+  _toggleUploadedClipPreview() {
+    if (this._previewPlaying) {
+      this._stopUploadedClipPreview();
+      return false;
+    }
+    return this._startUploadedClipPreview();
   }
 
   _ensureSpeakerAudioCtx() {
@@ -5813,6 +6335,301 @@ export class VirtualBreadboardStudio {
       this._spkAudioCtx.resume().catch(() => {});
     }
     return this._spkAudioCtx;
+  }
+
+  _onWorkerSpeakerPcm(chunk) {
+    if (!chunk) return;
+    const samples = chunk instanceof Float32Array
+      ? chunk
+      : (chunk.samples instanceof Float32Array ? chunk.samples : (Array.isArray(chunk) ? chunk : null));
+    if (!samples || samples.length === 0) return;
+
+    const now = this._nowMs();
+    this._lastSpkFrameAdvanceMs = now;
+    this._fpgaAudioActive = true;
+
+    if (this._spkStreaming) {
+      this._enqueueSpeakerStreamSamples(samples, now);
+    }
+    this._syncLiveMicMonitorGate(now);
+  }
+
+  _enqueueSpeakerStreamSamples(samples, nowMs = null) {
+    if (!samples || samples.length === 0) return;
+    const now = nowMs ?? this._nowMs();
+    this._lastSpkFrameAdvanceMs = now;
+    this._fpgaAudioActive = true;
+
+    const ring = this._streamQueue;
+    const cap = ring.length; // 65536 (power of 2)
+    const mask = cap - 1;
+    let w = this._streamWrite;
+    let count = this._streamCount;
+
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      ring[w] = s > 1 ? 1 : (s < -1 ? -1 : s);
+      w = (w + 1) & mask;
+      if (count < cap) {
+        count++;
+      } else {
+        this._streamRead = (this._streamRead + 1) & mask;
+      }
+    }
+    this._streamWrite = w;
+    this._streamCount = count;
+
+    // Cache most recent waveform tail for smooth frame-gap continuation
+    const tailLen = Math.min(this._streamLastWave.length, samples.length);
+    const startIdx = samples.length - tailLen;
+    for (let i = 0; i < tailLen; i++) {
+      const s = samples[startIdx + i];
+      this._streamLastWave[i] = s > 1 ? 1 : (s < -1 ? -1 : s);
+    }
+    this._streamLastWaveLen = tailLen;
+  }
+
+  _clearSpeakerStreamQueue() {
+    this._streamRead = 0;
+    this._streamWrite = 0;
+    this._streamCount = 0;
+  }
+
+  toggleSpeakerStream(forceState) {
+    const next = typeof forceState === 'boolean' ? forceState : !this._spkStreaming;
+    if (next) {
+      return this._startSpeakerStream();
+    }
+    return this._stopSpeakerStream();
+  }
+
+  _startSpeakerStream() {
+    this._spkStreaming = true;
+    this._streamFadeGain = 0;
+    this._streamPrevOutSample = 0;
+    this._renderToolbarState();
+    this._syncLiveMicMonitorGate();
+
+    const ctx = this._ensureSpeakerAudioCtx();
+    if (ctx && this._spkGainNode) {
+      if (typeof ctx.resume === 'function') {
+        ctx.resume().catch(() => {});
+      }
+      if (!this._spkStreamProc) {
+        let proc;
+        try {
+          proc = ctx.createScriptProcessor(2048, 0, 1);
+        } catch {
+          proc = ctx.createScriptProcessor(2048, 1, 1);
+        }
+        proc.onaudioprocess = (ev) => {
+          const out = ev.outputBuffer.getChannelData(0);
+          this._fillSpeakerStreamBlock(out, ctx.sampleRate || 48000);
+        };
+        proc.connect(this._spkGainNode);
+        this._spkStreamProc = proc;
+      }
+    }
+
+    this._onLog?.(
+      '[Breadboard] Continuous Speaker Stream: ON (audio plays automatically while FPGA drives wired MAX98357A + 8Ω Speaker)',
+      'info'
+    );
+    return true;
+  }
+
+  _stopSpeakerStream() {
+    this._spkStreaming = false;
+    if (this._spkStreamProc) {
+      try { this._spkStreamProc.onaudioprocess = null; } catch { /* ignore */ }
+      try { this._spkStreamProc.disconnect(); } catch { /* ignore */ }
+      this._spkStreamProc = null;
+    }
+    this._clearSpeakerStreamQueue();
+    this._streamFadeGain = 0;
+    this._streamPrevOutSample = 0;
+    this._syncLiveMicMonitorGate();
+    this._renderToolbarState();
+    return false;
+  }
+
+  _fillSpeakerStreamBlock(out, outSampleRate = 48000) {
+    const N = out.length;
+    const now = this._nowMs();
+    const fpgaActive = this._isFpgaAudioActiveNow(now);
+    const hwOk = this._isSpeakerHardwareOk();
+
+    // Keep live voice monitor gate strictly synced even between UI snapshots
+    const liveMonitorActive = this._syncLiveMicMonitorGate(now);
+
+    const shouldSilence = (
+      !this._spkStreaming ||
+      this._spkMuted ||
+      !hwOk ||
+      !fpgaActive ||
+      liveMonitorActive
+    );
+
+    if (shouldSilence) {
+      if (!hwOk || !fpgaActive || liveMonitorActive) {
+        this._clearSpeakerStreamQueue();
+      }
+      const prev = this._streamPrevOutSample;
+      const fadeLen = Math.min(32, N);
+      for (let i = 0; i < fadeLen; i++) {
+        out[i] = prev * (1 - (i + 1) / fadeLen);
+      }
+      for (let i = fadeLen; i < N; i++) {
+        out[i] = 0;
+      }
+      this._streamFadeGain = 0;
+      this._streamPrevOutSample = 0;
+      return;
+    }
+
+    const ring = this._streamQueue;
+    const mask = ring.length - 1;
+    const avail = this._streamCount;
+    const telSpkLevel = clamp(Number(this._lastTelemetry?.spkLevel ?? 0), 0, 1);
+
+    // Case A: Uploaded WAV/MP3 running through INMP441 -> FPGA -> MAX98357A
+    if (
+      this._micSource === 'custom_pcm' &&
+      this._uploadedMono48k &&
+      this._uploadedMono48k.length > 0 &&
+      avail < N
+    ) {
+      // Drain incoming FPGA decoded samples to gauge real FPGA output activity / mute state
+      let drainedPeak = 0;
+      if (avail > 0) {
+        let r = this._streamRead;
+        for (let i = 0; i < avail; i++) {
+          const av = Math.abs(ring[r]);
+          if (av > drainedPeak) drainedPeak = av;
+          r = (r + 1) & mask;
+        }
+        this._streamRead = r;
+        this._streamCount = 0;
+      }
+
+      const activeLevel = Math.max(drainedPeak, telSpkLevel);
+      if (activeLevel < 0.004) {
+        // FPGA is driving zero/muted frames
+        const prev = this._streamPrevOutSample;
+        const fadeLen = Math.min(32, N);
+        for (let i = 0; i < fadeLen; i++) out[i] = prev * (1 - (i + 1) / fadeLen);
+        for (let i = fadeLen; i < N; i++) out[i] = 0;
+        this._streamPrevOutSample = 0;
+        return;
+      }
+
+      const clip = this._uploadedMono48k;
+      const clipLen = clip.length;
+      const step = 48000 / Math.max(8000, outSampleRate);
+      let pos = this._streamClipPos;
+      const envGain = activeLevel > 0.025 ? 0.95 : clamp(activeLevel * 38, 0.25, 0.95);
+
+      for (let i = 0; i < N; i++) {
+        const i0 = Math.floor(pos) % clipLen;
+        const i1 = (i0 + 1) % clipLen;
+        const frac = pos - Math.floor(pos);
+        out[i] = (clip[i0] + (clip[i1] - clip[i0]) * frac) * envGain;
+        pos += step;
+        if (pos >= clipLen) pos -= clipLen;
+      }
+      this._streamClipPos = pos;
+    } else if (avail >= N) {
+      // Case B: Full real-time block of decoded MAX98357A PCM samples available
+      let r = this._streamRead;
+      for (let i = 0; i < N; i++) {
+        out[i] = ring[r];
+        r = (r + 1) & mask;
+      }
+      this._streamRead = r;
+      this._streamCount -= N;
+
+      const tailLen = Math.min(this._streamLastWave.length, N);
+      for (let i = 0; i < tailLen; i++) {
+        this._streamLastWave[i] = out[N - tailLen + i];
+      }
+      this._streamLastWaveLen = tailLen;
+    } else if (avail >= 8) {
+      // Case C: Sub-real-time FPGA sim — smoothly stretch available decoded FPGA PCM across 2048 samples
+      const tmp = this._streamTempBuf;
+      const take = Math.min(avail, tmp.length);
+      let r = this._streamRead;
+      for (let i = 0; i < take; i++) {
+        tmp[i] = ring[r];
+        r = (r + 1) & mask;
+      }
+      this._streamRead = r;
+      this._streamCount -= take;
+
+      const tailLen = Math.min(this._streamLastWave.length, take);
+      for (let i = 0; i < tailLen; i++) {
+        this._streamLastWave[i] = tmp[take - tailLen + i];
+      }
+      this._streamLastWaveLen = tailLen;
+
+      const lastSrcIdx = take - 1;
+      for (let i = 0; i < N; i++) {
+        const srcPos = (i / (N - 1)) * lastSrcIdx;
+        const idx = Math.floor(srcPos);
+        const frac = srcPos - idx;
+        const s0 = tmp[idx];
+        const s1 = tmp[idx < lastSrcIdx ? idx + 1 : lastSrcIdx];
+        out[i] = s0 + (s1 - s0) * frac;
+      }
+    } else if (telSpkLevel > 0.01) {
+      // Case D: Brief inter-frame gap during active audio — seamlessly cycle last decoded waveform
+      const srcWave = (this._streamLastWaveLen >= 8)
+        ? this._streamLastWave
+        : (this._lastTelemetry?.spkWaveform && this._lastTelemetry.spkWaveform.length >= 8
+          ? this._lastTelemetry.spkWaveform
+          : null);
+      const srcLen = (this._streamLastWaveLen >= 8)
+        ? this._streamLastWaveLen
+        : (srcWave ? srcWave.length : 0);
+
+      if (srcWave && srcLen >= 8) {
+        let phase = this._streamWavePhase;
+        const step = 0.25; // smooth audio-band pitch step across 128-sample decoded cycle
+        for (let i = 0; i < N; i++) {
+          const i0 = Math.floor(phase) % srcLen;
+          const i1 = (i0 + 1) % srcLen;
+          const frac = phase - Math.floor(phase);
+          out[i] = (srcWave[i0] + (srcWave[i1] - srcWave[i0]) * frac) * 0.85;
+          phase += step;
+          if (phase >= srcLen) phase -= srcLen;
+        }
+        this._streamWavePhase = phase;
+      } else {
+        out.fill(0);
+      }
+    } else {
+      out.fill(0);
+    }
+
+    // Smooth 32-sample edge crossfade + fade-in envelope -> ZERO clicks/pops!
+    const prev = this._streamPrevOutSample;
+    const xfadeLen = Math.min(32, N);
+    let fade = this._streamFadeGain;
+    const fadeStep = 1 / 32;
+
+    for (let i = 0; i < N; i++) {
+      let s = out[i];
+      if (fade < 1) {
+        fade = Math.min(1, fade + fadeStep);
+        s *= fade;
+      }
+      if (i < xfadeLen) {
+        const t = (i + 1) / xfadeLen;
+        s = prev * (1 - t) + s * t;
+      }
+      out[i] = s > 0.98 ? 0.98 : (s < -0.98 ? -0.98 : s);
+    }
+    this._streamFadeGain = fade;
+    this._streamPrevOutSample = out[N - 1];
   }
 
   _playSpeakerAudio() {

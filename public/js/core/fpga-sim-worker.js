@@ -578,7 +578,11 @@ export function createFpgaWorkerController(postMessageFn) {
         }
 
         case 'pushExternalMicSamples': {
-          bbRuntime.pushExternalMicSamples(data.samples, data.sampleRate);
+          const mode = (data.mode === 'live_mic' || data.mode === 'custom_pcm') ? data.mode : null;
+          bbRuntime.pushExternalMicSamples(data.samples, mode);
+          if (mode === 'custom_pcm') {
+            emitSnapshot({ force: true, includeVioXadc: false });
+          }
           break;
         }
 

@@ -1473,6 +1473,47 @@ await test('22. Patch v2025.11.0 (Authentic JA Pinout, Smart Auto-Color, Wire Re
   studio.destroy();
 });
 
+// 23. v2025.11.1 Continuous Speaker Stream, Instant WAV/MP3 Preview & Low-Latency Live Browser Mic
+await test('23. Patch v2025.11.1 (Low-Latency Live Mic Preamp, Persistent WAV Clip & Worker Continuous Speaker PCM)', async () => {
+  const { BreadboardCircuit, BreadboardDeviceRuntime } = await import('../public/js/hardware/breadboard-engine.js');
+  const { Basys3WorkerSimClient } = await import('../public/js/core/fpga-worker-client.js');
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+
+  // 23a. Low-latency live_mic preamp & immediate non-zero 24-bit output
+  const c = new BreadboardCircuit();
+  c.loadPreset('audio_duplex_ja');
+  const rt = new BreadboardDeviceRuntime(c);
+  const quietVoice = new Float32Array([0.08, 0.12, -0.10, 0.15]);
+  rt.pushExternalMicSamples(quietVoice, 'live_mic');
+  const teleLive = rt.getTelemetry();
+  assert.equal(teleLive.micSource, 'live_mic');
+  assert.equal(teleLive.liveMicActive, true);
+  assert.ok(teleLive.liveMicPeak > 0.15, `Expected boosted live mic peak > 0.15, got ${teleLive.liveMicPeak}`);
+  const s24 = rt._nextMicSample24();
+  assert.notEqual(s24, 0, 'Live mic _nextMicSample24 must return immediate non-zero boosted sample');
+
+  // 23b. Uploaded custom_pcm clip survives reset() cleanly
+  const clip = new Float32Array([0.5, -0.5, 0.25, -0.25]);
+  rt.pushExternalMicSamples(clip, 'custom_pcm');
+  rt.reset();
+  assert.equal(rt._micSource, 'custom_pcm');
+  assert.notEqual(rt._nextMicSample24(), 0, 'Uploaded WAV/MP3 clip must persist across reset()');
+
+  // 23c. Worker client onSpeakerPcm & getSpeakerBufferedCount + Studio continuous stream API
+  const client = new Basys3WorkerSimClient({ preferWorker: false });
+  assert.equal(typeof client.onSpeakerPcm, 'function');
+  assert.equal(typeof client.getSpeakerBufferedCount, 'function');
+  const unsub = client.onSpeakerPcm(() => {});
+  assert.equal(typeof unsub, 'function');
+  unsub();
+  client.terminate();
+
+  const studio = new VirtualBreadboardStudio(null);
+  assert.equal(typeof studio.toggleSpeakerStream, 'function');
+  assert.equal(studio._spkStreaming, false);
+  studio.destroy();
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');
