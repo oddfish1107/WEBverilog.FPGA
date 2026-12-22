@@ -7164,21 +7164,254 @@ endmodule
   }
 ];
 
-// 14. Pre-Wired Full-Duplex Audio + LCD1602 Example Project (Full Code + Complete 21-Wire Breadboard Layout Ready)
+// 14. Pre-Wired Full-Duplex Audio + I2C LCD1602 VoiceBridge Example Project (Full Code + Complete 21-Wire Breadboard Layout Ready)
 const _audioBaseDemo = DEMO_PROJECTS.find((p) => p.id === 'basys3_audio_duplex');
 if (_audioBaseDemo) {
+  const _lcd1602DriverV = `// ============================================================================
+// Submodule: PCF8574 I2C Master for LCD1602 (0x27, HD44780 4-Bit Mode)
+//   Drives JB1 (jb_scl, A14) & JB2 (jb_sda, A16) on Digilent Basys 3.
+//   Streams startup banner after reset:
+//     Row 0: "VoiceBridge 2026"
+//     Row 1: "EN<->VI Ready!  "
+//   Then releases SCL=1, SDA=1 idle so live Host Translator updates display.
+// ============================================================================
+\`timescale 1ns / 1ps
+
+module lcd1602_i2c_driver #(
+    parameter integer I2C_DIV = 8
+)(
+    input  wire clk,
+    input  wire rst,
+    output reg  jb_scl,
+    output reg  jb_sda,
+    output reg  banner_done
+);
+    localparam [2:0]
+        ST_START_A = 3'd0,
+        ST_START_B = 3'd1,
+        ST_TX_BIT  = 3'd2,
+        ST_NEXT    = 3'd3,
+        ST_STOP_A  = 3'd4,
+        ST_STOP_B  = 3'd5,
+        ST_DONE    = 3'd6;
+
+    // 36 HD44780 ops: [0]=0x0C, [1]=0x01, [2]=0x80, [3..18]=Row0, [19]=0xC0, [20..35]=Row1
+    reg [2:0]  state;
+    reg [7:0]  div_cnt;
+    reg [1:0]  phase;
+    reg [3:0]  bit_idx;    // 0..7 data bits MSB first, 8 = ACK cycle
+    reg [7:0]  tx_byte;
+    reg        addr_sent;
+    reg [5:0]  op_idx;     // 0..35
+    reg [1:0]  sub_idx;    // 0:hi E=1, 1:hi E=0, 2:lo E=1, 3:lo E=0
+
+    reg [7:0]  op_data;
+    reg        op_rs;
+
+    always @(*) begin
+        op_rs   = 1'b1;
+        op_data = 8'h20;
+        case (op_idx)
+            6'd0:  begin op_rs = 1'b0; op_data = 8'h0C; end // Display ON
+            6'd1:  begin op_rs = 1'b0; op_data = 8'h01; end // Clear Display
+            6'd2:  begin op_rs = 1'b0; op_data = 8'h80; end // Row 0 Col 0
+            // "VoiceBridge 2026"
+            6'd3:  op_data = "V";
+            6'd4:  op_data = "o";
+            6'd5:  op_data = "i";
+            6'd6:  op_data = "c";
+            6'd7:  op_data = "e";
+            6'd8:  op_data = "B";
+            6'd9:  op_data = "r";
+            6'd10: op_data = "i";
+            6'd11: op_data = "d";
+            6'd12: op_data = "g";
+            6'd13: op_data = "e";
+            6'd14: op_data = " ";
+            6'd15: op_data = "2";
+            6'd16: op_data = "0";
+            6'd17: op_data = "2";
+            6'd18: op_data = "6";
+            6'd19: begin op_rs = 1'b0; op_data = 8'hC0; end // Row 1 Col 0
+            // "EN<->VI Ready!  "
+            6'd20: op_data = "E";
+            6'd21: op_data = "N";
+            6'd22: op_data = "<";
+            6'd23: op_data = "-";
+            6'd24: op_data = ">";
+            6'd25: op_data = "V";
+            6'd26: op_data = "I";
+            6'd27: op_data = " ";
+            6'd28: op_data = "R";
+            6'd29: op_data = "e";
+            6'd30: op_data = "a";
+            6'd31: op_data = "d";
+            6'd32: op_data = "y";
+            6'd33: op_data = "!";
+            6'd34: op_data = " ";
+            6'd35: op_data = " ";
+            default: begin op_rs = 1'b1; op_data = 8'h20; end
+        endcase
+    end
+
+    wire [3:0] cur_nibble = (sub_idx[1] == 1'b0) ? op_data[7:4] : op_data[3:0];
+    wire       cur_e      = (sub_idx[0] == 1'b0) ? 1'b1 : 1'b0;
+    wire [7:0] pcf_byte   = {cur_nibble, 1'b1, cur_e, 1'b0, op_rs};
+
+    always @(posedge clk) begin
+        if (rst) begin
+            state       <= ST_START_A;
+            div_cnt     <= 8'd0;
+            phase       <= 2'd0;
+            bit_idx     <= 4'd0;
+            tx_byte     <= 8'h4E; // 0x27 << 1 (Write)
+            addr_sent   <= 1'b0;
+            op_idx      <= 6'd0;
+            sub_idx     <= 2'd0;
+            jb_scl      <= 1'b1;
+            jb_sda      <= 1'b1;
+            banner_done <= 1'b0;
+        end else if (state != ST_DONE) begin
+            if (div_cnt < I2C_DIV[7:0]) begin
+                div_cnt <= div_cnt + 8'd1;
+            end else begin
+                div_cnt <= 8'd0;
+                case (state)
+                    ST_START_A: begin
+                        jb_scl <= 1'b1;
+                        jb_sda <= 1'b0; // I2C START
+                        state  <= ST_START_B;
+                    end
+                    ST_START_B: begin
+                        jb_scl  <= 1'b0;
+                        jb_sda  <= 1'b0;
+                        tx_byte <= 8'h4E;
+                        bit_idx <= 4'd0;
+                        phase   <= 2'd0;
+                        state   <= ST_TX_BIT;
+                    end
+                    ST_TX_BIT: begin
+                        if (phase == 2'd0) begin
+                            jb_scl <= 1'b0;
+                            jb_sda <= (bit_idx == 4'd8) ? 1'b0 : tx_byte[7 - bit_idx[2:0]];
+                            phase  <= 2'd1;
+                        end else if (phase == 2'd1) begin
+                            jb_scl <= 1'b1;
+                            phase  <= 2'd2;
+                        end else begin
+                            jb_scl <= 1'b0;
+                            phase  <= 2'd0;
+                            if (bit_idx == 4'd8) begin
+                                state <= ST_NEXT;
+                            end else begin
+                                bit_idx <= bit_idx + 4'd1;
+                            end
+                        end
+                    end
+                    ST_NEXT: begin
+                        if (!addr_sent) begin
+                            addr_sent <= 1'b1;
+                            tx_byte   <= pcf_byte;
+                            bit_idx   <= 4'd0;
+                            phase     <= 2'd0;
+                            state     <= ST_TX_BIT;
+                        end else if (sub_idx < 2'd3) begin
+                            sub_idx <= sub_idx + 2'd1;
+                            // Compute next sub_idx byte directly
+                            case (sub_idx)
+                                2'd0: tx_byte <= {op_data[7:4], 1'b1, 1'b0, 1'b0, op_rs};
+                                2'd1: tx_byte <= {op_data[3:0], 1'b1, 1'b1, 1'b0, op_rs};
+                                default: tx_byte <= {op_data[3:0], 1'b1, 1'b0, 1'b0, op_rs};
+                            endcase
+                            bit_idx <= 4'd0;
+                            phase   <= 2'd0;
+                            state   <= ST_TX_BIT;
+                        end else if (op_idx < 6'd35) begin
+                            op_idx  <= op_idx + 6'd1;
+                            sub_idx <= 2'd0;
+                            // Wait 1 cycle so op_data updates for new op_idx
+                            addr_sent <= 1'b0; // triggers reload of pcf_byte on next tick
+                            // Actually load directly via ST_NEXT with a guard:
+                            jb_scl <= 1'b0;
+                        end else begin
+                            jb_scl <= 1'b0;
+                            jb_sda <= 1'b0;
+                            state  <= ST_STOP_A;
+                        end
+                    end
+                    ST_STOP_A: begin
+                        jb_scl <= 1'b1;
+                        jb_sda <= 1'b0;
+                        state  <= ST_STOP_B;
+                    end
+                    ST_STOP_B: begin
+                        jb_scl      <= 1'b1;
+                        jb_sda      <= 1'b1; // I2C STOP
+                        banner_done <= 1'b1;
+                        state       <= ST_DONE;
+                    end
+                    default: state <= ST_DONE;
+                endcase
+            end
+        end
+    end
+endmodule
+`;
+
+  const _vb14Files = _audioBaseDemo.files.map((f) => {
+    if (f.path === 'src/basys3_mic_top.v') {
+      const upgradedTop = f.content
+        .replace(
+          '    output wire [15:0] led\n);',
+          '    output wire        jb_scl,\n    output wire        jb_sda,\n    output wire [15:0] led\n);'
+        )
+        .replace(
+          '    // 16 On-Board Status & Dual Audio VU LEDs',
+          `    // 5. Real PCF8574 I2C LCD1602 Startup Driver on JB1 (A14) & JB2 (A16)\n    wire lcd_banner_done;\n    lcd1602_i2c_driver #(\n        .I2C_DIV (8)\n    ) u_lcd_i2c (\n        .clk         (clk),\n        .rst         (btnC),\n        .jb_scl      (jb_scl),\n        .jb_sda      (jb_sda),\n        .banner_done (lcd_banner_done)\n    );\n\n    // 16 On-Board Status & Dual Audio VU LEDs`
+        );
+      return { ...f, content: upgradedTop };
+    }
+    if (f.path === 'constraints/basys3_mic.xdc') {
+      const upgradedXdc = f.content.replace(
+        '## USB-RS232 UART Bridge',
+        `## Pmod JB — LCD1602 I2C Backpack (JB1=SCL A14, JB2=SDA A16)\nset_property -dict { PACKAGE_PIN A14  IOSTANDARD LVCMOS33 } [get_ports jb_scl]\nset_property -dict { PACKAGE_PIN A16  IOSTANDARD LVCMOS33 } [get_ports jb_sda]\n\n## USB-RS232 UART Bridge`
+      );
+      return { ...f, content: upgradedXdc };
+    }
+    if (f.path === 'sim/tb_audio_duplex.v') {
+      const upgradedTb = f.content
+        .replace(
+          '    wire [15:0] led;',
+          '    wire        jb_scl;\n    wire        jb_sda;\n    wire [15:0] led;'
+        )
+        .replace(
+          '        .led       (led)\n    );',
+          '        .jb_scl    (jb_scl),\n        .jb_sda    (jb_sda),\n        .led       (led)\n    );'
+        );
+      return { ...f, content: upgradedTb };
+    }
+    return { ...f };
+  });
+
+  // Insert lcd1602_i2c_driver.v right after audio_uart_bridge.v
+  _vb14Files.splice(4, 0, {
+    path: 'src/lcd1602_i2c_driver.v',
+    type: 'verilog',
+    content: _lcd1602DriverV,
+  });
+
   DEMO_PROJECTS.push({
     id: 'basys3_voicebridge_full_wired',
     name: 'basys3_voicebridge_full_wired',
-    title: '14. VoiceBridge Full-Wired Audio + LCD Lab (21 Wires + Code Ready)',
+    title: '14. VoiceBridge Full-Wired Audio + LCD + Live EN-VI Translator',
     category: 'VoiceBridge 2026',
     description:
-      'Complete ready-to-run Basys 3 Full-Duplex Audio design (INMP441 + MAX98357A + Dual 7-LED VU Meter + 2 Mbaud UART) bundled with the full 21-wire Breadboard layout (INMP441 @ c14e, MAX98357A @ c36f, 8-Ohm Speaker, 5V Lab PSU, LCD1602 I2C + Black PCF8574 Backpack) auto-loaded on open.',
+      'Complete ready-to-run VoiceBridge 2026 Basys 3 design (INMP441 I2S + MAX98357A + Dual 7-LED VU Meter + 2 Mbaud UART + Real PCF8574 I2C LCD1602 Driver on JB1/JB2) bundled with the full 21-wire Breadboard layout and built-in Live EN <-> VI Translator.',
     topModule: _audioBaseDemo.topModule,
     simTop: _audioBaseDemo.simTop,
     recommendedTurbo: false,
     breadboardPreset: 'voicebridge_full',
-    files: _audioBaseDemo.files.map((f) => ({ ...f })),
+    files: _vb14Files,
   });
 }
 

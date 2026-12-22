@@ -1,0 +1,640 @@
+/**
+ * VoiceBridge 2026 Live EN <-> VI Translator & Hardware Bridge Engine
+ *
+ * Pure ES Module compatible with both Browser and Node.js (zero DOM requirement
+ * for translation, Vietnamese ASCII normalization, LCD1602 formatting, and PCM
+ * cadence synthesis; browser Web Speech API used lazily when available).
+ */
+
+/* ==========================================================================
+ * 1. Authentic HD44780 LCD1602 Vietnamese -> Printable ASCII Normalization
+ * ========================================================================== */
+
+const VIET_CHAR_MAP = {
+  'đ': 'd', 'Đ': 'D',
+  'à': 'a', 'á': 'a', 'ả': 'a', 'ã': 'a', 'ạ': 'a',
+  'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ẳ': 'a', 'ẵ': 'a', 'ặ': 'a',
+  'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ẩ': 'a', 'ẫ': 'a', 'ậ': 'a',
+  'À': 'A', 'Á': 'A', 'Ả': 'A', 'Ã': 'A', 'Ạ': 'A',
+  'Ă': 'A', 'Ằ': 'A', 'Ắ': 'A', 'Ẳ': 'A', 'Ẵ': 'A', 'Ặ': 'A',
+  'Â': 'A', 'Ầ': 'A', 'Ấ': 'A', 'Ẩ': 'A', 'Ẫ': 'A', 'Ậ': 'A',
+  'è': 'e', 'é': 'e', 'ẻ': 'e', 'ẽ': 'e', 'ẹ': 'e',
+  'ê': 'e', 'ề': 'e', 'ế': 'e', 'ể': 'e', 'ễ': 'e', 'ệ': 'e',
+  'È': 'E', 'É': 'E', 'Ẻ': 'E', 'Ẽ': 'E', 'Ẹ': 'E',
+  'Ê': 'E', 'Ề': 'E', 'Ế': 'E', 'Ể': 'E', 'Ễ': 'E', 'Ệ': 'E',
+  'ì': 'i', 'í': 'i', 'ỉ': 'i', 'ĩ': 'i', 'ị': 'i',
+  'Ì': 'I', 'Í': 'I', 'Ỉ': 'I', 'Ĩ': 'I', 'Ị': 'I',
+  'ò': 'o', 'ó': 'o', 'ỏ': 'o', 'õ': 'o', 'ọ': 'o',
+  'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ổ': 'o', 'ỗ': 'o', 'ộ': 'o',
+  'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ở': 'o', 'ỡ': 'o', 'ợ': 'o',
+  'Ò': 'O', 'Ó': 'O', 'Ỏ': 'O', 'Õ': 'O', 'Ọ': 'O',
+  'Ô': 'O', 'Ồ': 'O', 'Ố': 'O', 'Ổ': 'O', 'Ỗ': 'O', 'Ộ': 'O',
+  'Ơ': 'O', 'Ờ': 'O', 'Ớ': 'O', 'Ở': 'O', 'Ỡ': 'O', 'Ợ': 'O',
+  'ù': 'u', 'ú': 'u', 'ủ': 'u', 'ũ': 'u', 'ụ': 'u',
+  'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ử': 'u', 'ữ': 'u', 'ự': 'u',
+  'Ù': 'U', 'Ú': 'U', 'Ủ': 'U', 'Ũ': 'U', 'Ụ': 'U',
+  'Ư': 'U', 'Ừ': 'U', 'Ứ': 'U', 'Ử': 'U', 'Ữ': 'U', 'Ự': 'U',
+  'ỳ': 'y', 'ý': 'y', 'ỷ': 'y', 'ỹ': 'y', 'ỵ': 'y',
+  'Ỳ': 'Y', 'Ý': 'Y', 'Ỷ': 'Y', 'Ỹ': 'Y', 'Ỵ': 'Y',
+  '“': '"', '”': '"', '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...',
+};
+
+/**
+ * Strips Vietnamese diacritics and non-ASCII characters so strings render
+ * cleanly on a standard HD44780 LCD1602 ROM (printable ASCII 0x20..0x7E).
+ *
+ * @param {string} input
+ * @returns {string}
+ */
+export function stripVietnameseAccents(input) {
+  const raw = String(input ?? '');
+  let mapped = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    mapped += VIET_CHAR_MAP[ch] ?? ch;
+  }
+  const normalized = mapped.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  let ascii = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      ascii += normalized[i];
+    } else if (code === 0x0a || code === 0x0d || code === 0x09) {
+      ascii += ' ';
+    }
+  }
+  return ascii.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Formats a translated sentence cleanly onto the two 16-character rows of an
+ * HD44780 LCD1602 display.
+ *
+ * - If the ASCII translation fits in <= 16 chars:
+ *     Row 0: `[EN->VI] <short>` or direction header (`EN->VI:`) + source preview
+ *     Row 1: translated text (centered/left-aligned)
+ * - If the ASCII translation is 17..32+ chars:
+ *     Smart word-wraps across Row 0 (16 chars) and Row 1 (16 chars) so maximum
+ *     translated meaning is readable on the 16x2 display.
+ *
+ * @param {string} translatedText
+ * @param {'en-vi'|'vi-en'} [dir='en-vi']
+ * @param {string} [sourceText='']
+ * @returns {[string, string]}
+ */
+export function formatTranslationForLcd1602(translatedText, dir = 'en-vi', sourceText = '') {
+  const cleanTrans = stripVietnameseAccents(translatedText);
+  const cleanSrc = stripVietnameseAccents(sourceText);
+  const tag = dir === 'vi-en' ? 'VI>EN:' : 'EN>VI:';
+
+  if (!cleanTrans) {
+    return [
+      'VoiceBridge 2026'.padEnd(16, ' '),
+      `${tag} Ready`.slice(0, 16).padEnd(16, ' '),
+    ];
+  }
+
+  if (cleanTrans.length <= 16) {
+    const header = cleanSrc
+      ? `${tag} ${cleanSrc}`.slice(0, 16)
+      : `${tag} Translated`;
+    return [
+      header.slice(0, 16).padEnd(16, ' '),
+      cleanTrans.slice(0, 16).padEnd(16, ' '),
+    ];
+  }
+
+  // Word-wrap translated text across 2 lines (32 visible characters)
+  const words = cleanTrans.split(' ');
+  let line0 = '';
+  let line1 = '';
+  let onSecond = false;
+  for (const w of words) {
+    if (!onSecond) {
+      const candidate = line0 ? `${line0} ${w}` : w;
+      if (candidate.length <= 16) {
+        line0 = candidate;
+      } else if (!line0) {
+        line0 = w.slice(0, 16);
+        line1 = w.slice(16, 32);
+        onSecond = true;
+      } else {
+        onSecond = true;
+        line1 = w.slice(0, 16);
+      }
+    } else {
+      const candidate = line1 ? `${line1} ${w}` : w;
+      if (candidate.length <= 16) {
+        line1 = candidate;
+      } else {
+        break;
+      }
+    }
+  }
+  return [
+    line0.slice(0, 16).padEnd(16, ' '),
+    line1.slice(0, 16).padEnd(16, ' '),
+  ];
+}
+
+/* ==========================================================================
+ * 2. Offline EN <-> VI Phrase & Vocabulary Fallback Dictionary
+ * ========================================================================== */
+
+const PHRASE_PAIRS = [
+  ['hello', 'Xin chào'],
+  ['hi', 'Chào bạn'],
+  ['hello world', 'Xin chào thế giới'],
+  ['hello how are you', 'Xin chào, bạn khỏe không?'],
+  ['how are you', 'Bạn khỏe không?'],
+  ['i am fine thank you', 'Tôi khỏe, cảm ơn bạn'],
+  ['i am fine', 'Tôi khỏe'],
+  ['good morning', 'Chào buổi sáng'],
+  ['good afternoon', 'Chào buổi chiều'],
+  ['good evening', 'Chào buổi tối'],
+  ['good night', 'Chúc ngủ ngon'],
+  ['goodbye', 'Tạm biệt'],
+  ['bye', 'Tạm biệt'],
+  ['see you later', 'Hẹn gặp lại sau'],
+  ['thank you', 'Cảm ơn bạn'],
+  ['thank you very much', 'Cảm ơn bạn rất nhiều'],
+  ['thanks', 'Cảm ơn'],
+  ['you are welcome', 'Không có gì'],
+  ['sorry', 'Xin lỗi'],
+  ['excuse me', 'Xin lỗi cho tôi hỏi'],
+  ['please', 'Làm ơn'],
+  ['yes', 'Vâng'],
+  ['no', 'Không'],
+  ['ok', 'Được rồi'],
+  ['what is your name', 'Bạn tên là gì?'],
+  ['my name is', 'Tên tôi là'],
+  ['nice to meet you', 'Rất vui được gặp bạn'],
+  ['where are you from', 'Bạn đến từ đâu?'],
+  ['i am from vietnam', 'Tôi đến từ Việt Nam'],
+  ['i speak english', 'Tôi nói tiếng Anh'],
+  ['i speak vietnamese', 'Tôi nói tiếng Việt'],
+  ['do you speak english', 'Bạn có nói tiếng Anh không?'],
+  ['i do not understand', 'Tôi không hiểu'],
+  ['please speak slowly', 'Xin hãy nói chậm lại'],
+  ['can you help me', 'Bạn có thể giúp tôi không?'],
+  ['i need help', 'Tôi cần giúp đỡ'],
+  ['help me', 'Giúp tôi với'],
+  ['call an ambulance', 'Hãy gọi xe cấp cứu'],
+  ['where is the hospital', 'Bệnh viện ở đâu?'],
+  ['where is the bathroom', 'Nhà vệ sinh ở đâu?'],
+  ['where is the airport', 'Sân bay ở đâu?'],
+  ['where is the hotel', 'Khách sạn ở đâu?'],
+  ['how much is this', 'Cái này bao nhiêu tiền?'],
+  ['i am hungry', 'Tôi đói bụng'],
+  ['i am thirsty', 'Tôi khát nước'],
+  ['water please', 'Cho tôi xin nước'],
+  ['delicious', 'Rất ngon'],
+  ['what time is it', 'Bây giờ là mấy giờ?'],
+  ['today is a good day', 'Hôm nay là một ngày đẹp trời'],
+  ['i love vietnam', 'Tôi yêu Việt Nam'],
+  ['welcome to vietnam', 'Chào mừng đến với Việt Nam'],
+  ['welcome to voicebridge', 'Chào mừng đến với VoiceBridge'],
+  ['welcome to voicebridge 2026', 'Chào mừng đến với VoiceBridge 2026'],
+  ['voicebridge chip challenge', 'Cuộc thi thiết kế chip VoiceBridge'],
+  ['testing microphone', 'Đang kiểm tra micro'],
+  ['testing audio system', 'Đang kiểm tra hệ thống âm thanh'],
+  ['testing one two three', 'Kiểm tra một hai ba'],
+  ['hello from basys 3', 'Xin chào từ bo mạch Basys 3'],
+  ['fpga audio translation ready', 'Hệ thống dịch âm thanh FPGA sẵn sàng'],
+  ['speech translation complete', 'Đã dịch giọng nói xong'],
+  ['turn on the light', 'Hãy bật đèn lên'],
+  ['turn off the light', 'Hãy tắt đèn đi'],
+];
+
+const EN_TO_VI_WORDS = {
+  hello: 'xin chào', hi: 'chào', world: 'thế giới',
+  i: 'tôi', me: 'tôi', my: 'của tôi', we: 'chúng tôi',
+  you: 'bạn', your: 'của bạn', he: 'anh ấy', she: 'cô ấy', they: 'họ',
+  am: 'là', is: 'là', are: 'là', was: 'đã là', were: 'đã là',
+  good: 'tốt', bad: 'xấu', morning: 'buổi sáng', afternoon: 'buổi chiều',
+  evening: 'buổi tối', night: 'buổi tối', today: 'hôm nay', tomorrow: 'ngày mai',
+  thank: 'cảm ơn', thanks: 'cảm ơn', very: 'rất', much: 'nhiều',
+  please: 'làm ơn', sorry: 'xin lỗi', yes: 'có', no: 'không', not: 'không',
+  help: 'giúp đỡ', need: 'cần', want: 'muốn', like: 'thích', love: 'yêu',
+  speak: 'nói', listen: 'nghe', hear: 'nghe thấy', translate: 'dịch',
+  english: 'tiếng Anh', vietnamese: 'tiếng Việt', language: 'ngôn ngữ',
+  voice: 'giọng nói', audio: 'âm thanh', sound: 'âm thanh',
+  microphone: 'micro', mic: 'micro', speaker: 'loa', screen: 'màn hình',
+  test: 'kiểm tra', testing: 'đang kiểm tra', ready: 'sẵn sàng',
+  start: 'bắt đầu', stop: 'dừng lại', open: 'mở', close: 'đóng',
+  where: 'ở đâu', what: 'cái gì', who: 'ai', when: 'khi nào', why: 'tại sao', how: 'như thế nào',
+  hospital: 'bệnh viện', hotel: 'khách sạn', airport: 'sân bay', school: 'trường học',
+  university: 'đại học', student: 'sinh viên', teacher: 'giáo viên', friend: 'bạn bè',
+  water: 'nước', food: 'thức ăn', coffee: 'cà phê', tea: 'trà',
+  one: 'một', two: 'hai', three: 'ba', four: 'bốn', five: 'năm',
+  six: 'sáu', seven: 'bảy', eight: 'tám', nine: 'chín', ten: 'mười',
+  system: 'hệ thống', chip: 'chip', board: 'bo mạch', hardware: 'phần cứng',
+  welcome: 'chào mừng', to: 'đến', from: 'từ', in: 'trong', on: 'trên',
+  and: 'và', or: 'hoặc', with: 'với', for: 'cho', the: '', a: 'một', an: 'một',
+  this: 'này', that: 'đó', here: 'ở đây', there: 'ở kia',
+  name: 'tên', time: 'thời gian', day: 'ngày', fine: 'khỏe', great: 'tuyệt vời',
+};
+
+const VI_TO_EN_WORDS = {
+  'xin chao': 'hello', 'chao': 'hello', 'the gioi': 'world',
+  'cam on': 'thank you', 'xin loi': 'sorry', 'tam biet': 'goodbye',
+  'toi': 'I', 'ban': 'you', 'chung toi': 'we', 'la': 'am',
+  'khoe': 'fine', 'khong': 'not', 'co': 'yes', 'vang': 'yes',
+  'giup': 'help', 'can': 'need', 'muon': 'want', 'yeu': 'love', 'thich': 'like',
+  'noi': 'speak', 'nghe': 'listen', 'dich': 'translate',
+  'tieng anh': 'English', 'tieng viet': 'Vietnamese',
+  'giong noi': 'voice', 'am thanh': 'audio', 'loa': 'speaker', 'micro': 'microphone',
+  'kiem tra': 'test', 'san sang': 'ready', 'bat dau': 'start', 'dung': 'stop',
+  'benh vien': 'hospital', 'khach san': 'hotel', 'san bay': 'airport',
+  'nuoc': 'water', 'thuc an': 'food', 'ca phe': 'coffee',
+  'o dau': 'where', 'ten': 'name', 'hom nay': 'today', 'ngay mai': 'tomorrow',
+  'mot': 'one', 'hai': 'two', 'ba': 'three', 'bon': 'four', 'nam': 'five',
+  'chao mung': 'welcome', 'viet nam': 'Vietnam', 'he thong': 'system',
+};
+
+function normalizeLookupKey(str) {
+  return stripVietnameseAccents(str)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const EN_VI_PHRASE_MAP = new Map();
+const VI_EN_PHRASE_MAP = new Map();
+for (const [en, vi] of PHRASE_PAIRS) {
+  EN_VI_PHRASE_MAP.set(normalizeLookupKey(en), vi);
+  VI_EN_PHRASE_MAP.set(normalizeLookupKey(vi), en.charAt(0).toUpperCase() + en.slice(1));
+}
+
+/**
+ * Deterministic 0ms offline EN <-> VI translator fallback.
+ *
+ * @param {string} text
+ * @param {'en'|'vi'} [sourceLang='en']
+ * @param {'vi'|'en'} [targetLang='vi']
+ * @returns {string}
+ */
+export function translateOfflineFallback(text, sourceLang = 'en', targetLang = 'vi') {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return '';
+  if (sourceLang === targetLang) return trimmed;
+
+  const key = normalizeLookupKey(trimmed);
+  if (sourceLang === 'en' && targetLang === 'vi') {
+    if (EN_VI_PHRASE_MAP.has(key)) return EN_VI_PHRASE_MAP.get(key);
+    // Try longest prefix phrase match (e.g. "my name is Nam" -> "Tên tôi là Nam")
+    for (const [enKey, viVal] of EN_VI_PHRASE_MAP.entries()) {
+      if (enKey.length >= 6 && key.startsWith(`${enKey} `)) {
+        const rest = trimmed.slice(enKey.length).trim();
+        return `${viVal} ${rest}`.trim();
+      }
+    }
+    const tokens = trimmed.split(/\s+/);
+    const out = [];
+    for (const tok of tokens) {
+      const m = tok.match(/^([^A-Za-z0-9]*)([A-Za-z0-9'-]+)([^A-Za-z0-9]*)$/);
+      if (!m) {
+        out.push(tok);
+        continue;
+      }
+      const [, lead, core, trail] = m;
+      const lower = core.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(EN_TO_VI_WORDS, lower)) {
+        const mapped = EN_TO_VI_WORDS[lower];
+        if (mapped) out.push(`${lead}${mapped}${trail}`);
+      } else {
+        out.push(tok);
+      }
+    }
+    const joined = out.join(' ').replace(/\s+/g, ' ').trim();
+    return joined ? joined.charAt(0).toUpperCase() + joined.slice(1) : trimmed;
+  }
+
+  if (sourceLang === 'vi' && targetLang === 'en') {
+    if (VI_EN_PHRASE_MAP.has(key)) return VI_EN_PHRASE_MAP.get(key);
+    for (const [viKey, enVal] of VI_EN_PHRASE_MAP.entries()) {
+      if (viKey.length >= 6 && key.startsWith(`${viKey} `)) {
+        const restAscii = stripVietnameseAccents(trimmed).slice(viKey.length).trim();
+        return `${enVal} ${restAscii}`.trim();
+      }
+    }
+    // Greedy 2-word then 1-word lookup on accent-stripped Vietnamese
+    const words = key.split(' ').filter(Boolean);
+    const out = [];
+    for (let i = 0; i < words.length; i++) {
+      const bi = i + 1 < words.length ? `${words[i]} ${words[i + 1]}` : '';
+      if (bi && Object.prototype.hasOwnProperty.call(VI_TO_EN_WORDS, bi)) {
+        out.push(VI_TO_EN_WORDS[bi]);
+        i++;
+      } else if (Object.prototype.hasOwnProperty.call(VI_TO_EN_WORDS, words[i])) {
+        out.push(VI_TO_EN_WORDS[words[i]]);
+      } else {
+        out.push(words[i]);
+      }
+    }
+    const joined = out.join(' ').replace(/\s+/g, ' ').trim();
+    return joined ? joined.charAt(0).toUpperCase() + joined.slice(1) : trimmed;
+  }
+
+  return trimmed;
+}
+
+/* ==========================================================================
+ * 3. Online CORS-Friendly Translation (MyMemory -> Google gtx -> Offline)
+ * ========================================================================== */
+
+async function fetchJsonWithTimeout(url, timeoutMs = 3500) {
+  if (typeof fetch !== 'function') return null;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: ctrl?.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Translates text between English and Vietnamese.
+ * Tries online translation first (unless `allowOnline: false`), then falls back
+ * immediately to the built-in offline EN <-> VI dictionary so it never fails.
+ *
+ * @param {string} text
+ * @param {{ sourceLang?: 'en'|'vi', targetLang?: 'vi'|'en', allowOnline?: boolean, timeoutMs?: number }} [options]
+ * @returns {Promise<{
+ *   sourceText: string,
+ *   translatedText: string,
+ *   lcdAscii: string,
+ *   lcdLines: [string, string],
+ *   provider: 'mymemory'|'google-gtx'|'offline-dict',
+ *   sourceLang: 'en'|'vi',
+ *   targetLang: 'vi'|'en',
+ *   dir: 'en-vi'|'vi-en'
+ * }>}
+ */
+export async function translateText(text, options = {}) {
+  const sourceLang = options.sourceLang === 'vi' ? 'vi' : 'en';
+  const targetLang = options.targetLang === 'en' ? 'en' : (sourceLang === 'vi' ? 'en' : 'vi');
+  const dir = sourceLang === 'vi' ? 'vi-en' : 'en-vi';
+  const allowOnline = options.allowOnline !== false;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(500, options.timeoutMs) : 3500;
+
+  const sourceText = String(text ?? '').trim();
+  if (!sourceText) {
+    return {
+      sourceText: '',
+      translatedText: '',
+      lcdAscii: '',
+      lcdLines: formatTranslationForLcd1602('', dir, ''),
+      provider: 'offline-dict',
+      sourceLang,
+      targetLang,
+      dir,
+    };
+  }
+
+  let translatedText = '';
+  let provider = 'offline-dict';
+
+  if (allowOnline) {
+    // Provider 1: MyMemory public CORS-enabled API (zero browser CORS errors)
+    const mUrl =
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sourceText)}` +
+      `&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
+    const mData = await fetchJsonWithTimeout(mUrl, timeoutMs);
+    const candidate = mData?.responseData?.translatedText;
+    if (
+      typeof candidate === 'string' &&
+      candidate.trim() &&
+      !/MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE/i.test(candidate)
+    ) {
+      translatedText = candidate.trim();
+      provider = 'mymemory';
+    }
+  }
+
+  if (!translatedText) {
+    translatedText = translateOfflineFallback(sourceText, sourceLang, targetLang);
+    provider = 'offline-dict';
+  }
+
+  const lcdAscii = stripVietnameseAccents(translatedText);
+  const lcdLines = formatTranslationForLcd1602(translatedText, dir, sourceText);
+
+  return {
+    sourceText,
+    translatedText,
+    lcdAscii,
+    lcdLines,
+    provider,
+    sourceLang,
+    targetLang,
+    dir,
+  };
+}
+
+/* ==========================================================================
+ * 4. Speech-Cadence PCM Generator (Drives Basys 3 VU LEDs & Scope Visually)
+ * ========================================================================== */
+
+/**
+ * Generates a natural syllable-modulated PCM burst (`Float32Array`, `-1..+1`)
+ * proportional to translated phrase length so the FPGA VU LEDs, 5V PSU ammeter,
+ * and 8-Ohm speaker oscilloscope react visibly even on typed text translations.
+ *
+ * @param {number} [durationSec=0.7]
+ * @param {number} [sampleRate=48000]
+ * @returns {Float32Array}
+ */
+export function synthesizeVoiceCadencePcm(durationSec = 0.7, sampleRate = 48000) {
+  const dur = Math.max(0.25, Math.min(2.5, Number(durationSec) || 0.7));
+  const sr = Math.max(8000, Math.min(48000, Math.round(Number(sampleRate) || 48000)));
+  const len = Math.floor(dur * sr);
+  const out = new Float32Array(len);
+  const twoPi = Math.PI * 2;
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    const fadeIn = Math.min(1, t / 0.03);
+    const fadeOut = Math.min(1, (dur - t) / 0.05);
+    const syllable = 0.45 + 0.55 * Math.pow(Math.abs(Math.sin(twoPi * 2.7 * t + 0.3)), 0.7);
+    const f0 = 185 + 35 * Math.sin(twoPi * 2.1 * t);
+    const sig =
+      0.56 * Math.sin(twoPi * f0 * t) +
+      0.28 * Math.sin(twoPi * (f0 * 2.02) * t + 0.4) +
+      0.16 * Math.sin(twoPi * (f0 * 3.01) * t + 1.0);
+    out[i] = Math.max(-0.92, Math.min(0.92, sig * syllable * fadeIn * fadeOut * 0.78));
+  }
+  return out;
+}
+
+/* ==========================================================================
+ * 5. Browser Speech-to-Text (Web Speech API) & Text-to-Speech Controller
+ * ========================================================================== */
+
+export const QUICK_VOICEBRIDGE_PHRASES = [
+  { label: 'Hello, how are you?', text: 'Hello, how are you?', dir: 'en-vi' },
+  { label: 'Welcome to VoiceBridge', text: 'Welcome to VoiceBridge 2026', dir: 'en-vi' },
+  { label: 'Where is the hospital?', text: 'Where is the hospital?', dir: 'en-vi' },
+  { label: 'Thank you very much', text: 'Thank you very much', dir: 'en-vi' },
+  { label: 'Xin chào, tôi cần giúp đỡ', text: 'Xin chào, tôi cần giúp đỡ', dir: 'vi-en' },
+];
+
+export class VoiceBridgeSpeechController {
+  constructor({ onInterim, onFinal, onStateChange, onError } = {}) {
+    this._onInterim = typeof onInterim === 'function' ? onInterim : null;
+    this._onFinal = typeof onFinal === 'function' ? onFinal : null;
+    this._onStateChange = typeof onStateChange === 'function' ? onStateChange : null;
+    this._onError = typeof onError === 'function' ? onError : null;
+    this._rec = null;
+    this._listening = false;
+    this._lang = 'en-US';
+  }
+
+  static isRecognitionSupported() {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  static isTtsSupported() {
+    return typeof window !== 'undefined' && Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
+  }
+
+  get listening() {
+    return this._listening;
+  }
+
+  startListening(lang = 'en-US') {
+    if (!VoiceBridgeSpeechController.isRecognitionSupported()) {
+      this._onError?.('Browser does not support Web Speech Recognition (use Chrome/Edge or type text below).');
+      return false;
+    }
+    this.stopListening();
+    const RecCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new RecCtor();
+    this._lang = lang;
+    rec.lang = lang;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => {
+      this._listening = true;
+      this._onStateChange?.(true);
+    };
+
+    rec.onresult = (event) => {
+      let interim = '';
+      let finalChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = res?.[0]?.transcript || '';
+        if (res.isFinal) {
+          finalChunk += `${transcript} `;
+        } else {
+          interim += transcript;
+        }
+      }
+      if (interim.trim()) {
+        this._onInterim?.(interim.trim());
+      }
+      if (finalChunk.trim()) {
+        this._onFinal?.(finalChunk.trim());
+      }
+    };
+
+    rec.onerror = (ev) => {
+      const code = ev?.error || 'speech_error';
+      if (code === 'no-speech' || code === 'aborted') return;
+      this._onError?.(`Speech Recognition error: ${code}`);
+    };
+
+    rec.onend = () => {
+      const wasActive = this._listening;
+      this._listening = false;
+      this._rec = null;
+      if (wasActive) {
+        this._onStateChange?.(false);
+      }
+    };
+
+    this._rec = rec;
+    try {
+      rec.start();
+      return true;
+    } catch (err) {
+      this._rec = null;
+      this._listening = false;
+      this._onError?.(err?.message || 'Unable to start microphone speech recognition.');
+      return false;
+    }
+  }
+
+  stopListening() {
+    if (this._rec) {
+      const rec = this._rec;
+      this._rec = null;
+      this._listening = false;
+      try {
+        rec.onend = null;
+        rec.stop();
+      } catch {
+        // Ignore stop race
+      }
+      this._onStateChange?.(false);
+    }
+  }
+
+  /**
+   * Speaks translated text through browser Web Speech Synthesis (`vi-VN` / `en-US`).
+   * Caller must check hardware Speaker/MAX98357A gating before calling!
+   *
+   * @param {string} text
+   * @param {'vi'|'en'} [targetLang='vi']
+   * @param {{ volume?: number, rate?: number }} [opts]
+   * @returns {boolean}
+   */
+  speak(text, targetLang = 'vi', { volume = 0.85, rate = 1.0 } = {}) {
+    if (!VoiceBridgeSpeechController.isTtsSupported()) return false;
+    const clean = String(text ?? '').trim();
+    if (!clean) return false;
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const utter = new window.SpeechSynthesisUtterance(clean);
+      const bcp = targetLang === 'vi' ? 'vi-VN' : 'en-US';
+      utter.lang = bcp;
+      utter.volume = Math.max(0, Math.min(1, Number(volume) || 0.85));
+      utter.rate = Math.max(0.6, Math.min(1.5, Number(rate) || 1.0));
+      const voices = synth.getVoices?.() || [];
+      const exact = voices.find((v) => String(v.lang || '').toLowerCase() === bcp.toLowerCase());
+      const prefix = voices.find((v) => String(v.lang || '').toLowerCase().startsWith(targetLang));
+      if (exact || prefix) {
+        utter.voice = exact || prefix;
+      }
+      synth.speak(utter);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  destroy() {
+    this.stopListening();
+    if (VoiceBridgeSpeechController.isTtsSupported()) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+}

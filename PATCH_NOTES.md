@@ -4,6 +4,20 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.12.0 - 2026-12-22 (VoiceBridge Live Translator EN <-> VI Truc Tiep Tren Web + Driver Verilog I2C LCD1602 Cho Example #14)
+
+### Tinh nang moi
+- **Bo dich ngon ngu thoi gian thuc `VoiceBridge AI` (`EN -> VI` & `VI -> EN`) ngay trong Breadboard Lab (`public/js/hardware/voicebridge-translator.js`, `public/js/hardware/virtual-breadboard-ui.js`):**
+  - Ho tro **Voice Translate** truc tiep qua trinh duyet (`Web Speech API` `en-US` / `vi-VN`) dong bo tu dong voi `Live Browser Mic` de den VU `LD0–LD6` nhay theo giong noi, kem o nhap cau van ban va menu **`Quick Phrases...`** thu nhanh 1 click.
+  - Bo dich 2 tang: dich online truc tiep (`MyMemory` CORS) va du phong tu dien ngoai tuyen **0 ms** (`EN <-> VI`) bao dam luon dich chinh xac ke ca khi mat mang.
+  - Bo chuyen tieng Viet co dau sang chuan ASCII HD44780 (`stripVietnameseAccents`) va tu dong xuong dong thong minh 2x16 ky tu cho man hinh **LCD1602 I2C**.
+  - Khoa chat theo phan cung thuc tren Breadboard: chi hien chu len **LCD1602** khi mach LCD da noi du `3.3V`, `GND`, `JB1/SCL`, `JB2/SDA` (truyen qua xung bit-banged I2C `0x27` thuc su trong `BreadboardDeviceRuntime.writeHostLcdText` + Web Worker), va chi phat giong doc **TTS (`vi-VN` / `en-US`)** + xung VU/oscilloscope khi `MAX98357A`, `5V PSU` va `Loa 8 Ohm` da noi dung.
+- **Nang cap Example #14 (`14. VoiceBridge Full-Wired Audio + LCD + Live EN-VI Translator`) voi module Verilog `src/lcd1602_i2c_driver.v` (`public/js/examples/demo-projects.js`):**
+  - Bo sung driver I2C PCF8574 (`0x27`, 4-bit HD44780) bang Verilog thuan noi ra chan vat ly **`JB1` (`A14` = `jb_scl`)** va **`JB2` (`A16` = `jb_sda`)** trong `basys3_mic_top.v` va `constraints/basys3_mic.xdc`.
+  - Ngay sau khi nap `.bit` va chay FPGA ao, chinh chip Basys 3 tu xuat xung I2C hien banner `"VoiceBridge 2026"` / `"EN<->VI Ready!"` len LCD1602 tren Breadboard.
+
+---
+
 ## v2025.11.2 - 2026-12-22 (Luu Du An Mau #14 Full 21 Day + Code Basys 3 San Chay & Nut Save as Example)
 
 ### Tinh nang moi

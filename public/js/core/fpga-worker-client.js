@@ -917,6 +917,16 @@ export class Basys3WorkerSimClient {
     }
   }
 
+  writeHostLcdText(line0 = '', line1 = '') {
+    if (this.isWorkerActive) {
+      this._post({ type: 'writeHostLcdText', line0: String(line0 ?? ''), line1: String(line1 ?? '') });
+      return true;
+    }
+    const ok = this._localBbRuntime.writeHostLcdText(line0, line1);
+    this._lastBreadboardTelemetry = this._localBbRuntime.getTelemetry();
+    return ok;
+  }
+
   pushExternalMicSamples(samples, sampleRate = 48000, mode = null) {
     if (!samples || samples.length === 0) return;
 

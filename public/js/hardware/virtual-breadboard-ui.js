@@ -19,6 +19,12 @@
  */
 
 import * as bbEngine from './breadboard-engine.js';
+import {
+  translateText,
+  synthesizeVoiceCadencePcm,
+  QUICK_VOICEBRIDGE_PHRASES,
+  VoiceBridgeSpeechController,
+} from './voicebridge-translator.js';
 
 const {
   BB_WIRE_COLORS,
@@ -1393,6 +1399,75 @@ function ensureVbbStyles() {
     .vbb-pill.is-warn {
       background: var(--vbb-warn-bg);
       color: var(--vbb-warn);
+    }
+
+    .vbb-translator-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: var(--vbb-bar-bg);
+      border-bottom: 1px solid var(--vbb-border);
+    }
+
+    .vbb-tr-input {
+      height: 24px;
+      min-width: 170px;
+      max-width: 290px;
+      flex: 1 1 190px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--vbb-border);
+      background: var(--vbb-panel-bg);
+      color: var(--vbb-text);
+      font-size: 11px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .vbb-tr-input:focus {
+      border-color: var(--vbb-accent);
+      box-shadow: 0 0 0 2px var(--vbb-accent-soft);
+    }
+
+    .vbb-tr-result {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--vbb-sub-bg);
+      border: 1px solid var(--vbb-border);
+      color: var(--vbb-text);
+      max-width: 420px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .vbb-tr-result.is-ok {
+      background: var(--vbb-ok-bg);
+      color: var(--vbb-ok);
+      border-color: rgba(22, 163, 74, 0.35);
+    }
+
+    .vbb-tr-result.is-warn {
+      background: var(--vbb-warn-bg);
+      color: var(--vbb-warn);
+    }
+
+    .vbb-tr-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--vbb-text);
+      cursor: pointer;
+      user-select: none;
+    }
       border-color: rgba(217, 119, 6, 0.4);
     }
 
@@ -2307,6 +2382,8 @@ export class VirtualBreadboardStudio {
     this._stopSpeakerStream();
     this._stopUploadedClipPreview();
     this._stopLiveMic();
+    this._translatorSpeech?.destroy?.();
+    this._translatorSpeech = null;
     this._uploadedMono48k = null;
     if (this._spkAudioCtx) {
       try {
@@ -3317,7 +3394,111 @@ export class VirtualBreadboardStudio {
     diagList.className = 'vbb-diag-list';
     diagPanel.append(diagHeader, diagList);
 
-    root.append(topBar, subBar, stageWrap, diagPanel);
+    // ---- Row 3: VoiceBridge Live EN <-> VI Translator (STT -> Translate -> LCD1602 I2C + MAX98357A Speaker) ----
+    const translatorBar = document.createElement('div');
+    translatorBar.id = 'vbb-translator-bar';
+    translatorBar.className = 'vbb-translator-bar';
+
+    const trLabel = document.createElement('span');
+    trLabel.className = 'vbb-label';
+    trLabel.textContent = 'VoiceBridge AI:';
+
+    const trDirSelect = document.createElement('select');
+    trDirSelect.id = 'vbb-tr-dir';
+    trDirSelect.className = 'vbb-select';
+    trDirSelect.title = 'Translation direction (English <-> Vietnamese)';
+    for (const [val, txt] of [
+      ['en-vi', 'EN -> VI (Anh sang Viet)'],
+      ['vi-en', 'VI -> EN (Viet sang Anh)'],
+    ]) {
+      const o = document.createElement('option');
+      o.value = val;
+      o.textContent = txt;
+      trDirSelect.appendChild(o);
+    }
+
+    const btnTrListen = document.createElement('button');
+    btnTrListen.type = 'button';
+    btnTrListen.id = 'vbb-tr-btn-listen';
+    btnTrListen.className = 'vbb-btn';
+    btnTrListen.textContent = 'Voice Translate';
+    btnTrListen.title = 'Speak into microphone (Web Speech API) to auto-translate and send to LCD1602 + Speaker';
+    btnTrListen.addEventListener('click', () => this._toggleVoiceTranslationListen());
+
+    const trInput = document.createElement('input');
+    trInput.type = 'text';
+    trInput.id = 'vbb-tr-input';
+    trInput.className = 'vbb-tr-input';
+    trInput.placeholder = 'Speak or type English / Vietnamese to translate...';
+    trInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        this.translateAndSendToHardware(trInput.value);
+      }
+    });
+
+    const btnTrTranslate = document.createElement('button');
+    btnTrTranslate.type = 'button';
+    btnTrTranslate.id = 'vbb-tr-btn-translate';
+    btnTrTranslate.className = 'vbb-btn is-primary';
+    btnTrTranslate.textContent = 'Translate -> LCD + Spk';
+    btnTrTranslate.title = 'Translate text EN<->VI and send to Breadboard LCD1602 I2C + MAX98357A Speaker';
+    btnTrTranslate.addEventListener('click', () => this.translateAndSendToHardware(trInput.value));
+
+    const trQuickSelect = document.createElement('select');
+    trQuickSelect.id = 'vbb-tr-quick-select';
+    trQuickSelect.className = 'vbb-select';
+    trQuickSelect.title = 'Pick a quick VoiceBridge test phrase to translate immediately';
+    const quickDef = document.createElement('option');
+    quickDef.value = '';
+    quickDef.textContent = 'Quick Phrases...';
+    trQuickSelect.appendChild(quickDef);
+    for (let i = 0; i < QUICK_VOICEBRIDGE_PHRASES.length; i++) {
+      const p = QUICK_VOICEBRIDGE_PHRASES[i];
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = p.label;
+      trQuickSelect.appendChild(o);
+    }
+    trQuickSelect.addEventListener('change', () => {
+      const idx = Number(trQuickSelect.value);
+      if (Number.isInteger(idx) && QUICK_VOICEBRIDGE_PHRASES[idx]) {
+        const phrase = QUICK_VOICEBRIDGE_PHRASES[idx];
+        trDirSelect.value = phrase.dir;
+        trInput.value = phrase.text;
+        this.translateAndSendToHardware(phrase.text, { dir: phrase.dir });
+      }
+      trQuickSelect.value = '';
+    });
+
+    const trSpeakLabel = document.createElement('label');
+    trSpeakLabel.className = 'vbb-tr-check';
+    trSpeakLabel.title = 'Speak translated result aloud when MAX98357A + 5V PSU + Speaker are wired';
+    const trAutoSpeak = document.createElement('input');
+    trAutoSpeak.type = 'checkbox';
+    trAutoSpeak.id = 'vbb-tr-auto-speak';
+    trAutoSpeak.checked = true;
+    const trSpeakText = document.createElement('span');
+    trSpeakText.textContent = 'TTS';
+    trSpeakLabel.append(trAutoSpeak, trSpeakText);
+
+    const trResultPill = document.createElement('span');
+    trResultPill.id = 'vbb-tr-result';
+    trResultPill.className = 'vbb-tr-result';
+    trResultPill.textContent = 'Translator Ready (EN -> VI)';
+
+    translatorBar.append(
+      trLabel,
+      trDirSelect,
+      btnTrListen,
+      trInput,
+      btnTrTranslate,
+      trQuickSelect,
+      trSpeakLabel,
+      trResultPill
+    );
+
+    root.append(topBar, subBar, translatorBar, stageWrap, diagPanel);
     mountEl.appendChild(root);
 
     this._dom = {
@@ -3343,6 +3524,14 @@ export class VirtualBreadboardStudio {
       btnPsuToggle,
       psuCurrentBadge,
       mountHintPill,
+      translatorBar,
+      trDirSelect,
+      btnTrListen,
+      trInput,
+      btnTrTranslate,
+      trQuickSelect,
+      trAutoSpeak,
+      trResultPill,
       stageWrap,
       svg,
       wiresLayer,
@@ -6715,5 +6904,177 @@ export class VirtualBreadboardStudio {
     src.start();
 
     this._onLog?.(`[Breadboard] Playing ${samples.length} decoded speaker PCM samples (${(samples.length / safeRate).toFixed(2)}s @ ${safeRate} Hz)`, 'info');
+  }
+
+  /* --------------------------------------------------------------------------
+   * VoiceBridge Live EN <-> VI Translator (STT -> Translate -> LCD1602 + Speaker)
+   * ------------------------------------------------------------------------ */
+
+  _ensureTranslatorSpeech() {
+    if (!this._translatorSpeech) {
+      this._translatorSpeech = new VoiceBridgeSpeechController({
+        onInterim: (interimText) => {
+          if (this._dom?.trInput) {
+            this._dom.trInput.value = interimText;
+          }
+          if (this._dom?.trResultPill) {
+            this._dom.trResultPill.className = 'vbb-tr-result';
+            this._dom.trResultPill.textContent = `Listening: "${interimText}"...`;
+          }
+        },
+        onFinal: (finalText) => {
+          if (this._dom?.trInput) {
+            this._dom.trInput.value = finalText;
+          }
+          this.translateAndSendToHardware(finalText);
+        },
+        onStateChange: (active) => {
+          const btn = this._dom?.btnTrListen;
+          if (btn) {
+            btn.classList.toggle('is-on', active);
+            btn.textContent = active ? 'Listening... (Stop)' : 'Voice Translate';
+          }
+        },
+        onError: (msg) => {
+          if (this._dom?.trResultPill) {
+            this._dom.trResultPill.className = 'vbb-tr-result is-warn';
+            this._dom.trResultPill.textContent = msg;
+          }
+          this._onLog?.(`[VoiceBridge Translator] ${msg}`, 'warn');
+        },
+      });
+    }
+    return this._translatorSpeech;
+  }
+
+  _toggleVoiceTranslationListen() {
+    const ctrl = this._ensureTranslatorSpeech();
+    if (ctrl.listening) {
+      ctrl.stopListening();
+      if (this._dom?.trResultPill) {
+        this._dom.trResultPill.className = 'vbb-tr-result';
+        this._dom.trResultPill.textContent = 'Voice listening stopped.';
+      }
+      return false;
+    }
+    const dir = this._dom?.trDirSelect?.value === 'vi-en' ? 'vi-en' : 'en-vi';
+    const lang = dir === 'vi-en' ? 'vi-VN' : 'en-US';
+    // Also activate Live Browser Mic so Basys 3 VU LEDs (LD0..6) react while user speaks!
+    if (this._micSource !== 'live_mic' && this._dom?.micSelect) {
+      this._dom.micSelect.value = 'live_mic';
+      this._handleMicSourceChange('live_mic');
+    }
+    const started = ctrl.startListening(lang);
+    if (started && this._dom?.trResultPill) {
+      this._dom.trResultPill.className = 'vbb-tr-result is-ok';
+      this._dom.trResultPill.textContent = dir === 'vi-en'
+        ? 'Listening (Tieng Viet -> English)...'
+        : 'Listening (English -> Tieng Viet)...';
+    }
+    return started;
+  }
+
+  /**
+   * Translates text EN <-> VI and routes the result strictly through the
+   * physical Breadboard hardware gates:
+   *   - LCD1602 I2C displays ASCII-normalized Vietnamese only if `lcd1602.ok`
+   *   - TTS speaks aloud & pulses PCM cadence only if `max98357a.ok && speaker.ok`
+   *
+   * @param {string} rawText
+   * @param {{ dir?: 'en-vi'|'vi-en', speak?: boolean, allowOnline?: boolean }} [opts]
+   */
+  async translateAndSendToHardware(rawText, opts = {}) {
+    const text = String(rawText ?? '').trim();
+    const dir = opts.dir === 'vi-en'
+      ? 'vi-en'
+      : (opts.dir === 'en-vi'
+        ? 'en-vi'
+        : (this._dom?.trDirSelect?.value === 'vi-en' ? 'vi-en' : 'en-vi'));
+    const sourceLang = dir === 'vi-en' ? 'vi' : 'en';
+    const targetLang = dir === 'vi-en' ? 'en' : 'vi';
+
+    if (!text) {
+      if (this._dom?.trResultPill) {
+        this._dom.trResultPill.className = 'vbb-tr-result is-warn';
+        this._dom.trResultPill.textContent = 'Enter or speak a sentence first.';
+      }
+      return null;
+    }
+
+    if (this._dom?.trResultPill) {
+      this._dom.trResultPill.className = 'vbb-tr-result';
+      this._dom.trResultPill.textContent = 'Translating...';
+    }
+
+    const res = await translateText(text, {
+      sourceLang,
+      targetLang,
+      allowOnline: opts.allowOnline !== false,
+    });
+
+    const sol = this.lastSolution || this.circuit.solve();
+    const hasShort = Boolean(sol?.hasShortCircuit);
+    const lcdReady = Boolean(sol?.devices?.lcd1602?.ok && !hasShort);
+    const spkReady = Boolean(
+      sol?.devices?.max98357a?.ok &&
+      sol?.devices?.max98357a?.speakerOk &&
+      !hasShort
+    );
+
+    let lcdWritten = false;
+    if (lcdReady) {
+      lcdWritten = Boolean(this.runtime.writeHostLcdText(res.lcdLines[0], res.lcdLines[1]));
+      if (this._sim && typeof this._sim.writeHostLcdText === 'function') {
+        this._sim.writeHostLcdText(res.lcdLines[0], res.lcdLines[1]);
+      }
+      const tel = this.runtime.getTelemetry();
+      this._lastTelemetry = tel;
+      this._updateLiveHardwareVisuals(tel);
+    }
+
+    let ttsSpoken = false;
+    const wantSpeak = opts.speak !== undefined
+      ? Boolean(opts.speak)
+      : Boolean(this._dom?.trAutoSpeak?.checked !== false);
+
+    if (spkReady) {
+      // Pulse a brief speech-cadence PCM burst so Basys 3 VU LEDs & speaker scope react
+      const dur = Math.max(0.4, Math.min(1.6, res.translatedText.length * 0.055));
+      const cadence = synthesizeVoiceCadencePcm(dur, 48000);
+      if (this._micSource !== 'live_mic') {
+        this.runtime.pushExternalMicSamples(cadence, 'custom_pcm');
+        if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
+          this._sim.pushExternalMicSamples(cadence, 48000, 'custom_pcm');
+        }
+      }
+      if (wantSpeak && !this._spkMuted) {
+        const ctrl = this._ensureTranslatorSpeech();
+        ttsSpoken = ctrl.speak(res.translatedText, targetLang, { volume: this._spkVolume });
+      }
+    }
+
+    if (this._dom?.trResultPill) {
+      const hwNotes = [];
+      hwNotes.push(lcdWritten ? 'LCD OK' : 'LCD unwired');
+      if (wantSpeak) {
+        hwNotes.push(spkReady ? (ttsSpoken ? 'TTS->Spk OK' : 'Spk Ready') : 'Spk/5V unwired');
+      }
+      this._dom.trResultPill.className = (lcdWritten || spkReady)
+        ? 'vbb-tr-result is-ok'
+        : 'vbb-tr-result is-warn';
+      this._dom.trResultPill.textContent = `${res.translatedText} [${hwNotes.join(' · ')}]`;
+      this._dom.trResultPill.title =
+        `Source (${sourceLang.toUpperCase()}): ${res.sourceText}\n` +
+        `Translated (${targetLang.toUpperCase()} via ${res.provider}): ${res.translatedText}\n` +
+        `LCD1602 Row0: "${res.lcdLines[0]}"\nLCD1602 Row1: "${res.lcdLines[1]}"`;
+    }
+
+    this._onLog?.(
+      `[VoiceBridge ${dir.toUpperCase()} (${res.provider})] "${res.sourceText}" -> "${res.translatedText}" ` +
+      `(LCD1602=${lcdWritten ? `"${res.lcdLines[0].trim()} / ${res.lcdLines[1].trim()}"` : 'UNWIRED'}, Speaker=${spkReady ? 'OK' : 'UNWIRED'})`,
+      (lcdWritten || spkReady) ? 'info' : 'warn'
+    );
+
+    return { ...res, lcdWritten, spkReady, ttsSpoken };
   }
 }

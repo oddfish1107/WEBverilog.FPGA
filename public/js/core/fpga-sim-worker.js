@@ -591,6 +591,15 @@ export function createFpgaWorkerController(postMessageFn) {
           break;
         }
 
+        case 'writeHostLcdText': {
+          bbRuntime.writeHostLcdText(data.line0 || '', data.line1 || '');
+          postMessageFn({
+            type: 'breadboardTelemetry',
+            breadboardTelemetry: bbRuntime.getTelemetry(),
+          });
+          break;
+        }
+
         default:
           break;
       }

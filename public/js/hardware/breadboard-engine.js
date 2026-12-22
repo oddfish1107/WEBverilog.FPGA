@@ -2881,6 +2881,74 @@ export class BreadboardDeviceRuntime {
   }
 
   /**
+   * Streams two 16-character ASCII rows into the Breadboard LCD1602 over genuine
+   * bit-banged I2C (PCF8574 @ 0x27, HD44780 4-bit nibbles).
+   *
+   * Strictly hardware-gated: returns `false` unless LCD1602 has valid 3.3V power,
+   * Basys 3 GND, distinct SCL/SDA wires, and zero short circuits (`this._lcdOk`).
+   *
+   * @param {string} line0
+   * @param {string} line1
+   * @returns {boolean}
+   */
+  writeHostLcdText(line0 = '', line1 = '') {
+    if (!this._lcdOk || !this.lcd) return false;
+
+    const sendI2cByte = (byteVal) => {
+      const b = byteVal & 0xff;
+      for (let bit = 7; bit >= 0; bit--) {
+        const d = (b >>> bit) & 1;
+        this.lcd.feedI2cPins(0, d);
+        this.lcd.feedI2cPins(1, d);
+        this.lcd.feedI2cPins(0, d);
+      }
+      // 9th clock ACK cycle
+      this.lcd.feedI2cPins(0, 0);
+      this.lcd.feedI2cPins(1, 0);
+      this.lcd.feedI2cPins(0, 0);
+    };
+
+    const sendHd44780 = (val, rs) => {
+      const bl = this.circuit.lcdBacklightJumper ? 0x08 : 0x00;
+      const hi = val & 0xf0;
+      const lo = (val << 4) & 0xf0;
+      sendI2cByte(hi | bl | 0x04 | (rs ? 1 : 0));
+      sendI2cByte(hi | bl | (rs ? 1 : 0));
+      sendI2cByte(lo | bl | 0x04 | (rs ? 1 : 0));
+      sendI2cByte(lo | bl | (rs ? 1 : 0));
+    };
+
+    const r0 = String(line0 ?? '').slice(0, 16).padEnd(16, ' ');
+    const r1 = String(line1 ?? '').slice(0, 16).padEnd(16, ' ');
+
+    // Align nibble phase cleanly & generate genuine I2C START -> 0x4E (0x27 write)
+    this.lcd._expectLowNibble = false;
+    this.lcd.feedI2cPins(1, 1);
+    this.lcd.feedI2cPins(1, 0); // START
+    this.lcd.feedI2cPins(0, 0);
+
+    sendI2cByte(0x27 << 1); // 0x4E = PCF8574 @ 0x27 Write
+    sendHd44780(0x0c, 0);   // Display ON, cursor OFF
+    sendHd44780(0x01, 0);   // Clear Display
+    sendHd44780(0x80, 0);   // DDRAM Row 0, Col 0
+    for (let i = 0; i < 16; i++) {
+      const code = r0.charCodeAt(i);
+      sendHd44780((code >= 0x20 && code <= 0x7e) ? code : 0x20, 1);
+    }
+    sendHd44780(0xc0, 0);   // DDRAM Row 1, Col 0
+    for (let i = 0; i < 16; i++) {
+      const code = r1.charCodeAt(i);
+      sendHd44780((code >= 0x20 && code <= 0x7e) ? code : 0x20, 1);
+    }
+
+    // I2C STOP: SDA rises 0 -> 1 while SCL HIGH
+    this.lcd.feedI2cPins(0, 0);
+    this.lcd.feedI2cPins(1, 0);
+    this.lcd.feedI2cPins(1, 1);
+    return true;
+  }
+
+  /**
    * Pops up to `maxSamples` decoded speaker PCM float samples (`-1.0 .. +1.0`)
    * for Web Audio playback.
    *

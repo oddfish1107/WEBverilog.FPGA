@@ -1526,6 +1526,103 @@ await test('23. Patch v2025.11.1 (Low-Latency Live Mic Preamp, Persistent WAV Cl
   studio.destroy();
 });
 
+// 24. v2025.12.0 VoiceBridge Live EN <-> VI Translator, Hardware-Gated LCD1602 I2C & Demo #14 Verilog LCD Driver
+await test('24. Patch v2025.12.0 (VoiceBridge EN-VI Translator, Hardware-Gated I2C LCD1602 & Demo #14 Verilog JB1/JB2)', async () => {
+  const {
+    stripVietnameseAccents,
+    formatTranslationForLcd1602,
+    translateText,
+    synthesizeVoiceCadencePcm,
+  } = await import('../public/js/hardware/voicebridge-translator.js');
+  const { BreadboardCircuit, BreadboardDeviceRuntime } = await import('../public/js/hardware/breadboard-engine.js');
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+
+  // 24a. Vietnamese diacritic stripping & 16x2 HD44780 LCD formatting
+  assert.equal(stripVietnameseAccents('Xin chào, Đang dịch tiếng Việt!'), 'Xin chao, Dang dich tieng Viet!');
+  const [f0, f1] = formatTranslationForLcd1602('Xin chào, bạn khỏe không?', 'en-vi', 'Hello');
+  assert.equal(f0.length, 16);
+  assert.equal(f1.length, 16);
+  assert.ok(`${f0} ${f1}`.includes('Xin chao'), `Expected Xin chao in LCD lines, got [${f0}|${f1}]`);
+
+  // 24b. Offline EN -> VI and VI -> EN deterministic translation
+  const enVi = await translateText('Hello, how are you?', { sourceLang: 'en', targetLang: 'vi', allowOnline: false });
+  assert.equal(enVi.translatedText, 'Xin chào, bạn khỏe không?');
+  const enVi2 = await translateText('Where is the hospital?', { sourceLang: 'en', targetLang: 'vi', allowOnline: false });
+  assert.equal(enVi2.translatedText, 'Bệnh viện ở đâu?');
+  const viEn = await translateText('Cảm ơn bạn rất nhiều', { sourceLang: 'vi', targetLang: 'en', allowOnline: false });
+  assert.equal(viEn.translatedText.toLowerCase(), 'thank you very much');
+  const pcm = synthesizeVoiceCadencePcm(0.4, 48000);
+  assert.ok(pcm instanceof Float32Array && pcm.length > 10000);
+
+  // 24c. Hardware-gated writeHostLcdText (blocked when unwired, works via real I2C 0x27 when wired)
+  const emptyCircuit = new BreadboardCircuit();
+  emptyCircuit.loadPreset('empty');
+  const emptyRt = new BreadboardDeviceRuntime(emptyCircuit);
+  assert.equal(emptyRt.writeHostLcdText('Blocked', 'Test'), false, 'Unwired LCD1602 must block host text');
+
+  const fullCircuit = new BreadboardCircuit();
+  fullCircuit.loadPreset('voicebridge_full');
+  const fullRt = new BreadboardDeviceRuntime(fullCircuit);
+  assert.equal(fullRt.writeHostLcdText('Xin chao ban', 'Khoe khong?'), true, 'Wired LCD1602 must accept I2C text');
+  const fullTel = fullRt.getTelemetry();
+  assert.equal(fullTel.lcdLines[0].trim(), 'Xin chao ban');
+  assert.equal(fullTel.lcdLines[1].trim(), 'Khoe khong?');
+  assert.ok(fullTel.lcdFrames > 50, `Expected real PCF8574 I2C frames > 50, got ${fullTel.lcdFrames}`);
+  assert.equal(fullRt.lcd.lastAddress, 0x27);
+
+  // 24d. VirtualBreadboardStudio.translateAndSendToHardware end-to-end
+  const studio = new VirtualBreadboardStudio(null);
+  studio.applyPreset('voicebridge_full');
+  const trOut = await studio.translateAndSendToHardware('Thank you very much', {
+    dir: 'en-vi',
+    allowOnline: false,
+    speak: false,
+  });
+  assert.equal(trOut.lcdWritten, true);
+  assert.equal(trOut.spkReady, true);
+  assert.ok(
+    studio.runtime.getTelemetry().lcdLines.join(' ').includes('Cam on'),
+    `Expected Breadboard LCD to display translated Vietnamese, got ${JSON.stringify(studio.runtime.getTelemetry().lcdLines)}`
+  );
+  studio.destroy();
+
+  // 24e. Real Verilog Synthesis + JIT Simulation of Demo #14 lcd1602_i2c_driver on JB1/JB2
+  const demo14 = DEMO_PROJECTS.find((p) => p.id === 'basys3_voicebridge_full_wired');
+  assert.ok(demo14.files.some((f) => f.path === 'src/lcd1602_i2c_driver.v'), 'Demo #14 must bundle lcd1602_i2c_driver.v');
+  const synth14 = await runFullSynthesis(demo14.files, demo14.topModule, { wantSimJson: true });
+  assert.equal(synth14.ok, true, `Demo #14 Yosys synthesis failed: ${synth14.error || ''}`);
+
+  const xdc14 = demo14.files.find((f) => f.type === 'xdc')?.content || '';
+  const parsedXdc14 = parseXdc(xdc14);
+  const pinMap14 = {};
+  for (const [portName, info] of Object.entries(parsedXdc14.ports || {})) {
+    if (info?.pin) pinMap14[portName] = info.pin;
+  }
+
+  const vbCircuit = new BreadboardCircuit();
+  vbCircuit.loadPreset('voicebridge_full');
+  const vbRt = new BreadboardDeviceRuntime(vbCircuit);
+  const sim14 = new Basys3JitSimulator();
+  sim14.compile(synth14.simJson, demo14.topModule, pinMap14);
+  sim14.setPmodCycleCallback((masks, setIn, cyc) => vbRt.onPmodEdge(masks, setIn, cyc));
+  sim14.setButton('btnC', true);
+  sim14.stepCycles(16);
+  sim14.setButton('btnC', false);
+  sim14.stepCycles(45000);
+
+  const fpgaLcdTel = vbRt.getTelemetry();
+  assert.equal(
+    fpgaLcdTel.lcdLines[0].trim(),
+    'VoiceBridge 2026',
+    `Expected real Verilog JB1/JB2 I2C driver to write Row 0 "VoiceBridge 2026", got "${fpgaLcdTel.lcdLines[0]}"`
+  );
+  assert.equal(
+    fpgaLcdTel.lcdLines[1].trim(),
+    'EN<->VI Ready!',
+    `Expected real Verilog JB1/JB2 I2C driver to write Row 1 "EN<->VI Ready!", got "${fpgaLcdTel.lcdLines[1]}"`
+  );
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');
