@@ -7164,6 +7164,24 @@ endmodule
   }
 ];
 
+// 14. Pre-Wired Full-Duplex Audio + LCD1602 Example Project (Full Code + Complete 21-Wire Breadboard Layout Ready)
+const _audioBaseDemo = DEMO_PROJECTS.find((p) => p.id === 'basys3_audio_duplex');
+if (_audioBaseDemo) {
+  DEMO_PROJECTS.push({
+    id: 'basys3_voicebridge_full_wired',
+    name: 'basys3_voicebridge_full_wired',
+    title: '14. VoiceBridge Full-Wired Audio + LCD Lab (21 Wires + Code Ready)',
+    category: 'VoiceBridge 2026',
+    description:
+      'Complete ready-to-run Basys 3 Full-Duplex Audio design (INMP441 + MAX98357A + Dual 7-LED VU Meter + 2 Mbaud UART) bundled with the full 21-wire Breadboard layout (INMP441 @ c14e, MAX98357A @ c36f, 8-Ohm Speaker, 5V Lab PSU, LCD1602 I2C + Black PCF8574 Backpack) auto-loaded on open.',
+    topModule: _audioBaseDemo.topModule,
+    simTop: _audioBaseDemo.simTop,
+    recommendedTurbo: false,
+    breadboardPreset: 'voicebridge_full',
+    files: _audioBaseDemo.files.map((f) => ({ ...f })),
+  });
+}
+
 /**
  * Lookup a Digilent Basys 3 demo project by its canonical ID and return a
  * deep-cloned copy so user edits in the IDE never mutate DEMO_PROJECTS.
@@ -7176,6 +7194,7 @@ export function getDemoProjectById(id) {
   if (!found) return null;
   return {
     ...found,
+    breadboardState: found.breadboardState ? JSON.parse(JSON.stringify(found.breadboardState)) : undefined,
     files: found.files.map((f) => ({ ...f }))
   };
 }

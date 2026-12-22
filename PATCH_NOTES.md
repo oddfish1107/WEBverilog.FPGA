@@ -4,6 +4,17 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.11.2 - 2026-12-22 (Luu Du An Mau #14 Full 21 Day + Code Basys 3 San Chay & Nut Save as Example)
+
+### Tinh nang moi
+- **Bo sung Example Project #14 `basys3_voicebridge_full_wired` (`public/js/examples/demo-projects.js`, `public/js/ui/app-main.js`):**
+  - Ten hien thi: **`14. VoiceBridge Full-Wired Audio + LCD Lab (21 Wires + Code Ready)`** — gom tron ven ma Verilog/XDC/Testbench thu am song cong (`basys3_mic_top`, `i2s_master`, `vu_meter`, `audio_uart_bridge`, `basys3_mic.xdc`) dang nap tren Basys 3 cung so do **21 day Breadboard day du** (`INMP441 @ c14e`, `MAX98357A @ c36f`, Loa 8 Ohm, Nguon 5V, LCD1602 I2C + Bo den PCF8574).
+  - Tu dong nap luon ca code lan 21 day Breadboard ngay khi chon tu menu `Basys 3 Demo` hoac hop thoai `Open Example Project`.
+- **Bo sung nut `Save as Example` (`#vbb-btn-save-example`) & `exportLayoutSnapshot` / `importLayoutSnapshot` (`public/js/hardware/virtual-breadboard-ui.js`, `public/js/ui/app-main.js`):**
+  - Cho phep luu truc tiep ma Verilog/XDC hien tai ket hop toan bo day noi va vi tri linh kien tren Breadboard thanh mot Example Project moi ngay trong danh sach demo va `ProjectStore`.
+
+---
+
 ## v2025.11.1 - 2026-12-22 (Stream Loa Lien Tuc Khong Ngat Quang, Nghe Truoc WAV/MP3 Ngay Khi Tai Len & Sua Dut Diem Thu Giong Noi Truc Tiep Live Browser Mic)
 
 ### Sua loi & Nang cap am thanh Breadboard Lab

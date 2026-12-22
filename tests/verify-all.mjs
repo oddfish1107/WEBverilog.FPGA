@@ -983,8 +983,8 @@ await test('18. Dot 4 Grand Finale (Full Tcl Engine, wave_gen + VoiceBridge 2026
   }
   assert.equal(loopCaught, true, 'Infinite Tcl while loop must be caught cleanly by watchdog');
 
-  // 18b. Demos including #11 vivado_wave_gen_basys3, #12 voicebridge_v1_starter & #13 basys3_audio_duplex (all synthesize with 0 DRC errors!)
-  assert.equal(DEMO_PROJECTS.length, 13, 'Expected 13 bundled demos including wave_gen, VoiceBridge Starter & Full-Duplex Audio');
+  // 18b. Demos including #11..#14 (all synthesize with 0 DRC errors!)
+  assert.equal(DEMO_PROJECTS.length, 14, 'Expected 14 bundled demos including Full-Wired VoiceBridge Audio + LCD Lab');
   for (const demoId of ['vivado_wave_gen_basys3', 'voicebridge_v1_starter']) {
     const demo = DEMO_PROJECTS.find((p) => p.id === demoId);
     assert.ok(demo, `Missing demo ${demoId}`);
@@ -1511,6 +1511,18 @@ await test('23. Patch v2025.11.1 (Low-Latency Live Mic Preamp, Persistent WAV Cl
   const studio = new VirtualBreadboardStudio(null);
   assert.equal(typeof studio.toggleSpeakerStream, 'function');
   assert.equal(studio._spkStreaming, false);
+  // 23d. Demo #14 Full-Wired Example Project + export/importLayoutSnapshot round-trip
+  const demo14 = DEMO_PROJECTS.find((p) => p.id === 'basys3_voicebridge_full_wired');
+  assert.ok(demo14, 'Expected Demo #14 basys3_voicebridge_full_wired in DEMO_PROJECTS');
+  assert.equal(demo14.breadboardPreset, 'voicebridge_full');
+  assert.equal(demo14.topModule, 'basys3_mic_top');
+  studio.applyPreset(demo14.breadboardPreset);
+  const exported = studio.exportLayoutSnapshot();
+  assert.equal(exported.circuit.wires.length, 21);
+  studio.clearWires();
+  assert.equal(studio.circuit.wires.length, 0);
+  assert.equal(studio.importLayoutSnapshot(exported), true);
+  assert.equal(studio.circuit.wires.length, 21);
   studio.destroy();
 });
 

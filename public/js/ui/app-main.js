@@ -171,6 +171,8 @@ function cloneDemoProject(demo) {
     topModule: demo.topModule || '',
     simTop: demo.simTop || '',
     recommendedTurbo: Boolean(demo.recommendedTurbo),
+    breadboardPreset: demo.breadboardPreset || null,
+    breadboardState: demo.breadboardState ? JSON.parse(JSON.stringify(demo.breadboardState)) : null,
     files: (demo.files || []).map((f) => ({
       path: f.path,
       type: f.type || (f.path.endsWith('.xdc') ? 'xdc' : f.path.startsWith('sim/') ? 'sim' : 'verilog'),
@@ -503,6 +505,8 @@ class VivadoWebStudioApp {
           topModule: demo.topModule,
           simTop: demo.simTop,
           recommendedTurbo: demo.recommendedTurbo,
+          breadboardPreset: demo.breadboardPreset || null,
+          breadboardState: demo.breadboardState ? JSON.parse(JSON.stringify(demo.breadboardState)) : null,
           files: cloned.files,
         });
         this.openWorkspaceProject(created);
@@ -915,6 +919,7 @@ class VivadoWebStudioApp {
     this._renderDefaultTargetPartProperties();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
+    this._applyProjectBreadboardLayout(this.project);
     this._syncHardwareDebugState();
     if (!restored) {
       this._updateTopStatusBadge('Ready', 'neutral');
@@ -1970,6 +1975,9 @@ class VivadoWebStudioApp {
               this._setStatusHint('Breadboard ready (0 wires)', '');
             }
           },
+          onSaveAsExample: (layoutSnap) => {
+            this._saveCurrentDesignAndBreadboardAsExample(layoutSnap);
+          },
           onLog: (msg, level) => {
             this.tclConsole?.print?.(
               msg,
@@ -1993,6 +2001,76 @@ class VivadoWebStudioApp {
       this.breadboardStudio?.ingestSnapshot?.({}, this.virtualBoard?._getHwStateForBreadboard?.());
       this._syncHardwareDebugState();
     }
+  }
+
+  _applyProjectBreadboardLayout(proj) {
+    if (!proj || !this.breadboardStudio) return;
+    try {
+      if (proj.breadboardState && typeof proj.breadboardState === 'object') {
+        this.breadboardStudio.importLayoutSnapshot?.(
+          proj.breadboardState,
+          `Loaded saved breadboard layout for "${proj.name}"`
+        );
+      } else if (proj.breadboardPreset) {
+        this.breadboardStudio.applyPreset?.(proj.breadboardPreset);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async _saveCurrentDesignAndBreadboardAsExample(layoutSnap) {
+    if (!this.project) return;
+    const baseName = `${this.project.name || 'basys3_design'}_wired`;
+    const wireCount = layoutSnap?.circuit?.wires?.length ?? 0;
+    const customId = `custom_example_${Date.now()}`;
+    const title = `${DEMO_PROJECTS.length + 1}. ${baseName} (${wireCount} Wires Saved)`;
+    const snapshotCopy = layoutSnap ? JSON.parse(JSON.stringify(layoutSnap)) : null;
+
+    const newExample = {
+      id: customId,
+      name: baseName,
+      title,
+      category: 'Saved Examples',
+      description: `Saved snapshot of "${this.project.name}" (${this.project.topModule}) with ${wireCount} Breadboard wires and component positions.`,
+      topModule: this.project.topModule,
+      simTop: this.project.simTop || null,
+      recommendedTurbo: Boolean(this.project.recommendedTurbo),
+      breadboardState: snapshotCopy,
+      files: (this.project.files || []).map((f) => ({ ...f })),
+    };
+
+    DEMO_PROJECTS.push(newExample);
+
+    const sel = $('demo-project-select');
+    if (sel) {
+      const opt = document.createElement('option');
+      opt.value = newExample.id;
+      opt.textContent = newExample.title;
+      sel.appendChild(opt);
+      sel.value = newExample.id;
+    }
+
+    try {
+      await this.projectStore?.createProject?.({
+        name: baseName,
+        title,
+        description: newExample.description,
+        topModule: newExample.topModule,
+        simTop: newExample.simTop,
+        recommendedTurbo: newExample.recommendedTurbo,
+        breadboardState: snapshotCopy,
+        files: newExample.files,
+      });
+    } catch {
+      // Non-fatal in static mode
+    }
+
+    this._setStatusHint(`Saved "${title}" into Example Projects (${wireCount} wires + ${newExample.files.length} files).`, 'ok');
+    this.tclConsole?.print?.(
+      `INFO: [Example] Saved "${title}" with full Verilog/XDC code & ${wireCount}-wire Breadboard layout into Example Projects.`,
+      'info'
+    );
   }
 
   /* --------------------------------------------------------------------------
@@ -2398,6 +2476,12 @@ class VivadoWebStudioApp {
     }
 
     this.project = loaded || cloneDemoProject(demo);
+    if (!this.project.breadboardState && demo.breadboardState) {
+      this.project.breadboardState = JSON.parse(JSON.stringify(demo.breadboardState));
+    }
+    if (!this.project.breadboardPreset && demo.breadboardPreset) {
+      this.project.breadboardPreset = demo.breadboardPreset;
+    }
     this.project.settings = getDefaultProjectSettings(this.project);
     this._syncSimEngineFromSettings();
     const sel = $('demo-project-select');
@@ -2452,6 +2536,7 @@ class VivadoWebStudioApp {
     this._renderDefaultTargetPartProperties();
     this._renderEditorContent();
     this._renderBlockDesignCanvas();
+    this._applyProjectBreadboardLayout(this.project);
     this._syncHardwareDebugState();
     if (!restored) {
       this._updateTopStatusBadge('Ready', 'neutral');

@@ -1835,12 +1835,14 @@ export class VirtualBreadboardStudio {
     onButtonChange = null,
     onUsbToggle = null,
     onInteractionStateChange = null,
+    onSaveAsExample = null,
     onLog = null,
   } = {}) {
     this.mountEl = mountEl || null;
     this._onCircuitChange = typeof onCircuitChange === 'function' ? onCircuitChange : null;
     this._onAttachCycleHook = typeof onAttachCycleHook === 'function' ? onAttachCycleHook : null;
     this._onSetPmodInputBit = typeof onSetPmodInputBit === 'function' ? onSetPmodInputBit : null;
+    this._onSaveAsExample = typeof onSaveAsExample === 'function' ? onSaveAsExample : null;
     this._onSwitchToggle = typeof onSwitchToggle === 'function' ? onSwitchToggle : null;
     this._onButtonChange = typeof onButtonChange === 'function' ? onButtonChange : null;
     this._onUsbToggle = typeof onUsbToggle === 'function' ? onUsbToggle : null;
@@ -2100,6 +2102,24 @@ export class VirtualBreadboardStudio {
     this._syncLiveMicMonitorGate(now);
 
     this._updateLiveHardwareVisuals(tel);
+  }
+
+  /**
+   * Exports a portable snapshot containing all wires, breadboard mounts, LCD settings,
+   * routing mode, and exact workbench positions (Basys 3, Breadboard, and all 5 modules).
+   */
+  exportLayoutSnapshot() {
+    return this._makeHistorySnapshot();
+  }
+
+  /**
+   * Restores a previously exported layout snapshot (circuit + positions) into the workbench.
+   */
+  importLayoutSnapshot(snapshot, reason = 'Loaded saved breadboard layout') {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    this._pushUndoSnapshot();
+    this._applyHistorySnapshot(snapshot, reason);
+    return true;
   }
 
   applyPreset(presetId) {
@@ -3028,7 +3048,19 @@ export class VirtualBreadboardStudio {
     btnResetLayout.title = 'Restore default Basys 3, Breadboard & module positions + Fit view (keeps wires & code)';
     btnResetLayout.addEventListener('click', () => this.resetLayout());
 
-    zoomGroup.append(btnZoomOut, zoomReadout, btnZoomIn, btnFit, btnResetLayout);
+    const btnSaveExample = document.createElement('button');
+    btnSaveExample.type = 'button';
+    btnSaveExample.id = 'vbb-btn-save-example';
+    btnSaveExample.className = 'vbb-btn is-primary';
+    btnSaveExample.textContent = 'Save as Example';
+    btnSaveExample.title = 'Save current Basys 3 Verilog/XDC code + full Breadboard wiring layout into Example Projects';
+    btnSaveExample.addEventListener('click', () => {
+      if (this._onSaveAsExample) {
+        this._onSaveAsExample(this.exportLayoutSnapshot());
+      }
+    });
+
+    zoomGroup.append(btnZoomOut, zoomReadout, btnZoomIn, btnFit, btnResetLayout, btnSaveExample);
     topBar.append(colorGroup, editGroup, zoomGroup);
 
     // ---- Row 2: Audio, 5V Lab PSU & Mount Hint ----

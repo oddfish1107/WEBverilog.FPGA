@@ -674,6 +674,8 @@ async function writeProjectToDisk(projectId, payload = {}, { syncManifest = true
     schemaVersion: DEFAULT_WORKSPACE_SCHEMA_VERSION,
     xprFile: xprRelPath,
     ...(typeof normalized.recommendedTurbo === 'boolean' ? { recommendedTurbo: normalized.recommendedTurbo } : {}),
+    ...(typeof normalized.breadboardPreset === 'string' && normalized.breadboardPreset ? { breadboardPreset: normalized.breadboardPreset } : {}),
+    ...(normalized.breadboardState && typeof normalized.breadboardState === 'object' ? { breadboardState: normalized.breadboardState } : {}),
     files: normalized.files.map((f) => ({ path: f.path, type: f.type }))
   };
   await fsp.writeFile(

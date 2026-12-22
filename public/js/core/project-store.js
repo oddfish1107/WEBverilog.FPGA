@@ -476,6 +476,12 @@ export function normalizeProjectRecord(raw = {}, fallbackId = null) {
   if (typeof raw.recommendedTurbo === 'boolean') {
     record.recommendedTurbo = raw.recommendedTurbo;
   }
+  if (typeof raw.breadboardPreset === 'string' && raw.breadboardPreset.trim()) {
+    record.breadboardPreset = raw.breadboardPreset.trim();
+  }
+  if (raw.breadboardState && typeof raw.breadboardState === 'object') {
+    record.breadboardState = cloneJson(raw.breadboardState);
+  }
   return record;
 }
 
