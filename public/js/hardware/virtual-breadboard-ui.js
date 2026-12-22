@@ -1,14 +1,14 @@
 /**
  * WEBverilog.FPGA — Tinkercad-Style Interactive Breadboard & Unified Basys 3 Workbench
  * File: public/js/hardware/virtual-breadboard-ui.js
- * Patch v2025.10.0
+ * Patch v2025.11.0
  *
  * Ultra-smooth 60 FPS interactive hardware desk featuring:
  *   - Full Unified Digilent Basys 3 PCB (draggable, interactive switches/buttons/USB, live LEDs & 7-seg)
  *   - Draggable 830-Point MB-102 Solderless Breadboard (2-path hole renderer + O(1) math hit-testing)
  *   - Snap-to-Breadboard Mounting for INMP441 MEMS Mic & 18×19mm Purple MAX98357A Class-D Amp
  *   - Pro EDA Anti-Overlap 90° Wire Routing (Arc Bridge Jumps, Same-Net Junction Dots, Separation Casing)
- *   - Interactive 90° Wire Segment Dragging & Net Focus Highlighting/Dimming
+ *   - Tinkercad + KiCad Wire UX: Click-Through Pin Priority, Smart Auto-Color, Full Segment/Corner/Endpoint Re-Plug Dragging
  *   - Zero-Reflow 60 FPS Interaction Pipeline (rAF coalescing, O(1) cached SVG coords, reused tooltip DOM)
  *   - Seamless Multi-Core Web Worker Bridge Integration (syncToWorker, streamed telemetry & zero-copy audio)
  *   - Realistic LCD1602 + Black PCF8574 I2C Backpack (clickable contrast trimpot & backlight jumper)
@@ -42,6 +42,99 @@ function getComputeWireCrossings() {
   return typeof bbEngine.computeWireCrossings === 'function'
     ? bbEngine.computeWireCrossings
     : null;
+}
+
+const SMART_SIGNAL_PALETTE = Object.freeze([
+  '#3b82f6', // Blue
+  '#22c55e', // Green
+  '#eab308', // Yellow
+  '#a855f7', // Purple
+  '#f97316', // Orange
+  '#06b6d4', // Cyan
+  '#ec4899', // Pink
+  '#e2e8f0', // White
+]);
+
+function classifyPinRoleForColor(pinId) {
+  if (typeof pinId !== 'string' || !pinId) return null;
+  if (pinId.startsWith('bb:')) {
+    if (/^bb:(top_neg|bot_neg)_\d+$/i.test(pinId)) return 'gnd';
+    if (/^bb:(top_pos|bot_pos)_\d+$/i.test(pinId)) return 'pwr';
+    return null;
+  }
+  const colon = pinId.indexOf(':');
+  if (colon > 0) {
+    const compId = pinId.slice(0, colon);
+    const pinName = pinId.slice(colon + 1);
+    const pinDef = BB_COMPONENTS?.[compId]?.pinMap?.[pinName];
+    if (pinDef) {
+      if (
+        pinDef.rail === 'BASYS_GND' ||
+        pinDef.rail === 'PSU_GND' ||
+        pinDef.expects === 'GND' ||
+        pinDef.fpgaBall === 'GND'
+      ) {
+        return 'gnd';
+      }
+      if (
+        pinDef.rail === 'PSU_5V' ||
+        pinDef.rail === 'BASYS_3V3' ||
+        pinDef.expects === '5V' ||
+        pinDef.expects === '3.3V' ||
+        pinDef.fpgaBall === '3V3'
+      ) {
+        return 'pwr';
+      }
+    }
+    const upper = pinName.toUpperCase();
+    if (upper === 'GND' || upper === 'VSS' || upper.includes('GND')) return 'gnd';
+    if (upper === 'V5' || upper === '5V' || upper === 'VIN' || upper === '3V3' || upper === 'VDD' || upper === 'VCC') {
+      return 'pwr';
+    }
+  }
+  return null;
+}
+
+function fallbackPickSmartWireColor(fromPin, toPin = '', existingWires = []) {
+  const r1 = classifyPinRoleForColor(fromPin);
+  const r2 = classifyPinRoleForColor(toPin);
+  if (r1 === 'gnd' || r2 === 'gnd') return '#1f2937'; // Black (GND)
+  if (r1 === 'pwr' || r2 === 'pwr') return '#ef4444'; // Red (5V / 3V3 / VDD / VCC)
+
+  const wires = Array.isArray(existingWires) ? existingWires : [];
+  const counts = new Map(SMART_SIGNAL_PALETTE.map((hex) => [hex.toLowerCase(), 0]));
+  let lastHex = '';
+  for (let i = 0; i < wires.length; i++) {
+    const c = (wires[i]?.color || '').toLowerCase();
+    if (counts.has(c)) {
+      counts.set(c, counts.get(c) + 1);
+      lastHex = c;
+    }
+  }
+  let bestHex = SMART_SIGNAL_PALETTE[0];
+  let bestScore = Infinity;
+  for (let i = 0; i < SMART_SIGNAL_PALETTE.length; i++) {
+    const hex = SMART_SIGNAL_PALETTE[i];
+    const low = hex.toLowerCase();
+    const score = (counts.get(low) ?? 0) + (low === lastHex ? 0.5 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      bestHex = hex;
+    }
+  }
+  return bestHex;
+}
+
+function resolveSmartWireColor(fromPin, toPin = '', existingWires = []) {
+  if (typeof bbEngine.pickSmartWireColor === 'function') {
+    try {
+      const picked = bbEngine.pickSmartWireColor(fromPin, toPin, existingWires);
+      if (typeof picked === 'string' && picked.trim()) return picked;
+    } catch {
+      // Fall through to inline smart color fallback
+    }
+  }
+  return fallbackPickSmartWireColor(fromPin, toPin, existingWires);
 }
 
 import {
@@ -611,6 +704,229 @@ function fallbackComputeWireCrossings(routedWires, { cornerMargin = 7 } = {}) {
 }
 
 /**
+ * Finds the segment index (0..pts.length-2) closest to point `pt`.
+ */
+function findClosestSegmentIndex(pts, pt) {
+  if (!Array.isArray(pts) || pts.length < 2 || !pt) return 0;
+  let bestIdx = 0;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 1e-6) {
+      t = clamp(((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq, 0, 1);
+    }
+    const px = a.x + t * dx;
+    const py = a.y + t * dy;
+    const dSq = (pt.x - px) * (pt.x - px) + (pt.y - py) * (pt.y - py);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Computes new interior waypoints when dragging ANY orthogonal segment —
+ * interior segments slide perpendicular; outer / 2-point / L-wire segments
+ * auto-split cleanly into a 90-degree Z-jog while keeping both pin endpoints fixed.
+ */
+function computeSegmentDragWaypoints(origPts, segIndex, orient, segKind, snappedVal) {
+  if (!Array.isArray(origPts) || origPts.length < 2) return [];
+  const segCount = origPts.length - 1;
+  if (segIndex < 0 || segIndex >= segCount) return origPts.slice(1, -1);
+
+  if (segKind === 'interior' && segIndex > 0 && segIndex < segCount - 1) {
+    const pts = origPts.map((p) => ({ x: p.x, y: p.y }));
+    if (orient === 'h') {
+      pts[segIndex].y = snappedVal;
+      pts[segIndex + 1].y = snappedVal;
+    } else {
+      pts[segIndex].x = snappedVal;
+      pts[segIndex + 1].x = snappedVal;
+    }
+    return pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  }
+
+  // Outer / 2-point straight / L-wire segment auto-split into crisp 90-degree Z-jog
+  const a = origPts[segIndex];
+  const b = origPts[segIndex + 1];
+  const isFirst = segIndex === 0;
+  const isLast = segIndex === segCount - 1;
+
+  if (orient === 'h') {
+    const origY = a.y;
+    if (Math.abs(snappedVal - origY) < 2) {
+      return origPts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+    }
+    const span = b.x - a.x;
+    const absSpan = Math.abs(span);
+    const dir = span >= 0 ? 1 : -1;
+    const stub = Math.min(16, Math.max(6, absSpan * 0.22));
+    const xA = Math.round(a.x + dir * stub);
+    const xB = Math.round(b.x - dir * stub);
+
+    if (isFirst && isLast) {
+      // 2-point straight horizontal wire -> clean 3-segment U/Z-jog keeping both pins fixed
+      return [
+        { x: xA, y: Math.round(origY) },
+        { x: xA, y: snappedVal },
+        { x: xB, y: snappedVal },
+        { x: xB, y: Math.round(origY) },
+      ];
+    }
+
+    const prefix = origPts.slice(0, segIndex).map((p) => ({ x: p.x, y: p.y }));
+    const suffix = origPts.slice(segIndex + 2).map((p) => ({ x: p.x, y: p.y }));
+    const result = [];
+
+    if (isFirst) {
+      // First segment: keep p0 fixed, leave short stub to xA, jog vertically to snappedVal
+      result.push({ x: a.x, y: a.y }, { x: xA, y: origY }, { x: xA, y: snappedVal });
+      const nextPt = suffix[0];
+      const nextIsVert = nextPt && Math.abs(nextPt.x - b.x) < 0.5;
+      if (nextIsVert) {
+        result.push({ x: b.x, y: snappedVal });
+      } else {
+        result.push({ x: xB, y: snappedVal }, { x: xB, y: origY }, { x: b.x, y: b.y });
+      }
+      result.push(...suffix);
+    } else {
+      // Last segment: move previous bend if incoming is vertical, keep p1 fixed with short stub from xB
+      result.push(...prefix);
+      const prevPt = prefix[prefix.length - 1];
+      const prevIsVert = prevPt && Math.abs(prevPt.x - a.x) < 0.5;
+      if (prevIsVert) {
+        result.push({ x: a.x, y: snappedVal });
+      } else {
+        result.push({ x: a.x, y: a.y }, { x: xA, y: origY }, { x: xA, y: snappedVal });
+      }
+      result.push({ x: xB, y: snappedVal }, { x: xB, y: origY }, { x: b.x, y: b.y });
+    }
+    return dedupPolylinePoints(result).slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  }
+
+  // Vertical outer segment dragged horizontally to snappedVal (X)
+  const origX = a.x;
+  if (Math.abs(snappedVal - origX) < 2) {
+    return origPts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  }
+  const span = b.y - a.y;
+  const absSpan = Math.abs(span);
+  const dir = span >= 0 ? 1 : -1;
+  const stub = Math.min(16, Math.max(6, absSpan * 0.22));
+  const yA = Math.round(a.y + dir * stub);
+  const yB = Math.round(b.y - dir * stub);
+
+  if (isFirst && isLast) {
+    // 2-point straight vertical wire -> clean 3-segment U/Z-jog keeping both pins fixed
+    return [
+      { x: Math.round(origX), y: yA },
+      { x: snappedVal, y: yA },
+      { x: snappedVal, y: yB },
+      { x: Math.round(origX), y: yB },
+    ];
+  }
+
+  const prefix = origPts.slice(0, segIndex).map((p) => ({ x: p.x, y: p.y }));
+  const suffix = origPts.slice(segIndex + 2).map((p) => ({ x: p.x, y: p.y }));
+  const result = [];
+
+  if (isFirst) {
+    result.push({ x: a.x, y: a.y }, { x: origX, y: yA }, { x: snappedVal, y: yA });
+    const nextPt = suffix[0];
+    const nextIsHoriz = nextPt && Math.abs(nextPt.y - b.y) < 0.5;
+    if (nextIsHoriz) {
+      result.push({ x: snappedVal, y: b.y });
+    } else {
+      result.push({ x: snappedVal, y: yB }, { x: origX, y: yB }, { x: b.x, y: b.y });
+    }
+    result.push(...suffix);
+  } else {
+    result.push(...prefix);
+    const prevPt = prefix[prefix.length - 1];
+    const prevIsHoriz = prevPt && Math.abs(prevPt.y - a.y) < 0.5;
+    if (prevIsHoriz) {
+      result.push({ x: snappedVal, y: a.y });
+    } else {
+      result.push({ x: a.x, y: a.y }, { x: origX, y: yA }, { x: snappedVal, y: yA });
+    }
+    result.push({ x: snappedVal, y: yB }, { x: origX, y: yB }, { x: b.x, y: b.y });
+  }
+  return dedupPolylinePoints(result).slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+}
+
+/**
+ * Computes new interior waypoints when dragging a wire corner handle `origPts[cornerIndex]`
+ * to `(snappedX, snappedY)`. Keeps 90-degree orthogonality crisp in orthogonal mode, or
+ * moves freely in free mode.
+ */
+function computeCornerDragWaypoints(origPts, cornerIndex, snappedX, snappedY, routingMode) {
+  if (!Array.isArray(origPts) || cornerIndex < 1 || cornerIndex >= origPts.length - 1) {
+    return [];
+  }
+  if (routingMode !== 'orthogonal') {
+    const pts = origPts.map((p) => ({ x: p.x, y: p.y }));
+    pts[cornerIndex] = { x: snappedX, y: snappedY };
+    return pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  }
+
+  const pts = origPts.map((p) => ({ x: p.x, y: p.y }));
+  const prevOrig = origPts[cornerIndex - 1];
+  const currOrig = origPts[cornerIndex];
+  const nextOrig = origPts[cornerIndex + 1];
+  const inHoriz = Math.abs(prevOrig.y - currOrig.y) < 0.5;
+  const outHoriz = Math.abs(currOrig.y - nextOrig.y) < 0.5;
+
+  pts[cornerIndex] = { x: snappedX, y: snappedY };
+
+  let preInsert = null;
+  if (cornerIndex - 1 > 0) {
+    if (inHoriz) {
+      pts[cornerIndex - 1].y = snappedY;
+    } else {
+      pts[cornerIndex - 1].x = snappedX;
+    }
+  } else {
+    // Previous point is fixed p0: insert clean orthogonal step if moved off axis
+    if (inHoriz && Math.abs(snappedY - prevOrig.y) >= 1) {
+      preInsert = { x: prevOrig.x, y: snappedY };
+    } else if (!inHoriz && Math.abs(snappedX - prevOrig.x) >= 1) {
+      preInsert = { x: snappedX, y: prevOrig.y };
+    }
+  }
+
+  let postInsert = null;
+  if (cornerIndex + 1 < pts.length - 1) {
+    if (outHoriz) {
+      pts[cornerIndex + 1].y = snappedY;
+    } else {
+      pts[cornerIndex + 1].x = snappedX;
+    }
+  } else {
+    // Next point is fixed p1: insert clean orthogonal step if moved off axis
+    if (outHoriz && Math.abs(snappedY - nextOrig.y) >= 1) {
+      postInsert = { x: nextOrig.x, y: snappedY };
+    } else if (!outHoriz && Math.abs(snappedX - nextOrig.x) >= 1) {
+      postInsert = { x: snappedX, y: nextOrig.y };
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (i === cornerIndex && preInsert) out.push(preInsert);
+    out.push(pts[i]);
+    if (i === cornerIndex && postInsert) out.push(postInsert);
+  }
+  return dedupPolylinePoints(out).slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+}
+
+/**
  * Formats a compact endpoint label for wire hover tooltips (e.g. "JA1 (J1)", "bb:c14_b").
  */
 function formatEndpointShort(pinId) {
@@ -1130,6 +1446,28 @@ function ensureVbbStyles() {
       cursor: crosshair;
     }
 
+    .vbb-svg.is-wiring .vbb-layer-wires,
+    .vbb-svg.is-wiring .vbb-junctions-layer,
+    .vbb-svg.is-wiring .vbb-wire-handles-layer {
+      pointer-events: none !important;
+    }
+
+    .vbb-svg.is-endpoint-dragging .vbb-layer-wires,
+    .vbb-svg.is-endpoint-dragging .vbb-junctions-layer,
+    .vbb-svg.is-endpoint-dragging .vbb-wire-handles-layer {
+      pointer-events: none !important;
+    }
+
+    .vbb-svg.is-endpoint-dragging,
+    .vbb-svg.is-endpoint-dragging * {
+      cursor: grabbing !important;
+    }
+
+    .vbb-svg.is-corner-dragging,
+    .vbb-svg.is-corner-dragging * {
+      cursor: move !important;
+    }
+
     .vbb-svg.is-panning {
       cursor: grabbing;
     }
@@ -1273,7 +1611,7 @@ function ensureVbbStyles() {
       fill: none;
       stroke: transparent;
       stroke-width: 14;
-      stroke-linecap: round;
+      stroke-linecap: butt;
       stroke-linejoin: round;
       cursor: pointer;
     }
@@ -1290,6 +1628,29 @@ function ensureVbbStyles() {
 
     .vbb-wire-seg-hit[data-seg-orient="v"] {
       cursor: ew-resize;
+    }
+
+    .vbb-handle-endpoint {
+      fill: #ffffff;
+      stroke-width: 2.8;
+      cursor: grab;
+    }
+
+    .vbb-handle-endpoint:hover {
+      stroke-width: 3.5;
+    }
+
+    .vbb-handle-corner {
+      fill: #ffffff;
+      stroke: #0284c7;
+      stroke-width: 2;
+      cursor: move;
+    }
+
+    .vbb-handle-corner:hover {
+      fill: #e0f2fe;
+      stroke: #0369a1;
+      stroke-width: 2.6;
     }
 
     .vbb-wire-halo {
@@ -1492,10 +1853,11 @@ export class VirtualBreadboardStudio {
 
     this._swatches = normalizeWireSwatches(BB_WIRE_COLORS);
     this._activeColor = this._swatches[0]?.hex || '#ef4444';
+    this._autoColor = true;
     this._routingMode = this.circuit.routingMode === 'free' ? 'free' : 'orthogonal';
     this._selectedWireId = null;
     this._hoveredWireId = null;
-    this._wiring = null; // { from, waypoints: [{x,y}], cursor: {x,y} }
+    this._wiring = null; // { from, waypoints: [{x,y}], cursor: {x,y}, color }
     this._undoStack = [];
     this._redoStack = [];
     this._psuEnabled = true;
@@ -1509,8 +1871,9 @@ export class VirtualBreadboardStudio {
     this._spaceDown = false;
     this._panning = null; // { startClientX, startClientY, startVx, startVy }
     this._dragging = null; // { id, startClientX, startClientY, offsetX, offsetY, origX, origY, active, moved, snapCandidate }
-    this._segDragging = null; // { wireId, segIndex, orient, origPts, currentWaypoints, startClientX, startClientY, active, moved }
-    this._liveWireWaypointsOverride = null; // Map<wireId, waypoints> during live segment drag
+    this._segDragging = null; // { wireId, segIndex, orient, segKind, origPts, currentWaypoints, startClientX, startClientY, active, moved }
+    this._handleDragging = null; // { type: 'endpoint'|'corner', wireId, ... }
+    this._liveWireWaypointsOverride = null; // Map<wireId, waypoints> during live segment/corner drag
     this._isInteracting = false;
     this._svgRect = null;
     this._stageRect = null;
@@ -1555,6 +1918,10 @@ export class VirtualBreadboardStudio {
     this._lastRoutedPoints = new Map(); // wireId -> Array<{x,y}>
     this._junctionPool = [];
     this._junctionActiveCount = 0;
+    this._endpointHandleFrom = null;
+    this._endpointHandleTo = null;
+    this._cornerHandlePool = [];
+    this._cornerHandleActiveCount = 0;
     this._activeNetWireIds = new Set();
     this._lastFocusKey = '';
 
@@ -1723,6 +2090,14 @@ export class VirtualBreadboardStudio {
       this._liveWireWaypointsOverride = null;
       this._dom?.svg?.classList?.remove('is-seg-dragging-h', 'is-seg-dragging-v');
     }
+    if (this._handleDragging) {
+      const hd = this._handleDragging;
+      this._handleDragging = null;
+      this._liveWireWaypointsOverride = null;
+      const entry = hd.wireId ? this._wireDomMap.get(hd.wireId) : null;
+      if (entry?.g) entry.g.style.opacity = '';
+      this._dom?.svg?.classList?.remove('is-endpoint-dragging', 'is-corner-dragging');
+    }
     if (this._panning) {
       this._panning = null;
       this._dom?.svg?.classList?.remove('is-panning');
@@ -1805,10 +2180,12 @@ export class VirtualBreadboardStudio {
   connectEndpoints(from, to, color = null) {
     if (!from || !to || from === to) return null;
     this._pushUndoSnapshot();
+    const resolvedColor = color
+      || (this._autoColor ? resolveSmartWireColor(from, to, this._getWires()) : this._activeColor);
     const wire = this.circuit.addWire({
       from,
       to,
-      color: color || this._activeColor,
+      color: resolvedColor,
       waypoints: [],
     });
     this._onCircuitMutated(`Wired ${from} → ${to}`);
@@ -1874,6 +2251,11 @@ export class VirtualBreadboardStudio {
     this._lastRoutedPoints.clear();
     this._junctionPool.length = 0;
     this._junctionActiveCount = 0;
+    this._endpointHandleFrom = null;
+    this._endpointHandleTo = null;
+    this._cornerHandlePool.length = 0;
+    this._cornerHandleActiveCount = 0;
+    this._handleDragging = null;
     this._activeNetWireIds.clear();
     this._stripHlPool.length = 0;
     this._snapHlPool.length = 0;
@@ -2451,16 +2833,25 @@ export class VirtualBreadboardStudio {
     swatchWrap.className = 'vbb-swatches';
     const swatchBtns = [];
 
-    for (const sw of this._swatches) {
+    for (let idx = 0; idx < this._swatches.length; idx++) {
+      const sw = this._swatches[idx];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `vbb-swatch${sw.hex === this._activeColor ? ' is-active' : ''}`;
       btn.style.background = sw.hex;
-      btn.title = `Wire Color: ${sw.name} (${sw.hex})`;
+      btn.title = `Wire Color: ${sw.name} (${sw.hex}) [Key ${idx + 1}]`;
       btn.addEventListener('click', () => this._setActiveColor(sw.hex));
       swatchWrap.appendChild(btn);
       swatchBtns.push({ hex: sw.hex, btn });
     }
+
+    const btnAutoColor = document.createElement('button');
+    btnAutoColor.type = 'button';
+    btnAutoColor.id = 'vbb-btn-auto-color';
+    btnAutoColor.className = `vbb-btn${this._autoColor ? ' is-active-mode' : ''}`;
+    btnAutoColor.textContent = this._autoColor ? 'Auto Color: ON' : 'Auto Color: OFF';
+    btnAutoColor.title = 'Smart auto wire colors: Black for GND, Red for 5V/3V3/VDD/VCC, distinct colors for signals (Keys 1–8 pick manual color)';
+    btnAutoColor.addEventListener('click', () => this._toggleAutoColor());
 
     const btnRoutingMode = document.createElement('button');
     btnRoutingMode.type = 'button';
@@ -2471,7 +2862,7 @@ export class VirtualBreadboardStudio {
       this.setRoutingMode(this._routingMode === 'orthogonal' ? 'free' : 'orthogonal');
     });
 
-    colorGroup.append(colorLbl, swatchWrap, btnRoutingMode);
+    colorGroup.append(colorLbl, swatchWrap, btnAutoColor, btnRoutingMode);
 
     // Preset & wire editing actions
     const editGroup = document.createElement('div');
@@ -2710,9 +3101,30 @@ export class VirtualBreadboardStudio {
     const modulesLayer = svgEl('g', { class: 'vbb-layer-modules' });
     const wiresLayer = svgEl('g', { class: 'vbb-layer-wires' });
     const junctionsLayer = svgEl('g', { class: 'vbb-junctions-layer', 'pointer-events': 'none' });
+    const wireHandlesLayer = svgEl('g', { class: 'vbb-wire-handles-layer' });
     const overlayLayer = svgEl('g', { class: 'vbb-layer-overlay' });
 
-    svg.append(boardLayer, modulesLayer, wiresLayer, junctionsLayer, overlayLayer);
+    this._endpointHandleFrom = svgEl('circle', {
+      class: 'vbb-handle-endpoint',
+      r: '6',
+      cx: '0',
+      cy: '0',
+      'data-handle-type': 'endpoint',
+      'data-end': 'from',
+      visibility: 'hidden',
+    });
+    this._endpointHandleTo = svgEl('circle', {
+      class: 'vbb-handle-endpoint',
+      r: '6',
+      cx: '0',
+      cy: '0',
+      'data-handle-type': 'endpoint',
+      'data-end': 'to',
+      visibility: 'hidden',
+    });
+    wireHandlesLayer.append(this._endpointHandleFrom, this._endpointHandleTo);
+
+    svg.append(boardLayer, modulesLayer, wiresLayer, junctionsLayer, wireHandlesLayer, overlayLayer);
 
     // 1. Draggable 830-Point Breadboard (2-path hole geometry + reusable highlight pools)
     this._buildBreadboardSvg(boardLayer);
@@ -2771,6 +3183,7 @@ export class VirtualBreadboardStudio {
     this._dom = {
       root,
       swatchBtns,
+      btnAutoColor,
       btnRoutingMode,
       presetSelect,
       btnUndo,
@@ -2789,6 +3202,7 @@ export class VirtualBreadboardStudio {
       svg,
       wiresLayer,
       junctionsLayer,
+      wireHandlesLayer,
       previewPath,
       previewNodesGroup,
       activePinRing,
@@ -3106,10 +3520,15 @@ export class VirtualBreadboardStudio {
 
   _renderToolbarState() {
     if (!this._dom) return;
-    const { swatchBtns, btnRoutingMode, btnUndo, btnRedo, btnDeleteWire, btnPsuToggle, zoomReadout, mountHintPill } = this._dom;
+    const { swatchBtns, btnAutoColor, btnRoutingMode, btnUndo, btnRedo, btnDeleteWire, btnPsuToggle, zoomReadout, mountHintPill } = this._dom;
 
     for (const sw of swatchBtns) {
       sw.btn.classList.toggle('is-active', sw.hex.toLowerCase() === this._activeColor.toLowerCase());
+    }
+
+    if (btnAutoColor) {
+      btnAutoColor.textContent = this._autoColor ? 'Auto Color: ON' : 'Auto Color: OFF';
+      btnAutoColor.classList.toggle('is-active-mode', this._autoColor);
     }
 
     const isOrtho = this._routingMode === 'orthogonal';
@@ -3235,18 +3654,19 @@ export class VirtualBreadboardStudio {
   }
 
   /**
-   * Renders lightweight invisible drag handles for interior movable segments of an orthogonal wire
-   * (segments with segIndex > 0 && segIndex < segCount - 1 && length >= 16).
+   * Renders lightweight invisible drag handles for EVERY orthogonal segment of a wire
+   * (even 2-point straight wires and 3-point L-wires!). Trims 8px off both ends so pins
+   * and corners stay unobstructed, tagging `data-seg-kind="interior"` vs `"outer"`.
    */
   _updateWireSegmentHits(entry, wireId, pts) {
-    if (!entry || !Array.isArray(pts) || pts.length < 4) {
+    if (!entry || !Array.isArray(pts) || pts.length < 2) {
       this._hideWireSegmentHits(entry);
       return;
     }
     const segCount = pts.length - 1;
     let used = 0;
 
-    for (let s = 1; s < segCount - 1; s++) {
+    for (let s = 0; s < segCount; s++) {
       const a = pts[s];
       const b = pts[s + 1];
       const dx = Math.abs(b.x - a.x);
@@ -3256,6 +3676,10 @@ export class VirtualBreadboardStudio {
       if (dx >= 0.5 && dy >= 0.5) continue; // Only strictly horizontal or vertical segments
 
       const orient = dy < 0.5 ? 'h' : 'v';
+      const segKind = (s > 0 && s < segCount - 1) ? 'interior' : 'outer';
+      // Trim 8px off both ends (clamped so 16..20px segments retain at least a 4px hit span)
+      const trim = Math.min(8, Math.max(4, (len - 4) * 0.5));
+
       let lineEl = entry.segHitPool[used];
       if (!lineEl) {
         lineEl = svgEl('line', {
@@ -3267,17 +3691,17 @@ export class VirtualBreadboardStudio {
       }
       setAttrIfChanged(lineEl, 'data-seg-index', s);
       setAttrIfChanged(lineEl, 'data-seg-orient', orient);
-      // Trim 5px off each corner so adjacent handles never conflict
+      setAttrIfChanged(lineEl, 'data-seg-kind', segKind);
       if (orient === 'h') {
-        const xMin = Math.min(a.x, b.x) + 5;
-        const xMax = Math.max(a.x, b.x) - 5;
+        const xMin = Math.min(a.x, b.x) + trim;
+        const xMax = Math.max(a.x, b.x) - trim;
         setAttrIfChanged(lineEl, 'x1', xMin.toFixed(1));
         setAttrIfChanged(lineEl, 'y1', a.y.toFixed(1));
         setAttrIfChanged(lineEl, 'x2', xMax.toFixed(1));
         setAttrIfChanged(lineEl, 'y2', b.y.toFixed(1));
       } else {
-        const yMin = Math.min(a.y, b.y) + 5;
-        const yMax = Math.max(a.y, b.y) - 5;
+        const yMin = Math.min(a.y, b.y) + trim;
+        const yMax = Math.max(a.y, b.y) - trim;
         setAttrIfChanged(lineEl, 'x1', a.x.toFixed(1));
         setAttrIfChanged(lineEl, 'y1', yMin.toFixed(1));
         setAttrIfChanged(lineEl, 'x2', b.x.toFixed(1));
@@ -3291,6 +3715,103 @@ export class VirtualBreadboardStudio {
       setAttrIfChanged(entry.segHitPool[i], 'visibility', 'hidden');
     }
     entry.segHitActiveCount = used;
+  }
+
+  _hideSelectedWireHandles() {
+    if (this._endpointHandleFrom) {
+      setAttrIfChanged(this._endpointHandleFrom, 'visibility', 'hidden');
+    }
+    if (this._endpointHandleTo) {
+      setAttrIfChanged(this._endpointHandleTo, 'visibility', 'hidden');
+    }
+    for (let i = 0; i < this._cornerHandleActiveCount; i++) {
+      setAttrIfChanged(this._cornerHandlePool[i], 'visibility', 'hidden');
+    }
+    this._cornerHandleActiveCount = 0;
+  }
+
+  /**
+   * Renders interactive endpoint re-plug handles + interior corner bend handles
+   * on top of the currently selected wire (zero DOM teardown; pooled SVG circles).
+   */
+  _renderSelectedWireHandles() {
+    const layer = this._dom?.wireHandlesLayer;
+    if (!layer || !this._selectedWireId || this._wiring) {
+      this._hideSelectedWireHandles();
+      return;
+    }
+
+    const wireId = this._selectedWireId;
+    const w = this._getWires().find((x) => x.id === wireId);
+    if (!w) {
+      this._hideSelectedWireHandles();
+      return;
+    }
+
+    const p0 = this._getPinPosition(w.from);
+    const p1 = this._getPinPosition(w.to);
+    if (!p0 || !p1) {
+      this._hideSelectedWireHandles();
+      return;
+    }
+
+    const color = w.color || '#3b82f6';
+    const epDrag = (this._handleDragging && this._handleDragging.type === 'endpoint' && this._handleDragging.wireId === wireId && this._handleDragging.active)
+      ? this._handleDragging
+      : null;
+
+    const fromPos = (epDrag && epDrag.end === 'from')
+      ? (epDrag.targetPin ? (this._getPinPosition(epDrag.targetPin) || epDrag.cursor) : epDrag.cursor)
+      : p0;
+    const toPos = (epDrag && epDrag.end === 'to')
+      ? (epDrag.targetPin ? (this._getPinPosition(epDrag.targetPin) || epDrag.cursor) : epDrag.cursor)
+      : p1;
+
+    if (this._endpointHandleFrom) {
+      setAttrIfChanged(this._endpointHandleFrom, 'data-wire-id', wireId);
+      setAttrIfChanged(this._endpointHandleFrom, 'cx', fromPos.x.toFixed(1));
+      setAttrIfChanged(this._endpointHandleFrom, 'cy', fromPos.y.toFixed(1));
+      setAttrIfChanged(this._endpointHandleFrom, 'stroke', color);
+      setAttrIfChanged(this._endpointHandleFrom, 'visibility', 'visible');
+    }
+    if (this._endpointHandleTo) {
+      setAttrIfChanged(this._endpointHandleTo, 'data-wire-id', wireId);
+      setAttrIfChanged(this._endpointHandleTo, 'cx', toPos.x.toFixed(1));
+      setAttrIfChanged(this._endpointHandleTo, 'cy', toPos.y.toFixed(1));
+      setAttrIfChanged(this._endpointHandleTo, 'stroke', color);
+      setAttrIfChanged(this._endpointHandleTo, 'visibility', 'visible');
+    }
+
+    // Hide corner handles while re-plugging an endpoint so view stays clean
+    const pts = epDrag ? null : this._lastRoutedPoints.get(wireId);
+    let used = 0;
+    if (Array.isArray(pts) && pts.length >= 3) {
+      for (let idx = 1; idx < pts.length - 1; idx++) {
+        const pt = pts[idx];
+        let c = this._cornerHandlePool[used];
+        if (!c) {
+          c = svgEl('circle', {
+            class: 'vbb-handle-corner',
+            r: '4.6',
+            'data-handle-type': 'corner',
+            visibility: 'hidden',
+          });
+          layer.appendChild(c);
+          this._cornerHandlePool.push(c);
+        }
+        setAttrIfChanged(c, 'data-wire-id', wireId);
+        setAttrIfChanged(c, 'data-corner-index', idx);
+        setAttrIfChanged(c, 'cx', pt.x.toFixed(1));
+        setAttrIfChanged(c, 'cy', pt.y.toFixed(1));
+        setAttrIfChanged(c, 'visibility', 'visible');
+        used++;
+      }
+    }
+
+    for (let i = used; i < this._cornerHandleActiveCount; i++) {
+      setAttrIfChanged(this._cornerHandlePool[i], 'visibility', 'hidden');
+    }
+    this._cornerHandleActiveCount = used;
   }
 
   _clearJunctionDots() {
@@ -3344,6 +3865,7 @@ export class VirtualBreadboardStudio {
   _updateWireGeometryInPlace() {
     if (!this._dom || this._wireDomMap.size === 0) {
       this._clearJunctionDots();
+      this._hideSelectedWireHandles();
       return;
     }
     const wires = this._getWires();
@@ -3395,6 +3917,7 @@ export class VirtualBreadboardStudio {
 
       if (specs.length === 0) {
         this._clearJunctionDots();
+        this._hideSelectedWireHandles();
         return;
       }
 
@@ -3499,8 +4022,9 @@ export class VirtualBreadboardStudio {
         this._updateWireSegmentHits(entry, rw.id, cleanPts);
       }
 
-      // 4. Render same-net junction dots on top of wires
+      // 4. Render same-net junction dots on top of wires + selected wire interactive handles
       this._renderJunctionDots(junctions, colorByNetId, colorByWireId);
+      this._renderSelectedWireHandles();
       return;
     }
 
@@ -3523,7 +4047,11 @@ export class VirtualBreadboardStudio {
 
       setAttrIfChanged(entry.g, 'visibility', 'visible');
       this._hideWireSegmentHits(entry);
-      const d = buildFreeWirePath(p0, w.waypoints, p1, i);
+      const waypoints = (this._liveWireWaypointsOverride && this._liveWireWaypointsOverride.has(w.id))
+        ? this._liveWireWaypointsOverride.get(w.id)
+        : (Array.isArray(w.waypoints) ? w.waypoints : []);
+      this._lastRoutedPoints.set(w.id, [p0, ...waypoints, p1]);
+      const d = buildFreeWirePath(p0, waypoints, p1, i);
 
       if (entry.lastD !== d) {
         entry.lastD = d;
@@ -3540,6 +4068,8 @@ export class VirtualBreadboardStudio {
       setAttrIfChanged(entry.cap1, 'cx', p1.x.toFixed(1));
       setAttrIfChanged(entry.cap1, 'cy', p1.y.toFixed(1));
     }
+
+    this._renderSelectedWireHandles();
   }
 
   _setHoveredWire(wireId) {
@@ -3560,9 +4090,11 @@ export class VirtualBreadboardStudio {
 
     const focusWireId = this._segDragging
       ? this._segDragging.wireId
-      : ((!this._dragging && !this._panning && !this._wiring)
-        ? (this._hoveredWireId || this._selectedWireId)
-        : null);
+      : (this._handleDragging
+        ? this._handleDragging.wireId
+        : ((!this._dragging && !this._panning && !this._wiring)
+          ? (this._hoveredWireId || this._selectedWireId)
+          : null));
 
     if (!focusWireId) {
       if (!force && this._lastFocusKey === '') return;
@@ -3915,7 +4447,7 @@ export class VirtualBreadboardStudio {
       ? this._solution.netWires[netId].length
       : 1;
     setTextIfChanged(this._tooltipTitleEl, `${fromLabel} ──► ${toLabel} · Net: ${netCount} wire${netCount === 1 ? '' : 's'}`);
-    setTextIfChanged(this._tooltipSubEl, 'Drag segment to adjust · Right-click to delete');
+    setTextIfChanged(this._tooltipSubEl, 'Drag segment to move · Double-click to bend · Right-click to delete');
     this._positionTooltip(clientX, clientY);
   }
 
@@ -4022,7 +4554,100 @@ export class VirtualBreadboardStudio {
       return;
     }
 
-    // 2. Interactive 90-degree wire segment sliding (4px snapped perpendicular drag)
+    // 2a. Selected wire handle dragging: Endpoint Re-Plug OR Corner Bend Drag
+    if (this._handleDragging) {
+      const hd = this._handleDragging;
+      if (!hd.active) {
+        const distPx = Math.hypot(ev.clientX - hd.startClientX, ev.clientY - hd.startClientY);
+        if (distPx < DRAG_THRESHOLD_PX) return;
+        hd.active = true;
+        this._clearStripHighlight();
+        this._hideTooltip();
+        this._setInteracting(true);
+        this._updateNetFocusClasses(true);
+        if (hd.type === 'endpoint') {
+          this._dom?.svg?.classList?.add('is-endpoint-dragging');
+          const entry = this._wireDomMap.get(hd.wireId);
+          if (entry?.g) entry.g.style.opacity = '0.28';
+        } else {
+          this._dom?.svg?.classList?.add('is-corner-dragging');
+        }
+      }
+
+      const pt = this._clientToSvgFast(ev.clientX, ev.clientY);
+      hd.moved = true;
+
+      if (hd.type === 'endpoint') {
+        const compPin = this._hitTestComponentPin(pt.x, pt.y, 10);
+        const targetPin = compPin || this._hitTestBreadboardHole(pt.x, pt.y) || null;
+        hd.cursor = pt;
+        hd.targetPin = targetPin;
+
+        if (targetPin && targetPin.startsWith('bb:')) {
+          this._highlightBreadboardStrip(targetPin);
+        } else {
+          this._clearStripHighlight();
+        }
+
+        const pAnchor = this._getPinPosition(hd.otherPin);
+        const pTarget = targetPin ? (this._getPinPosition(targetPin) || pt) : pt;
+
+        if (this._dom?.activePinRing) {
+          if (targetPin && targetPin !== hd.otherPin) {
+            this._dom.activePinRing.setAttribute('cx', pTarget.x.toFixed(1));
+            this._dom.activePinRing.setAttribute('cy', pTarget.y.toFixed(1));
+            this._dom.activePinRing.setAttribute('visibility', 'visible');
+          } else {
+            this._dom.activePinRing.setAttribute('visibility', 'hidden');
+          }
+        }
+
+        if (targetPin) {
+          this._showTooltip(targetPin, ev.clientX, ev.clientY);
+        } else {
+          this._hideTooltip();
+        }
+
+        if (pAnchor && this._dom?.previewPath) {
+          const pFrom = hd.end === 'from' ? pTarget : pAnchor;
+          const pTo = hd.end === 'from' ? pAnchor : pTarget;
+          const d = buildWirePathByMode(this._routingMode, pFrom, [], pTo, 0);
+          this._dom.previewPath.setAttribute('d', d);
+          this._dom.previewPath.setAttribute('stroke', hd.color || '#3b82f6');
+          this._dom.previewPath.setAttribute('visibility', 'visible');
+        }
+        if (this._dom?.wiringHint) {
+          setTextIfChanged(
+            this._dom.wiringHint,
+            'Re-plugging wire endpoint — Drop on any pin or breadboard hole · Esc to cancel'
+          );
+          this._dom.wiringHint.classList.add('is-visible');
+        }
+        this._renderSelectedWireHandles();
+        return;
+      }
+
+      // Corner handle drag (4px grid snap)
+      const snappedX = Math.round(clamp(pt.x, 6, VIEW_W - 6) / 4) * 4;
+      const snappedY = Math.round(clamp(pt.y, 6, VIEW_H - 6) / 4) * 4;
+      const waypoints = computeCornerDragWaypoints(
+        hd.origPts,
+        hd.cornerIndex,
+        snappedX,
+        snappedY,
+        this._routingMode
+      );
+      hd.currentWaypoints = waypoints;
+
+      if (!this._liveWireWaypointsOverride) {
+        this._liveWireWaypointsOverride = new Map();
+      }
+      this._liveWireWaypointsOverride.set(hd.wireId, waypoints);
+      this._updateWireGeometryInPlace();
+      return;
+    }
+
+    // 2b. Interactive 90-degree wire segment sliding (interior slide OR outer/2-point Z-jog auto-split)
     if (this._segDragging) {
       const segDrag = this._segDragging;
       if (!segDrag.active) {
@@ -4037,20 +4662,17 @@ export class VirtualBreadboardStudio {
       }
 
       const pt = this._clientToSvgFast(ev.clientX, ev.clientY);
-      const pts = segDrag.origPts.map((p) => ({ x: p.x, y: p.y }));
-      const si = segDrag.segIndex;
+      const snappedVal = segDrag.orient === 'h'
+        ? Math.round(clamp(pt.y, 6, VIEW_H - 6) / 4) * 4
+        : Math.round(clamp(pt.x, 6, VIEW_W - 6) / 4) * 4;
 
-      if (segDrag.orient === 'h') {
-        const snappedY = Math.round(clamp(pt.y, 6, VIEW_H - 6) / 4) * 4;
-        pts[si].y = snappedY;
-        pts[si + 1].y = snappedY;
-      } else {
-        const snappedX = Math.round(clamp(pt.x, 6, VIEW_W - 6) / 4) * 4;
-        pts[si].x = snappedX;
-        pts[si + 1].x = snappedX;
-      }
-
-      const waypoints = pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+      const waypoints = computeSegmentDragWaypoints(
+        segDrag.origPts,
+        segDrag.segIndex,
+        segDrag.orient,
+        segDrag.segKind,
+        snappedVal
+      );
       segDrag.currentWaypoints = waypoints;
       segDrag.moved = true;
 
@@ -4200,6 +4822,7 @@ export class VirtualBreadboardStudio {
       previewNodesGroup.innerHTML = '';
       wiringHint.classList.remove('is-visible');
       svg.classList.remove('is-wiring');
+      this._renderSelectedWireHandles();
       return;
     }
 
@@ -4209,30 +4832,36 @@ export class VirtualBreadboardStudio {
       return;
     }
 
+    this._hideSelectedWireHandles();
     svg.classList.add('is-wiring');
     activePinRing.setAttribute('cx', p0.x.toFixed(1));
     activePinRing.setAttribute('cy', p0.y.toFixed(1));
     activePinRing.setAttribute('visibility', 'visible');
 
+    const previewColor = this._wiring.color || this._activeColor;
     const d = buildWirePathByMode(this._routingMode, p0, this._wiring.waypoints, this._wiring.cursor, 0);
     previewPath.setAttribute('d', d);
-    previewPath.setAttribute('stroke', this._activeColor);
+    previewPath.setAttribute('stroke', previewColor);
     previewPath.setAttribute('visibility', 'visible');
 
     if (previewNodesGroup.childElementCount !== this._wiring.waypoints.length) {
       previewNodesGroup.innerHTML = '';
       for (const wp of this._wiring.waypoints) {
         previewNodesGroup.appendChild(svgEl('circle', {
-          cx: wp.x, cy: wp.y, r: 3.4, fill: this._activeColor, stroke: '#ffffff', 'stroke-width': 1.2,
+          cx: wp.x, cy: wp.y, r: 3.4, fill: previewColor, stroke: '#ffffff', 'stroke-width': 1.2,
           'pointer-events': 'none',
         }));
+      }
+    } else if (previewNodesGroup.childElementCount > 0) {
+      for (let i = 0; i < previewNodesGroup.children.length; i++) {
+        setAttrIfChanged(previewNodesGroup.children[i], 'fill', previewColor);
       }
     }
 
     const fromMeta = formatPinTitleAndDesc(this._wiring.from);
     setTextIfChanged(
       wiringHint,
-      `Wiring from ${fromMeta.title || this._wiring.from} — Click canvas to bend · Click target pin/hole · Esc/Right-Click cancel`
+      `Wiring from ${fromMeta.title || this._wiring.from} — Click canvas to bend · Click target pin/hole · Keys 1–8 color · Esc cancel`
     );
     wiringHint.classList.add('is-visible');
   }
@@ -4242,6 +4871,17 @@ export class VirtualBreadboardStudio {
     this._updateWiringPreview();
   }
 
+  _toggleAutoColor() {
+    this._autoColor = !this._autoColor;
+    if (this._wiring) {
+      this._wiring.color = this._autoColor
+        ? resolveSmartWireColor(this._wiring.from, this._hoveredPinId || '', this._getWires())
+        : this._activeColor;
+      this._updateWiringPreview();
+    }
+    this._renderToolbarState();
+  }
+
   _setActiveColor(hex) {
     this._activeColor = hex;
     if (this._selectedWireId) {
@@ -4249,8 +4889,12 @@ export class VirtualBreadboardStudio {
       this.circuit.updateWireColor(this._selectedWireId, hex);
       this._onCircuitMutated('Updated wire color');
     } else {
+      this._autoColor = false;
+      if (this._wiring) {
+        this._wiring.color = hex;
+        this._updateWiringPreview();
+      }
       this._renderToolbarState();
-      if (this._wiring) this._updateWiringPreview();
     }
   }
 
@@ -4275,24 +4919,60 @@ export class VirtualBreadboardStudio {
    * Pointer Hit-Testing, Dragging, Breadboard Snap & Wiring Events           *
    * ------------------------------------------------------------------------ */
 
+  /**
+   * O(1) mathematical component pin proximity hit-test (~59 pins total, <0.005 ms).
+   * Guarantees clicking near any component pin ALWAYS hits the pin even if multiple
+   * existing wires cross directly over it.
+   */
+  _hitTestComponentPin(worldX, worldY, radius = 9) {
+    if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return null;
+    const rSq = radius * radius;
+    let bestPin = null;
+    let bestDistSq = rSq;
+
+    for (const [pinId, ref] of this._entityPinOffsets.entries()) {
+      const pos = this._positions[ref.entityId];
+      if (!pos) continue;
+      const dx = worldX - (pos.x + ref.dx);
+      const dy = worldY - (pos.y + ref.dy);
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestPin = pinId;
+      }
+    }
+    return bestPin;
+  }
+
   _hitTestBreadboardHole(worldX, worldY) {
     const bbPos = this._positions.breadboard || DEFAULT_POSITIONS.breadboard;
     return hitTestBreadboardLocal(worldX - bbPos.x, worldY - bbPos.y);
   }
 
   _resolvePinAtPointer(ev, svgPt) {
-    const pinEl = ev.target?.closest?.('[data-pin-id]');
+    // Priority 1: Mathematical component pin proximity — NEVER hijacked by passing wires!
+    if (svgPt) {
+      const compPin = this._hitTestComponentPin(svgPt.x, svgPt.y, 9);
+      if (compPin) {
+        return { pinId: compPin, isBreadboard: false };
+      }
+    }
+
+    // Priority 2: Direct [data-pin-id] DOM target match
+    const pinEl = ev?.target?.closest?.('[data-pin-id]');
     if (pinEl) {
       const pinId = pinEl.getAttribute('data-pin-id');
       if (pinId) return { pinId, isBreadboard: pinId.startsWith('bb:') };
     }
-    // Check O(1) mathematical breadboard hole hit-test (only if pointer isn't over a component sitting above)
-    const bbHole = this._hitTestBreadboardHole(svgPt.x, svgPt.y);
-    if (bbHole) {
-      // If pointer is directly over a mounted module's opaque body (not a pin), don't pierce through unless wiring
-      const modEl = ev.target?.closest?.('[data-module-id]');
-      if (!modEl || this._wiring) {
-        return { pinId: bbHole, isBreadboard: true };
+
+    // Priority 3: O(1) mathematical breadboard hole hit-test (unless clicking opaque body of an un-wiring module)
+    if (svgPt) {
+      const bbHole = this._hitTestBreadboardHole(svgPt.x, svgPt.y);
+      if (bbHole) {
+        const modEl = ev?.target?.closest?.('[data-module-id]');
+        if (!modEl || this._wiring || this._handleDragging?.type === 'endpoint') {
+          return { pinId: bbHole, isBreadboard: true };
+        }
       }
     }
     return null;
@@ -4303,7 +4983,16 @@ export class VirtualBreadboardStudio {
     if (!this._wiring) {
       this._selectedWireId = null;
       const pos = this._getPinPosition(pinId);
-      this._wiring = { from: pinId, waypoints: [], cursor: pos ? { ...pos } : { x: 0, y: 0 } };
+      const previewColor = this._autoColor
+        ? resolveSmartWireColor(pinId, '', this._getWires())
+        : this._activeColor;
+      this._wiring = {
+        from: pinId,
+        waypoints: [],
+        cursor: pos ? { ...pos } : { x: 0, y: 0 },
+        color: previewColor,
+      };
+      this._renderWires();
       this._renderToolbarState();
       this._updateWiringPreview();
     } else if (this._wiring.from === pinId) {
@@ -4311,8 +5000,11 @@ export class VirtualBreadboardStudio {
     } else {
       const from = this._wiring.from;
       const waypoints = this._wiring.waypoints.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+      const wireColor = this._autoColor
+        ? resolveSmartWireColor(from, pinId, this._getWires())
+        : (this._wiring.color || this._activeColor);
       this._pushUndoSnapshot();
-      this.circuit.addWire({ from, to: pinId, color: this._activeColor, waypoints });
+      this.circuit.addWire({ from, to: pinId, color: wireColor, waypoints });
       this._cancelWiring();
       this._onCircuitMutated(`Wired ${from} → ${pinId}`);
     }
@@ -4333,15 +5025,38 @@ export class VirtualBreadboardStudio {
       this._zoomBy(factor, pt);
     }, { passive: false });
 
-    // 2. Pointer move: ZERO-reflow rAF-coalesced Pan/Drag/Segment-Slide + Net-Focus Hover & Wire/Pin Tooltips
+    // 2. Pointer move: ZERO-reflow rAF-coalesced Pan/Drag/Segment/Handle-Drag + Net-Focus Hover & Wire/Pin Tooltips
     svg.addEventListener('pointermove', (ev) => {
-      if (this._panning || this._dragging || this._segDragging) {
+      if (this._panning || this._dragging || this._segDragging || this._handleDragging) {
         this._pendingDragEv = { clientX: ev.clientX, clientY: ev.clientY };
         this._scheduleDragRaf();
         return;
       }
 
       const pt = this._clientToSvgFast(ev.clientX, ev.clientY);
+
+      // Selected wire handles take tooltip priority when hovering directly over a handle (not wiring)
+      if (!this._wiring) {
+        const handleEl = ev.target?.closest?.('[data-handle-type]');
+        if (handleEl) {
+          const hType = handleEl.getAttribute('data-handle-type');
+          const wid = handleEl.getAttribute('data-wire-id');
+          this._clearStripHighlight();
+          if (wid) this._setHoveredWire(wid);
+          if (this._tooltipTitleEl && this._tooltipSubEl) {
+            if (hType === 'endpoint') {
+              setTextIfChanged(this._tooltipTitleEl, 'Wire Endpoint Handle');
+              setTextIfChanged(this._tooltipSubEl, 'Drag to re-plug onto any pin or breadboard hole');
+            } else {
+              setTextIfChanged(this._tooltipTitleEl, 'Wire Bend Handle');
+              setTextIfChanged(this._tooltipSubEl, 'Drag to adjust bend · Double-click to remove bend');
+            }
+            this._positionTooltip(ev.clientX, ev.clientY);
+          }
+          return;
+        }
+      }
+
       const hit = this._resolvePinAtPointer(ev, pt);
 
       if (hit) {
@@ -4372,6 +5087,9 @@ export class VirtualBreadboardStudio {
 
       if (this._wiring) {
         this._wiring.cursor = hit ? (this._getPinPosition(hit.pinId) || pt) : pt;
+        if (this._autoColor) {
+          this._wiring.color = resolveSmartWireColor(this._wiring.from, hit ? hit.pinId : '', this._getWires());
+        }
         this._updateWiringPreview();
       }
     });
@@ -4410,7 +5128,54 @@ export class VirtualBreadboardStudio {
       const target = ev.target;
       const pt = this._clientToSvgFast(ev.clientX, ev.clientY);
 
-      // 1. Clicked a component pin or breadboard socket hole (O(1) math hit-test!)
+      // 0. Grabbing a selected wire's endpoint re-plug handle or corner bend handle (when not wiring)
+      if (!this._wiring) {
+        const handleEl = target?.closest?.('[data-handle-type]');
+        if (handleEl) {
+          ev.stopPropagation();
+          const hType = handleEl.getAttribute('data-handle-type');
+          const wireId = handleEl.getAttribute('data-wire-id');
+          const w = wireId ? this._getWires().find((x) => x.id === wireId) : null;
+          if (w && hType === 'endpoint') {
+            const end = handleEl.getAttribute('data-end') === 'from' ? 'from' : 'to';
+            this._handleDragging = {
+              type: 'endpoint',
+              wireId,
+              end,
+              origPin: end === 'from' ? w.from : w.to,
+              otherPin: end === 'from' ? w.to : w.from,
+              color: w.color || '#3b82f6',
+              targetPin: null,
+              cursor: pt,
+              startClientX: ev.clientX,
+              startClientY: ev.clientY,
+              active: false,
+              moved: false,
+            };
+            return;
+          }
+          if (w && hType === 'corner') {
+            const cornerIndex = Number(handleEl.getAttribute('data-corner-index'));
+            const origPts = this._lastRoutedPoints.get(wireId);
+            if (Array.isArray(origPts) && Number.isInteger(cornerIndex) && cornerIndex >= 1 && cornerIndex <= origPts.length - 2) {
+              this._handleDragging = {
+                type: 'corner',
+                wireId,
+                cornerIndex,
+                origPts: origPts.map((p) => ({ x: p.x, y: p.y })),
+                currentWaypoints: null,
+                startClientX: ev.clientX,
+                startClientY: ev.clientY,
+                active: false,
+                moved: false,
+              };
+            }
+            return;
+          }
+        }
+      }
+
+      // 1. Clicked a component pin or breadboard socket hole (O(1) math hit-test — NEVER blocked by wires!)
       const pinHit = this._resolvePinAtPointer(ev, pt);
       if (pinHit) {
         ev.stopPropagation();
@@ -4431,13 +5196,14 @@ export class VirtualBreadboardStudio {
         return;
       }
 
-      // 4a. Clicked an interior movable orthogonal wire segment handle => select + allow 90-deg sliding!
+      // 4a. Clicked ANY movable orthogonal wire segment handle (interior OR outer/2-point/L-wire!) => select + drag!
       const segHitEl = target?.closest?.('.vbb-wire-seg-hit');
       if (segHitEl && this._routingMode === 'orthogonal') {
         ev.stopPropagation();
         const wireId = segHitEl.getAttribute('data-wire-id');
         const segIndex = Number(segHitEl.getAttribute('data-seg-index'));
         const orient = segHitEl.getAttribute('data-seg-orient');
+        const segKind = segHitEl.getAttribute('data-seg-kind') || 'interior';
         const origPts = wireId ? this._lastRoutedPoints.get(wireId) : null;
 
         if (wireId) {
@@ -4452,14 +5218,15 @@ export class VirtualBreadboardStudio {
           wireId &&
           Array.isArray(origPts) &&
           Number.isInteger(segIndex) &&
-          segIndex > 0 &&
-          segIndex < origPts.length - 2 &&
+          segIndex >= 0 &&
+          segIndex < origPts.length - 1 &&
           (orient === 'h' || orient === 'v')
         ) {
           this._segDragging = {
             wireId,
             segIndex,
             orient,
+            segKind,
             origPts: origPts.map((p) => ({ x: p.x, y: p.y })),
             currentWaypoints: null,
             startClientX: ev.clientX,
@@ -4531,7 +5298,83 @@ export class VirtualBreadboardStudio {
       this._updateNetFocusClasses(true);
     });
 
-    // 4. Right-click: cancel wiring OR delete wire
+    // 4. Double-click: remove bend on corner handle OR insert new bend waypoint on wire body
+    svg.addEventListener('dblclick', (ev) => {
+      if (this._wiring) return;
+      const target = ev.target;
+
+      // 4a. Double-clicking a corner handle removes that interior bend (straightens the wire!)
+      const cornerEl = target?.closest?.('.vbb-handle-corner');
+      if (cornerEl) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const wireId = cornerEl.getAttribute('data-wire-id');
+        const cornerIndex = Number(cornerEl.getAttribute('data-corner-index'));
+        const pts = wireId ? this._lastRoutedPoints.get(wireId) : null;
+        if (!wireId || !Array.isArray(pts) || !Number.isInteger(cornerIndex) || cornerIndex < 1 || cornerIndex > pts.length - 2) {
+          return;
+        }
+        const interior = pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+        interior.splice(cornerIndex - 1, 1);
+        this._pushUndoSnapshot();
+        if (typeof this.circuit.updateWireWaypoints === 'function') {
+          this.circuit.updateWireWaypoints(wireId, interior);
+        } else {
+          const w = this._getWires().find((x) => x.id === wireId);
+          if (w) w.waypoints = interior;
+        }
+        this._selectedWireId = wireId;
+        this._onCircuitMutated('Removed wire bend');
+        return;
+      }
+
+      // 4b. Double-clicking any wire body inserts a new bend waypoint at cursor & selects the wire
+      const wireHitEl = target?.closest?.('.vbb-wire-hit, .vbb-wire-seg-hit');
+      if (wireHitEl) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const wireId = wireHitEl.getAttribute('data-wire-id');
+        if (!wireId) return;
+        const w = this._getWires().find((x) => x.id === wireId);
+        if (!w) return;
+        const p0 = this._getPinPosition(w.from);
+        const p1 = this._getPinPosition(w.to);
+        if (!p0 || !p1) return;
+
+        const pt = this._clientToSvgFast(ev.clientX, ev.clientY);
+        const snapped = {
+          x: Math.round(clamp(pt.x, 6, VIEW_W - 6) / 4) * 4,
+          y: Math.round(clamp(pt.y, 6, VIEW_H - 6) / 4) * 4,
+        };
+        const pts = this._lastRoutedPoints.get(wireId) || [p0, ...(Array.isArray(w.waypoints) ? w.waypoints : []), p1];
+        const segIdx = findClosestSegmentIndex(pts, snapped);
+        const interior = pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+
+        // In orthogonal mode, nudge collinear clicks off-axis by 12px so a crisp bend corner appears immediately
+        if (this._routingMode === 'orthogonal' && segIdx >= 0 && segIdx < pts.length - 1) {
+          const a = pts[segIdx];
+          const b = pts[segIdx + 1];
+          if (Math.abs(a.y - b.y) < 0.5 && Math.abs(snapped.y - a.y) < 4) {
+            snapped.y = snapped.y + 12 <= VIEW_H - 8 ? Math.round((a.y + 12) / 4) * 4 : Math.round((a.y - 12) / 4) * 4;
+          } else if (Math.abs(a.x - b.x) < 0.5 && Math.abs(snapped.x - a.x) < 4) {
+            snapped.x = snapped.x + 12 <= VIEW_W - 8 ? Math.round((a.x + 12) / 4) * 4 : Math.round((a.x - 12) / 4) * 4;
+          }
+        }
+
+        interior.splice(segIdx, 0, snapped);
+        this._pushUndoSnapshot();
+        if (typeof this.circuit.updateWireWaypoints === 'function') {
+          this.circuit.updateWireWaypoints(wireId, interior);
+        } else {
+          w.waypoints = interior;
+        }
+        this._selectedWireId = wireId;
+        if (w.color) this._activeColor = w.color;
+        this._onCircuitMutated('Inserted wire bend');
+      }
+    });
+
+    // 5. Right-click: cancel wiring OR delete wire
     svg.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       if (this._wiring) {
@@ -4564,9 +5407,9 @@ export class VirtualBreadboardStudio {
       this._refreshCachedRects();
     }, { passive: true });
 
-    // Global window pointermove ensures active drag / pan / segment-slide NEVER drops if cursor crosses SVG edge!
+    // Global window pointermove ensures active drag / pan / segment-slide / handle-drag NEVER drops if cursor crosses SVG edge!
     add(window, 'pointermove', (ev) => {
-      if (this._panning || this._dragging || this._segDragging) {
+      if (this._panning || this._dragging || this._segDragging || this._handleDragging) {
         this._pendingDragEv = { clientX: ev.clientX, clientY: ev.clientY };
         this._scheduleDragRaf();
       }
@@ -4589,6 +5432,58 @@ export class VirtualBreadboardStudio {
         this._dom?.svg?.classList.remove('is-panning');
         this._setInteracting(false);
         this._updateNetFocusClasses(true);
+      }
+
+      if (this._handleDragging) {
+        const hd = this._handleDragging;
+        this._handleDragging = null;
+        this._liveWireWaypointsOverride = null;
+        this._dom?.svg?.classList?.remove('is-endpoint-dragging', 'is-corner-dragging');
+        this._setInteracting(false);
+
+        if (hd.type === 'endpoint') {
+          const entry = this._wireDomMap.get(hd.wireId);
+          if (entry?.g) entry.g.style.opacity = '';
+          this._dom?.previewPath?.setAttribute('visibility', 'hidden');
+          this._dom?.activePinRing?.setAttribute('visibility', 'hidden');
+          this._dom?.wiringHint?.classList.remove('is-visible');
+          this._clearStripHighlight();
+          this._hideTooltip();
+
+          if (hd.moved && hd.targetPin && hd.targetPin !== hd.otherPin && hd.targetPin !== hd.origPin) {
+            this._pushUndoSnapshot();
+            if (typeof this.circuit.updateWireEndpoints === 'function') {
+              this.circuit.updateWireEndpoints(hd.wireId, { [hd.end]: hd.targetPin, waypoints: [] });
+            } else {
+              const w = this._getWires().find((x) => x.id === hd.wireId);
+              if (w) {
+                w[hd.end] = hd.targetPin;
+                w.waypoints = [];
+              }
+            }
+            this._selectedWireId = hd.wireId;
+            this._onCircuitMutated(`Re-plugged wire ${hd.end} → ${hd.targetPin}`);
+          } else {
+            this._renderSelectedWireHandles();
+            this._updateNetFocusClasses(true);
+          }
+        } else if (hd.type === 'corner') {
+          if (hd.moved && Array.isArray(hd.currentWaypoints)) {
+            this._pushUndoSnapshot();
+            if (typeof this.circuit.updateWireWaypoints === 'function') {
+              this.circuit.updateWireWaypoints(hd.wireId, hd.currentWaypoints);
+            } else {
+              const w = this._getWires().find((x) => x.id === hd.wireId);
+              if (w) {
+                w.waypoints = hd.currentWaypoints.map((p) => ({ x: p.x, y: p.y }));
+              }
+            }
+            this._onCircuitMutated('Adjusted wire bend');
+          } else {
+            this._updateWireGeometryInPlace();
+            this._updateNetFocusClasses(true);
+          }
+        }
       }
 
       if (this._segDragging) {
@@ -4684,9 +5579,37 @@ export class VirtualBreadboardStudio {
         Boolean(target?.isContentEditable) ||
         Boolean(target?.closest?.('.cm-editor, .monaco-editor, [contenteditable="true"]'));
 
-      if (ev.key === 'Escape' && this._wiring) {
-        this._cancelWiring();
-        return;
+      if (ev.key === 'Escape') {
+        if (this._wiring) {
+          this._cancelWiring();
+          return;
+        }
+        if (this._handleDragging) {
+          const hd = this._handleDragging;
+          this._handleDragging = null;
+          this._liveWireWaypointsOverride = null;
+          const entry = hd.wireId ? this._wireDomMap.get(hd.wireId) : null;
+          if (entry?.g) entry.g.style.opacity = '';
+          this._dom?.svg?.classList?.remove('is-endpoint-dragging', 'is-corner-dragging');
+          this._dom?.previewPath?.setAttribute('visibility', 'hidden');
+          this._dom?.activePinRing?.setAttribute('visibility', 'hidden');
+          this._dom?.wiringHint?.classList.remove('is-visible');
+          this._clearStripHighlight();
+          this._hideTooltip();
+          this._setInteracting(false);
+          this._updateWireGeometryInPlace();
+          this._updateNetFocusClasses(true);
+          return;
+        }
+        if (this._segDragging) {
+          this._segDragging = null;
+          this._liveWireWaypointsOverride = null;
+          this._dom?.svg?.classList?.remove('is-seg-dragging-h', 'is-seg-dragging-v');
+          this._setInteracting(false);
+          this._updateWireGeometryInPlace();
+          this._updateNetFocusClasses(true);
+          return;
+        }
       }
       if (inTextEditor) return;
 
@@ -4695,6 +5618,17 @@ export class VirtualBreadboardStudio {
       const mod = ev.ctrlKey || ev.metaKey;
       const isUndoKey = (key === 'z' || code === 'KeyZ') && !ev.shiftKey;
       const isRedoKey = (key === 'y' || code === 'KeyY') || ((key === 'z' || code === 'KeyZ') && ev.shiftKey);
+
+      // Tinkercad-style number keys 1..8 pick wire color swatch 0..7
+      if (!mod && !ev.altKey && tag !== 'select' && ev.key >= '1' && ev.key <= '8' && this._isWorkbenchVisible()) {
+        const swatchIdx = Number(ev.key) - 1;
+        const sw = this._swatches[swatchIdx];
+        if (sw) {
+          ev.preventDefault();
+          this._setActiveColor(sw.hex);
+          return;
+        }
+      }
 
       if (code === 'Space' && tag !== 'button' && tag !== 'select') {
         this._spaceDown = true;

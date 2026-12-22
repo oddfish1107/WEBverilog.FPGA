@@ -56,11 +56,18 @@ export const VBB_COMPONENT_DIMS = Object.freeze({
 
 function buildBasys3PinOffsets() {
   const map = {};
-  // JA: upper-left edge (2 cols x 6 rows, 15px col x 14px row pitch)
+  // JA: upper-left edge, rotated 180 deg relative to JB/JC on real Basys 3 PCB:
+  //   Row 0 (y=44, TOP):  JA12 (left/outer x=14), JA6 (right/inner x=29) [3V3]
+  //   Row 1 (y=58):       JA11 (left/outer x=14), JA5 (right/inner x=29) [GND]
+  //   Row 2 (y=72):       JA10 (left/outer x=14), JA4 (right/inner x=29)
+  //   Row 3 (y=86):       JA9  (left/outer x=14), JA3 (right/inner x=29)
+  //   Row 4 (y=100):      JA8  (left/outer x=14), JA2 (right/inner x=29)
+  //   Row 5 (y=114, BOT): JA7  (left/outer x=14), JA1 (right/inner x=29) [Pin 1]
   const jaY = [44, 58, 72, 86, 100, 114];
-  for (let r = 0; r < 6; r++) {
-    map[`basys3_ja:JA${r + 1}`] = Object.freeze({ x: 14, y: jaY[r] });
-    map[`basys3_ja:JA${r + 7}`] = Object.freeze({ x: 29, y: jaY[r] });
+  for (let p = 0; p < 6; p++) {
+    const y = jaY[5 - p];
+    map[`basys3_ja:JA${p + 1}`] = Object.freeze({ x: 29, y });
+    map[`basys3_ja:JA${p + 7}`] = Object.freeze({ x: 14, y });
   }
   // JB: upper-right edge (2 cols x 6 rows, outer=1..6, inner=7..12)
   const jbY = [44, 58, 72, 86, 100, 114];
@@ -214,6 +221,7 @@ const BASYS3_PMOD_SPECS = Object.freeze([
     key: 'JA',
     prefix: 'basys3_ja',
     side: 'left',
+    rotated180: true,
     topY: 44,
     outerX: 14,
     innerX: 29,
@@ -223,6 +231,7 @@ const BASYS3_PMOD_SPECS = Object.freeze([
     key: 'JB',
     prefix: 'basys3_jb',
     side: 'right',
+    rotated180: false,
     topY: 44,
     outerX: 454,
     innerX: 439,
@@ -232,6 +241,7 @@ const BASYS3_PMOD_SPECS = Object.freeze([
     key: 'JC',
     prefix: 'basys3_jc',
     side: 'right',
+    rotated180: false,
     topY: 132,
     outerX: 454,
     innerX: 439,
@@ -637,6 +647,7 @@ export function buildUnifiedBasys3BoardSvg(parentLayer, opts = {}) {
 
   for (const spec of BASYS3_PMOD_SPECS) {
     const isLeft = spec.side === 'left';
+    const isRot180 = Boolean(spec.rotated180);
     const boxX = isLeft ? 5 : 430;
     const boxY = spec.topY - 9;
     const boxW = 33;
@@ -660,38 +671,50 @@ export function buildUnifiedBasys3BoardSvg(parentLayer, opts = {}) {
 
     for (let r = 0; r < 6; r++) {
       const py = spec.topY + r * 14;
-      const outerNum = `${spec.key}${r + 1}`;
-      const innerNum = `${spec.key}${r + 7}`;
-      const outerId = `${spec.prefix}:${outerNum}`;
-      const innerId = `${spec.prefix}:${innerNum}`;
-      const kind = r === 4 ? 'gnd' : (r === 5 ? 'v33' : 'io');
+      // On JA (rotated 180 deg on real Basys 3 PCB):
+      //   top-to-bottom rows map to logicalIdx 5..0 (3V3, GND, JA10/4, JA9/3, JA8/2, JA7/1)
+      //   with 1..6 on RIGHT/INNER (x=29) and 7..12 on LEFT/OUTER (x=14).
+      // On JB/JC (right edge): top-to-bottom rows map to logicalIdx 0..5
+      //   with 1..6 on RIGHT/OUTER (x=454) and 7..12 on LEFT/INNER (x=439).
+      const logicalIdx = isRot180 ? (5 - r) : r;
+      const lowPinId = `${spec.prefix}:${spec.key}${logicalIdx + 1}`;
+      const highPinId = `${spec.prefix}:${spec.key}${logicalIdx + 7}`;
+      const lowPinX = isRot180 ? spec.innerX : spec.outerX;
+      const highPinX = isRot180 ? spec.outerX : spec.innerX;
+      const kind = logicalIdx === 4 ? 'gnd' : (logicalIdx === 5 ? 'v33' : 'io');
 
-      createPinSocket(group, outerId, spec.outerX, py, kind, 4.3, pinEls);
-      createPinSocket(group, innerId, spec.innerX, py, kind, 4.3, pinEls);
+      createPinSocket(group, lowPinId, lowPinX, py, kind, 4.3, pinEls);
+      createPinSocket(group, highPinId, highPinX, py, kind, 4.3, pinEls);
 
-      // Live green logic status LEDs for I/O pins (rows 0..3)
-      if (r < 4) {
-        const ledXOuter = isLeft ? 43 : 425;
-        const ledXInner = isLeft ? 50 : 418;
+      // Live green logic status LEDs for I/O pins (logicalIdx 0..3 -> bits 0..3 & 4..7)
+      if (logicalIdx < 4) {
+        const ledXLow = isRot180 ? 50 : (isLeft ? 43 : 425);
+        const ledXHigh = isRot180 ? 43 : (isLeft ? 50 : 418);
 
-        const ledOuter = svgEl('circle', {
-          cx: ledXOuter, cy: py, r: 2.1,
+        const ledLow = svgEl('circle', {
+          cx: ledXLow, cy: py, r: 2.1,
           fill: '#1e293b', stroke: '#0f172a', 'stroke-width': 0.6,
           'pointer-events': 'none',
         });
-        const ledInner = svgEl('circle', {
-          cx: ledXInner, cy: py, r: 2.1,
+        const ledHigh = svgEl('circle', {
+          cx: ledXHigh, cy: py, r: 2.1,
           fill: '#1e293b', stroke: '#0f172a', 'stroke-width': 0.6,
           'pointer-events': 'none',
         });
-        group.append(ledOuter, ledInner);
-        pmodLedEls.set(`${spec.key}:${r}`, ledOuter);
-        pmodLedEls.set(`${spec.key}:${r + 4}`, ledInner);
+        group.append(ledLow, ledHigh);
+        pmodLedEls.set(`${spec.key}:${logicalIdx}`, ledLow);
+        pmodLedEls.set(`${spec.key}:${logicalIdx + 4}`, ledHigh);
       }
 
       // Pin row silkscreen label on inside of header
-      const lblText = r === 4 ? 'GND' : (r === 5 ? '3V3' : `${r + 1}/${r + 7}`);
-      const lblColor = r === 4 ? '#94a3b8' : (r === 5 ? '#fca5a5' : '#bae6fd');
+      // JA reads top-to-bottom: 3V3, GND, 10/4, 9/3, 8/2, 7/1 (left-col / right-col)
+      // JB/JC read top-to-bottom: 1/7, 2/8, 3/9, 4/10, GND, 3V3
+      const lblText = logicalIdx === 4
+        ? 'GND'
+        : (logicalIdx === 5
+          ? '3V3'
+          : (isRot180 ? `${logicalIdx + 7}/${logicalIdx + 1}` : `${logicalIdx + 1}/${logicalIdx + 7}`));
+      const lblColor = logicalIdx === 4 ? '#94a3b8' : (logicalIdx === 5 ? '#fca5a5' : '#bae6fd');
       const lblX = isLeft ? 56 : 412;
       group.appendChild(svgEl('text', {
         x: lblX, y: py + 2.4,
@@ -699,6 +722,23 @@ export function buildUnifiedBasys3BoardSvg(parentLayer, opts = {}) {
         fill: lblColor, 'font-size': 5.8, 'font-weight': 700, 'font-family': MONO_FONT,
         'pointer-events': 'none',
       }, lblText));
+    }
+
+    // Crisp white pin-1 chevron + "1" silkscreen marker right below JA1 (bottom-right)
+    if (isRot180) {
+      const p1x = spec.innerX;
+      const p1TopY = boxY + boxH + 1.2;
+      group.appendChild(svgEl('polygon', {
+        points: `${p1x},${p1TopY} ${p1x - 2.8},${p1TopY + 4.4} ${p1x + 2.8},${p1TopY + 4.4}`,
+        fill: '#f8fafc',
+        'pointer-events': 'none',
+      }));
+      group.appendChild(svgEl('text', {
+        x: p1x + 4.6, y: p1TopY + 4.4,
+        'text-anchor': 'start',
+        fill: '#f8fafc', 'font-size': 5.4, 'font-weight': 800, 'font-family': MONO_FONT,
+        'pointer-events': 'none',
+      }, '1'));
     }
   }
 

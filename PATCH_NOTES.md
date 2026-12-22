@@ -4,6 +4,24 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.11.0 - 2026-12-22 (Sua Dung Chieu Vat Ly Cong Pmod JA Basys 3, Bam Chan Xuyen Day Khong Bi Chan, Tu Dong Chia Mau Day Auto-Color & Keo Sap Xep / Cam Lai Dau Moi Day)
+
+### Tinh nang & Sua loi quan trong
+- **Sua dung chieu vat ly 180 do cua cong Pmod `JA` tren Digilent Basys 3 (`public/js/hardware/breadboard-components-svg.js`, `public/js/hardware/breadboard-engine.js`):**
+  - Xep dung thu tu thuc te tren bo Basys 3: hang tren cung la `3V3` (`JA6` trong / `JA12` ngoai), tiep theo la `GND` (`JA5` / `JA11`), va 4 hang I/O di tu duoi len tren voi **`JA1` o goc duoi cung ben phai (cot trong)** va **`JA7` o goc duoi cung ben trai (cot ngoai)** kem dau tam giac ky hieu chan so `1` va den LED bao tin hieu khop dung tung hang.
+  - Tinh chinh vung tranh cham chan trong `routeAllWiresOrthogonal` de toan bo 21 day preset `Full VoiceBridge` voi chieu `JA` moi dat **0 doan day trung nhau**.
+- **Bam chan noi day xuyen qua cac day cu — khong bao gio bi day khac chan chuot (`public/js/hardware/virtual-breadboard-ui.js`):**
+  - Bo sung hit-test toan hoc O(1) `_hitTestComponentPin` (ban kinh `9px` quanh moi chan Pmod/module va lo Breadboard) duoc uu tien cao nhat truoc moi lop day.
+  - Khi dang bat dau keo day moi (`is-wiring`) hoac keo cam lai dau day, toan bo lop day cu tu dong xuyen chuot (`pointer-events: none`) de ban bam thang vao bat ky chan/lo nao khong bi vuong.
+- **Che do tu dong chia mau day thong minh (`Auto Color: ON` mac dinh + Phim so `1–8`):**
+  - Bo sung `pickSmartWireColor`: tu dong chon **Den (`#1f2937`)** cho chan `GND`/thanh `-`, **Do (`#ef4444`)** cho `5V`/`3V3`/`VDD`/`VCC`/`VIN`/thanh `+`, **Trang** cho `SPK-`, va tu dong xoay vong 8 mau tin hieu noi bat cho tung day tin hieu moi (khong bao gio bi toan mau do 1 mau).
+  - Bo sung nut **`Auto Color: ON/OFF`** (`#vbb-btn-auto-color`) tren thanh cong cu va phim so **`1–8`** doi mau nhanh giong Tinkercad.
+- **Keo di chuyen, uon va cam lai dau MOI soi day (`public/js/hardware/breadboard-engine.js`, `public/js/hardware/virtual-breadboard-ui.js`):**
+  - Cho phep keo moi doan cua **moi soi day** (ke ca day thang 2 diem hay day chu L 3 diem — tu dong tach thanh gap khuc 90 do `Z-jog` muot ma).
+  - Khi bam chon bat ky day nao, hien thi **2 cham tron dau day** (keo tha sang lo Breadboard hoac chan Pmod khac de cam lai day qua `updateWireEndpoints` khong can xoa ve lai) va **cac cham tron khop goc** (keo di chuyen goc uon; **nhap dup len than day** de them khop uon moi; **nhap dup len khop goc** de xoa khop cho thang lai). Tat ca deu luu `Ctrl+Z` / `Ctrl+Y`.
+
+---
+
 ## v2025.10.1 - 2026-12-22 (Va Nhanh: Hoan Tac Ctrl+Z / Ctrl+Y Day Du Ca Vi Tri & Day Noi, Day Luon Di Theo Cong Khi Keo Mach)
 
 ### Sua loi & Cai tien

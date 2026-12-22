@@ -37,6 +37,105 @@ function normalizeWireColor(color) {
   return byId || trimmed;
 }
 
+const SMART_WIRE_BLACK = '#1f2937';
+const SMART_WIRE_RED   = '#ef4444';
+const SMART_WIRE_WHITE = '#e2e8f0';
+
+const SMART_SIGNAL_WIRE_COLORS = Object.freeze([
+  '#eab308', // Yellow
+  '#f97316', // Orange
+  '#22c55e', // Green
+  '#3b82f6', // Blue
+  '#a855f7', // Purple
+  '#06b6d4', // Cyan
+  '#ec4899', // Pink
+  '#e2e8f0', // White
+]);
+
+const SMART_GND_PIN_RE   = /(?:^|:)(?:GND|J[ABC](?:5|11)|(?:top|bot)_neg(?:_\d+)?)$/i;
+const SMART_PWR_PIN_RE   = /(?:^|:)(?:V5|5V|3V3|3\.3V|VIN|VDD|VCC|J[ABC](?:6|12)|(?:top|bot)_pos(?:_\d+)?)$/i;
+const SMART_SPK_NEG_RE   = /(?:^|:)(?:SPK_N|NEG)$/i;
+const SMART_SPK_POS_RE   = /(?:^|:)(?:SPK_P|POS)$/i;
+
+function classifySmartPinRole(pinId) {
+  if (typeof pinId !== 'string') return null;
+  const trimmed = pinId.trim();
+  if (!trimmed) return null;
+  if (SMART_GND_PIN_RE.test(trimmed)) return 'gnd';
+  if (SMART_PWR_PIN_RE.test(trimmed)) return 'pwr';
+  if (SMART_SPK_NEG_RE.test(trimmed)) return 'spk_neg';
+  if (SMART_SPK_POS_RE.test(trimmed)) return 'spk_pos';
+  return null;
+}
+
+/**
+ * Deterministic, electronics-aware auto wire color picker.
+ * Assigns standard power/ground/speaker colors automatically and rotates through a
+ * vibrant non-red/non-black signal palette (least-used & distinct from the last wire)
+ * so manual wiring stays legible.
+ *
+ * @param {string} fromPinId
+ * @param {string} [toPinId='']
+ * @param {Array<{ color?: string }|string>} [existingWires=[]]
+ * @param {Array<{ hex?: string, color?: string }|string>} [palette=BB_WIRE_COLORS]
+ * @returns {string}
+ */
+export function pickSmartWireColor(fromPinId, toPinId = '', existingWires = [], palette = BB_WIRE_COLORS) {
+  const roles = [classifySmartPinRole(fromPinId), classifySmartPinRole(toPinId)];
+
+  if (roles[0] === 'gnd' || roles[1] === 'gnd') return SMART_WIRE_BLACK;
+  if (roles[0] === 'pwr' || roles[1] === 'pwr') return SMART_WIRE_RED;
+  if (roles[0] === 'spk_neg' || roles[1] === 'spk_neg') return SMART_WIRE_WHITE;
+  if (roles[0] === 'spk_pos' || roles[1] === 'spk_pos') return SMART_WIRE_RED;
+
+  let signalPalette = SMART_SIGNAL_WIRE_COLORS;
+  if (Array.isArray(palette) && palette.length > 0 && palette !== BB_WIRE_COLORS) {
+    const custom = [];
+    const seen = new Set();
+    for (let i = 0; i < palette.length; i++) {
+      const entry = palette[i];
+      const raw = typeof entry === 'string' ? entry : (entry?.hex || entry?.color || '');
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const hex = normalizeWireColor(raw);
+      const lower = hex.toLowerCase();
+      if (lower === SMART_WIRE_RED || lower === SMART_WIRE_BLACK || seen.has(lower)) continue;
+      seen.add(lower);
+      custom.push(hex);
+    }
+    if (custom.length > 0) signalPalette = custom;
+  }
+
+  const usageCounts = new Map();
+  let lastColorLower = null;
+
+  if (Array.isArray(existingWires)) {
+    for (let i = 0; i < existingWires.length; i++) {
+      const item = existingWires[i];
+      const raw = typeof item === 'string' ? item : item?.color;
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const lower = normalizeWireColor(raw).toLowerCase();
+      usageCounts.set(lower, (usageCounts.get(lower) || 0) + 1);
+      lastColorLower = lower;
+    }
+  }
+
+  let bestColor = signalPalette[0];
+  let bestCount = Infinity;
+
+  for (let i = 0; i < signalPalette.length; i++) {
+    const candidate = signalPalette[i];
+    const lower = candidate.toLowerCase();
+    if (signalPalette.length > 1 && lower === lastColorLower) continue;
+    const count = usageCounts.get(lower) || 0;
+    if (count < bestCount) {
+      bestCount = count;
+      bestColor = candidate;
+    }
+  }
+
+  return bestColor;
+}
+
 function makePmodComponent(id, header, balls) {
   const topBalls = balls.slice(0, 4);
   const botBalls = balls.slice(4, 8);
@@ -517,7 +616,31 @@ function recordTrack(map, coord, lo, hi, wireId, netId) {
   list.push({ min: minVal, max: maxVal, wireId, netId });
 }
 
-function isPolylineFree(points, occupiedH, occupiedV, wireId, endMargin, coordTol) {
+function isPinKeepoutFree(pinList, isHoriz, coord, lo, hi, wireId, endMargin, coordTol, ownP0, ownP1) {
+  if (!pinList || pinList.length === 0) return true;
+  const minVal = lo < hi ? lo : hi;
+  const maxVal = lo < hi ? hi : lo;
+  if (maxVal - minVal < 1e-6) return true;
+  for (let i = 0; i < pinList.length; i++) {
+    const pin = pinList[i];
+    if (pin.wireId === wireId) continue;
+    if (
+      (ownP0 && pin.x === ownP0.x && pin.y === ownP0.y) ||
+      (ownP1 && pin.x === ownP1.x && pin.y === ownP1.y)
+    ) {
+      continue;
+    }
+    const perpCoord = isHoriz ? pin.y : pin.x;
+    if (Math.abs(perpCoord - coord) > coordTol) continue;
+    const alongCoord = isHoriz ? pin.x : pin.y;
+    if (alongCoord >= minVal - endMargin && alongCoord <= maxVal + endMargin) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isPolylineFree(points, occupiedH, occupiedV, wireId, endMargin, coordTol, pinList = null, ownP0 = null, ownP1 = null) {
   if (!Array.isArray(points) || points.length < 2) return false;
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
@@ -526,8 +649,10 @@ function isPolylineFree(points, occupiedH, occupiedV, wireId, endMargin, coordTo
     if (a.x === b.x && a.y === b.y) continue;
     if (a.y === b.y) {
       if (!isTrackFree(occupiedH, a.y, a.x, b.x, wireId, endMargin, coordTol)) return false;
+      if (pinList && !isPinKeepoutFree(pinList, true, a.y, a.x, b.x, wireId, endMargin, coordTol, ownP0, ownP1)) return false;
     } else {
       if (!isTrackFree(occupiedV, a.x, a.y, b.y, wireId, endMargin, coordTol)) return false;
+      if (pinList && !isPinKeepoutFree(pinList, false, a.x, a.y, b.y, wireId, endMargin, coordTol, ownP0, ownP1)) return false;
     }
   }
   return true;
@@ -650,6 +775,15 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
     };
   });
 
+  // Collect all wire pin endpoints as keepout obstacles so early wires do not route
+  // over/grazing unrouted neighbor pins (e.g. stacked dual-row Pmod JA1..6 vs JA7..12).
+  const pinKeepouts = [];
+  for (let i = 0; i < normalized.length; i++) {
+    const w = normalized[i];
+    pinKeepouts.push({ wireId: w.id, x: w.p0.x, y: w.p0.y });
+    pinKeepouts.push({ wireId: w.id, x: w.p1.x, y: w.p1.y });
+  }
+
   // Pass 1 — Case A: Respect explicit user waypoints first & register their segments
   for (let i = 0; i < normalized.length; i++) {
     const w = normalized[i];
@@ -680,19 +814,38 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
     const minSafeX = Math.min(6, x0, x1);
     const minSafeY = Math.min(6, y0, y1);
 
-    const tryCandidate = (rawPts, tol = coordTol, margin = endMargin) => {
-      const pts = simplifyOrthogonalPoints(rawPts);
-      if (pts.length < 2) return null;
-      return isPolylineFree(pts, occupiedH, occupiedV, wireId, margin, tol) ? pts : null;
+    const isSegClear = (isHoriz, coord, lo, hi, tol, margin, usePins) => {
+      const occ = isHoriz ? occupiedH : occupiedV;
+      if (!isTrackFree(occ, coord, lo, hi, wireId, margin, tol)) return false;
+      if (usePins && !isPinKeepoutFree(pinKeepouts, isHoriz, coord, lo, hi, wireId, margin, tol, p0, p1)) {
+        return false;
+      }
+      return true;
     };
 
-    const buildHorizontalTrunkRoute = (tol = coordTol, margin = endMargin) => {
+    const tryCandidate = (rawPts, tol = coordTol, margin = endMargin, usePins = true) => {
+      const pts = simplifyOrthogonalPoints(rawPts);
+      if (pts.length < 2) return null;
+      return isPolylineFree(
+        pts,
+        occupiedH,
+        occupiedV,
+        wireId,
+        margin,
+        tol,
+        usePins ? pinKeepouts : null,
+        p0,
+        p1
+      ) ? pts : null;
+    };
+
+    const buildHorizontalTrunkRoute = (tol = coordTol, margin = endMargin, usePins = true) => {
       const preferredY = resolvePreferredCorridorY(y0, y1, corridorBands);
       const trunkCandidates = generateTrackCandidates(preferredY, trackStep, 45, minSafeY);
 
       for (let t = 0; t < trunkCandidates.length; t++) {
         const trunkY = trunkCandidates[t];
-        if (!isTrackFree(occupiedH, trunkY, x0, x1, wireId, margin, tol)) continue;
+        if (!isSegClear(true, trunkY, x0, x1, tol, margin, usePins)) continue;
 
         // Clean 2-bend Z-route (no escape stubs needed)
         const directZ = tryCandidate([
@@ -700,11 +853,11 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
           { x: x0, y: trunkY },
           { x: x1, y: trunkY },
           p1,
-        ], tol, margin);
+        ], tol, margin, usePins);
         if (directZ) return directZ;
 
         // Escape stubs on start and/or end vertical drops when stacked pins share X
-        let exitX = isTrackFree(occupiedV, x0, y0, trunkY, wireId, margin, tol) ? x0 : null;
+        let exitX = isSegClear(false, x0, y0, trunkY, tol, margin, usePins) ? x0 : null;
         if (exitX === null) {
           exitX = allocateFreeTrack(occupiedV, x0, y0, trunkY, trackStep, wireId, netId, {
             maxSteps: 30,
@@ -712,11 +865,14 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             coordTol: tol,
             minSafe: minSafeX,
             commit: false,
-            validate: (cx) => isTrackFree(occupiedH, y0, x0, cx, wireId, margin, tol),
+            validate: (cx) => (
+              isSegClear(true, y0, x0, cx, tol, margin, usePins) &&
+              (!usePins || isPinKeepoutFree(pinKeepouts, false, cx, y0, trunkY, wireId, margin, tol, p0, p1))
+            ),
           });
         }
 
-        let entryX = isTrackFree(occupiedV, x1, trunkY, y1, wireId, margin, tol) ? x1 : null;
+        let entryX = isSegClear(false, x1, trunkY, y1, tol, margin, usePins) ? x1 : null;
         if (entryX === null) {
           entryX = allocateFreeTrack(occupiedV, x1, trunkY, y1, trackStep, wireId, netId, {
             maxSteps: 30,
@@ -724,7 +880,10 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             coordTol: tol,
             minSafe: minSafeX,
             commit: false,
-            validate: (cx) => isTrackFree(occupiedH, y1, cx, x1, wireId, margin, tol),
+            validate: (cx) => (
+              isSegClear(true, y1, cx, x1, tol, margin, usePins) &&
+              (!usePins || isPinKeepoutFree(pinKeepouts, false, cx, trunkY, y1, wireId, margin, tol, p0, p1))
+            ),
           });
         }
 
@@ -736,20 +895,20 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             { x: entryX, y: trunkY },
             { x: entryX, y: y1 },
             p1,
-          ], tol, margin);
+          ], tol, margin, usePins);
           if (fanned) return fanned;
         }
       }
       return null;
     };
 
-    const buildVerticalTrunkRoute = (tol = coordTol, margin = endMargin) => {
+    const buildVerticalTrunkRoute = (tol = coordTol, margin = endMargin, usePins = true) => {
       const preferredX = (x0 + x1) / 2;
       const trunkCandidates = generateTrackCandidates(preferredX, trackStep, 45, minSafeX);
 
       for (let t = 0; t < trunkCandidates.length; t++) {
         const trunkX = trunkCandidates[t];
-        if (!isTrackFree(occupiedV, trunkX, y0, y1, wireId, margin, tol)) continue;
+        if (!isSegClear(false, trunkX, y0, y1, tol, margin, usePins)) continue;
 
         // Clean 2-bend Z-route (no escape stubs needed)
         const directZ = tryCandidate([
@@ -757,11 +916,11 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
           { x: trunkX, y: y0 },
           { x: trunkX, y: y1 },
           p1,
-        ], tol, margin);
+        ], tol, margin, usePins);
         if (directZ) return directZ;
 
         // Vertical escape stubs on start and/or end horizontal legs when pins share Y
-        let exitY = isTrackFree(occupiedH, y0, x0, trunkX, wireId, margin, tol) ? y0 : null;
+        let exitY = isSegClear(true, y0, x0, trunkX, tol, margin, usePins) ? y0 : null;
         if (exitY === null) {
           exitY = allocateFreeTrack(occupiedH, y0, x0, trunkX, trackStep, wireId, netId, {
             maxSteps: 30,
@@ -769,11 +928,14 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             coordTol: tol,
             minSafe: minSafeY,
             commit: false,
-            validate: (cy) => isTrackFree(occupiedV, x0, y0, cy, wireId, margin, tol),
+            validate: (cy) => (
+              isSegClear(false, x0, y0, cy, tol, margin, usePins) &&
+              (!usePins || isPinKeepoutFree(pinKeepouts, true, cy, x0, trunkX, wireId, margin, tol, p0, p1))
+            ),
           });
         }
 
-        let entryY = isTrackFree(occupiedH, y1, trunkX, x1, wireId, margin, tol) ? y1 : null;
+        let entryY = isSegClear(true, y1, trunkX, x1, tol, margin, usePins) ? y1 : null;
         if (entryY === null) {
           entryY = allocateFreeTrack(occupiedH, y1, trunkX, x1, trackStep, wireId, netId, {
             maxSteps: 30,
@@ -781,7 +943,10 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             coordTol: tol,
             minSafe: minSafeY,
             commit: false,
-            validate: (cy) => isTrackFree(occupiedV, x1, cy, y1, wireId, margin, tol),
+            validate: (cy) => (
+              isSegClear(false, x1, cy, y1, tol, margin, usePins) &&
+              (!usePins || isPinKeepoutFree(pinKeepouts, true, cy, trunkX, x1, wireId, margin, tol, p0, p1))
+            ),
           });
         }
 
@@ -793,14 +958,14 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
             { x: trunkX, y: entryY },
             { x: x1, y: entryY },
             p1,
-          ], tol, margin);
+          ], tol, margin, usePins);
           if (fanned) return fanned;
         }
       }
       return null;
     };
 
-    const buildDetour7SegRoute = (tol = coordTol, margin = endMargin) => {
+    const buildDetour7SegRoute = (tol = coordTol, margin = endMargin, usePins = true) => {
       const preferredY = resolvePreferredCorridorY(y0, y1, corridorBands);
       const stubY0Candidates = generateTrackCandidates(y0 + stubLen, trackStep, 12, minSafeY);
       const stubY1Candidates = generateTrackCandidates(y1 - stubLen, trackStep, 12, minSafeY);
@@ -810,26 +975,32 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
         const trunkY = trunkYCandidates[t];
         for (let a = 0; a < stubY0Candidates.length; a++) {
           const sy0 = stubY0Candidates[a];
-          if (!isTrackFree(occupiedV, x0, y0, sy0, wireId, margin, tol)) continue;
+          if (!isSegClear(false, x0, y0, sy0, tol, margin, usePins)) continue;
           const exitX = allocateFreeTrack(occupiedV, x0, sy0, trunkY, trackStep, wireId, netId, {
             maxSteps: 30,
             endMargin: margin,
             coordTol: tol,
             minSafe: minSafeX,
             commit: false,
-            validate: (cx) => isTrackFree(occupiedH, sy0, x0, cx, wireId, margin, tol),
+            validate: (cx) => (
+              isSegClear(true, sy0, x0, cx, tol, margin, usePins) &&
+              (!usePins || isPinKeepoutFree(pinKeepouts, false, cx, sy0, trunkY, wireId, margin, tol, p0, p1))
+            ),
           });
           if (exitX === null) continue;
           for (let b = 0; b < stubY1Candidates.length; b++) {
             const sy1 = stubY1Candidates[b];
-            if (!isTrackFree(occupiedV, x1, sy1, y1, wireId, margin, tol)) continue;
+            if (!isSegClear(false, x1, sy1, y1, tol, margin, usePins)) continue;
             const entryX = allocateFreeTrack(occupiedV, x1, trunkY, sy1, trackStep, wireId, netId, {
               maxSteps: 30,
               endMargin: margin,
               coordTol: tol,
               minSafe: minSafeX,
               commit: false,
-              validate: (cx) => isTrackFree(occupiedH, sy1, cx, x1, wireId, margin, tol),
+              validate: (cx) => (
+                isSegClear(true, sy1, cx, x1, tol, margin, usePins) &&
+                (!usePins || isPinKeepoutFree(pinKeepouts, false, cx, trunkY, sy1, wireId, margin, tol, p0, p1))
+              ),
             });
             if (entryX === null) continue;
             const pts = tryCandidate([
@@ -841,7 +1012,7 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
               { x: entryX, y: sy1 },
               { x: x1, y: sy1 },
               p1,
-            ], tol, margin);
+            ], tol, margin, usePins);
             if (pts) return pts;
           }
         }
@@ -881,9 +1052,11 @@ export function routeAllWiresOrthogonal(wireSpecs, options = {}) {
 
     // 4. Tight-tolerance zero-overlap pass (guarantees zero collinear overlap even if grid is cramped)
     if (!chosen) {
-      chosen = buildHorizontalTrunkRoute(0.5, 0)
-        || buildVerticalTrunkRoute(0.5, 0)
-        || buildDetour7SegRoute(0.5, 0);
+      chosen = buildHorizontalTrunkRoute(coordTol, 0, false)
+        || buildVerticalTrunkRoute(coordTol, 0, false)
+        || buildHorizontalTrunkRoute(0.5, 0, false)
+        || buildVerticalTrunkRoute(0.5, 0, false)
+        || buildDetour7SegRoute(0.5, 0, false);
     }
 
     // 5. Absolute fallback
@@ -1463,6 +1636,35 @@ export class BreadboardCircuit {
           .filter((pt) => pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.y)))
           .map((pt) => ({ x: Math.round(Number(pt.x)), y: Math.round(Number(pt.y)) }))
       : [];
+    return true;
+  }
+
+  /**
+   * Re-plugs one or both endpoints of an existing wire by ID (preserving its ID and color).
+   * Rejects self-loops without mutating the wire.
+   * @param {string} id
+   * @param {{ from?: string, to?: string, waypoints?: Array<{ x: number, y: number }>|null }} [updates]
+   * @returns {boolean}
+   */
+  updateWireEndpoints(id, { from, to, waypoints } = {}) {
+    const wire = this.wires.find((w) => w.id === id);
+    if (!wire) return false;
+
+    const nextFrom = (typeof from === 'string' && from.trim()) ? from.trim() : wire.from;
+    const nextTo = (typeof to === 'string' && to.trim()) ? to.trim() : wire.to;
+    if (nextFrom === nextTo) return false;
+
+    wire.from = nextFrom;
+    wire.to = nextTo;
+
+    if (Array.isArray(waypoints)) {
+      wire.waypoints = waypoints
+        .filter((pt) => pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.y)))
+        .map((pt) => ({ x: Math.round(Number(pt.x)), y: Math.round(Number(pt.y)) }));
+    } else if (waypoints === null) {
+      wire.waypoints = [];
+    }
+
     return true;
   }
 

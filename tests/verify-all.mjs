@@ -1419,6 +1419,60 @@ await test('21. Patch v2025.10.0 (Multi-Core Web Worker, Zero-Overlap Wire Route
   assert.equal(board._interactionBusy, false);
 });
 
+// 22. v2025.11.0 Authentic Basys 3 JA 180-Deg Pinout, Pin-Priority Click-Through, Smart Auto-Color & Wire Re-Plug/Handles
+await test('22. Patch v2025.11.0 (Authentic JA Pinout, Smart Auto-Color, Wire Re-Plug & Pin-Priority Hit-Test)', async () => {
+  const { BreadboardCircuit, pickSmartWireColor } = await import('../public/js/hardware/breadboard-engine.js');
+  const { VBB_COMPONENT_PIN_OFFSETS } = await import('../public/js/hardware/breadboard-components-svg.js');
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+
+  // 22a. Authentic physical Digilent Basys 3 JA pinout (1 bottom-right, 7 bottom-left, GND/3V3 top)
+  const b3 = VBB_COMPONENT_PIN_OFFSETS.basys3_board;
+  assert.deepEqual(b3['basys3_ja:JA1'], { x: 29, y: 114 }, 'JA1 must be bottom-right/inner');
+  assert.deepEqual(b3['basys3_ja:JA7'], { x: 14, y: 114 }, 'JA7 must be bottom-left/outer');
+  assert.deepEqual(b3['basys3_ja:JA5'], { x: 29, y: 58 }, 'JA5 GND must be second row from top');
+  assert.deepEqual(b3['basys3_ja:JA6'], { x: 29, y: 44 }, 'JA6 3V3 must be top-right/inner');
+  assert.deepEqual(b3['basys3_ja:JA12'], { x: 14, y: 44 }, 'JA12 3V3 must be top-left/outer');
+  assert.ok(b3['basys3_ja:JA1'].y > b3['basys3_ja:JA4'].y && b3['basys3_ja:JA4'].y > b3['basys3_ja:JA6'].y);
+
+  // 22b. Smart Auto-Color picker (GND -> Black, Power -> Red, Signals -> distinct vibrant colors)
+  assert.equal(pickSmartWireColor('basys3_ja:JA5', 'bb:c10_a', []), '#1f2937');
+  assert.equal(pickSmartWireColor('psu_5v:V5', 'bb:bot_pos_1', []), '#ef4444');
+  assert.equal(pickSmartWireColor('basys3_ja:JA6', 'inmp441:VDD', []), '#ef4444');
+  assert.equal(pickSmartWireColor('max98357a:SPK_N', 'speaker_8ohm:NEG', []), '#e2e8f0');
+  const sigColors = [];
+  const fakeWires = [];
+  for (let i = 0; i < 6; i++) {
+    const col = pickSmartWireColor(`basys3_ja:JA${(i % 4) + 1}`, `bb:c${10 + i}_a`, fakeWires);
+    sigColors.push(col);
+    fakeWires.push({ id: `w${i}`, color: col });
+  }
+  assert.equal(new Set(sigColors).size, 6, `Expected 6 distinct signal wire colors, got ${sigColors.join(', ')}`);
+  assert.equal(sigColors.includes('#ef4444'), false, 'Signal auto-color must reserve Red for power');
+  assert.equal(sigColors.includes('#1f2937'), false, 'Signal auto-color must reserve Black for GND');
+
+  // 22c. updateWireEndpoints re-plugging + self-loop protection
+  const c = new BreadboardCircuit();
+  const w = c.addWire({ id: 'w_test', from: 'basys3_ja:JA1', to: 'bb:c10_a', color: '#eab308' });
+  assert.equal(c.updateWireEndpoints(w.id, { to: 'bb:c22_b', waypoints: null }), true);
+  assert.equal(c.wires[0].to, 'bb:c22_b');
+  assert.equal(c.updateWireEndpoints(w.id, { to: 'basys3_ja:JA1' }), false, 'Self-loop re-plug must be rejected');
+  assert.equal(c.wires[0].to, 'bb:c22_b', 'Rejected self-loop must not mutate wire');
+
+  // 22d. VirtualBreadboardStudio Auto-Color default ON & O(1) pin proximity hit-test
+  const studio = new VirtualBreadboardStudio(null);
+  assert.equal(studio._autoColor, true, 'Auto-Color must be enabled by default');
+  const ja1Pos = studio.getHoleCoords('basys3_ja:JA1');
+  assert.equal(studio._hitTestComponentPin(ja1Pos.x + 3, ja1Pos.y - 3, 9), 'basys3_ja:JA1');
+  const wGnd = studio.connectEndpoints('basys3_ja:JA5', 'bb:bot_neg_1');
+  const wPwr = studio.connectEndpoints('psu_5v:V5', 'bb:bot_pos_1');
+  const wSig1 = studio.connectEndpoints('basys3_ja:JA1', 'bb:c10_a');
+  const wSig2 = studio.connectEndpoints('basys3_ja:JA2', 'bb:c11_a');
+  assert.equal(wGnd.color, '#1f2937');
+  assert.equal(wPwr.color, '#ef4444');
+  assert.notEqual(wSig1.color, wSig2.color, 'Consecutive manual signal wires must get distinct colors');
+  studio.destroy();
+});
+
 console.log('============================================================================');
 console.log(`  TOTAL: ${passed} PASSED, ${failed} FAILED`);
 console.log('============================================================================');
