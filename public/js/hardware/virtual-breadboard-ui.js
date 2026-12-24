@@ -206,9 +206,10 @@ const FALLBACK_WIRE_SWATCHES = [
 ];
 
 const PRESET_OPTIONS = [
-  { id: 'empty',            label: 'Empty — Self Wire' },
-  { id: 'audio_duplex_ja',  label: 'Audio Song Công (JA)' },
-  { id: 'voicebridge_full', label: 'Full VoiceBridge (JA + JB LCD)' },
+  { id: 'empty',                 label: 'Empty — Self Wire' },
+  { id: 'audio_duplex_ja',       label: 'Audio Song Công (JA)' },
+  { id: 'voicebridge_full',      label: 'Full VoiceBridge (JA + JB LCD)' },
+  { id: 'ducduy_voicebridge_v1', label: 'DucDuy VoiceBridge V1 (JA + JB LCD + 5V)' },
 ];
 
 const MIC_SOURCE_OPTIONS = [

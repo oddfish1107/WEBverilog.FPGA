@@ -4,6 +4,21 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.13.0 - 2026-12-24 (Du An Mau #15 ducduyhsme VoiceBridge V1: 12 Module RTL, So Do Breadboard 21 Day 0-Overlap & Tong Hop Yosys)
+
+### Tinh nang moi
+- **Bo sung Example Project #15 `ducduy_voicebridge_v1` (`public/js/examples/demo-projects.js`):**
+  - Tich hop tron bo du an phan cung **ducduyhsme VoiceBridge V1** cho bo **Digilent Basys 3** gom **14 tep nguon** (`12` module Verilog RTL tong hop duoc voi top-level `voicebridge_top`, `1` tep rang buoc chan vat ly `XDC`, va `1` testbench tu kiem tra `tb_voicebridge_top`).
+  - Lien ket tu dong voi preset dau day Breadboard **`ducduy_voicebridge_v1`** de mo du an la co san ca ma RTL lan phan cung ao dong bo.
+- **Bo sung Preset Breadboard 21 day `ducduy_voicebridge_v1` chuan phan cung (`public/js/hardware/breadboard-engine.js`, `public/js/hardware/virtual-breadboard-ui.js`):**
+  - Cam san **`INMP441`** tai cot `14` va **`MAX98357A`** tai cot `36` tren Breadboard cung loa 8 Ohm, nguon 5V ngoai + Common GND, va man hinh **LCD1602 I2C**.
+  - Dat **0 loi ERC**, **0 ngan mach**, tat ca ngoai vi (`INMP441`, `MAX98357A`, `Loa 8 Ohm`, `LCD1602 I2C`) san sang hoat dong, va **0 doan day trung nhau** qua bo dinh tuyen vuong goc `routeAllWiresOrthogonal`.
+- **Mo rong bo kiem thu tu dong (`tests/verify-all.mjs`):**
+  - Cap nhat kiem tra tong so du an mau `DEMO_PROJECTS.length === 15` trong Test #18 va tu dong chay mo phong hanh vi `tb_voicebridge_top` trong Test #3.
+  - Bo sung **Test #25** kiem chung day du cau truc 14 tep cua Demo #15, preset Breadboard 21 day (`INMP441 @ col 14`, `MAX98357A @ col 36`, ERC sach), bo dinh tuyen 0-overlap, va tong hop Yosys Artix-7 tao `simJson` chua module `voicebridge_top`.
+
+---
+
 ## v2025.12.0 - 2026-12-22 (VoiceBridge Live Translator EN <-> VI Truc Tiep Tren Web + Driver Verilog I2C LCD1602 Cho Example #14)
 
 ### Tinh nang moi

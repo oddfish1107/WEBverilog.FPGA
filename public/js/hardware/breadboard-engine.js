@@ -1246,6 +1246,41 @@ const LCD1602_JB_WIRES = [
   { id: 'w_lcd_vcc', from: 'basys3_jb:JB6', to: 'lcd1602_i2c:VCC', color: '#f97316' },
 ];
 
+// Exact 21-wire layout & color coding matching ducduyhsme/Voicebridge-Project (SO_DO_DAU_DAY.html & voicebridge_basys3.xdc)
+// Red (#ef4444) = +5V, Orange (#f97316) = +3.3V, Dark/Black (#1f2937) = GND; JA12 & MAX98357A GAIN left floating.
+const DUCDUY_VOICEBRIDGE_V1_WIRES = [
+  // 1. INMP441 I2S Mic mounted @ c14e (row e = SCK/WS/LR, row f = VDD/GND/SD) — 6 wires on Pmod JA top row
+  { id: 'w_mic_sck',       from: 'basys3_ja:JA1',    to: 'bb:c14_b',         color: '#eab308' }, // J1  - Yellow (SCK 3.125 MHz)
+  { id: 'w_mic_ws',        from: 'basys3_ja:JA2',    to: 'bb:c15_b',         color: '#06b6d4' }, // L2  - Cyan   (WS 48.828 kHz)
+  { id: 'w_mic_sd',        from: 'basys3_ja:JA3',    to: 'bb:c16_i',         color: '#22c55e' }, // J2  - Green  (SD mic data)
+  { id: 'w_mic_lr',        from: 'basys3_ja:JA4',    to: 'bb:c16_b',         color: '#a855f7' }, // G2  - Purple (L/R channel via SW0)
+  { id: 'w_mic_gnd',       from: 'basys3_ja:JA5',    to: 'bb:c15_i',         color: '#1f2937' }, // GND - Black
+  { id: 'w_mic_vdd',       from: 'basys3_ja:JA6',    to: 'bb:c14_i',         color: '#f97316' }, // 3.3V - Orange (never 5V)
+
+  // 2. MAX98357A I2S Amp mounted @ c36f (LRC=36, BCLK=37, DIN=38, GAIN=39 floating, SD=40, GND=41, VIN=42) — 4 signal wires on Pmod JA bottom row
+  { id: 'w_amp_bclk',      from: 'basys3_ja:JA7',    to: 'bb:c37_h',         color: '#eab308' }, // H1  - Yellow (BCLK shared w/ SCK)
+  { id: 'w_amp_lrc',       from: 'basys3_ja:JA8',    to: 'bb:c36_h',         color: '#06b6d4' }, // K2  - Cyan   (LRC shared w/ WS)
+  { id: 'w_amp_din',       from: 'basys3_ja:JA9',    to: 'bb:c38_h',         color: '#3b82f6' }, // H2  - Blue   (DIN audio data)
+  { id: 'w_amp_sd',        from: 'basys3_ja:JA10',   to: 'bb:c40_h',         color: '#ec4899' }, // G3  - Pink   (SD amp enable)
+
+  // 3. Common GND rail (JA11 + MAX98357A GND + 5V PSU GND) & dedicated +5V rail (MAX98357A VIN only; JA12 floating) — 5 power/GND wires
+  { id: 'w_ja_common_gnd', from: 'basys3_ja:JA11',   to: 'bb:bot_neg_5',     color: '#1f2937' }, // Common GND from Basys 3 JA11
+  { id: 'w_psu_v5',        from: 'psu_5v:V5',        to: 'bb:bot_pos_46',    color: '#ef4444' }, // +5V from Lab PSU to dedicated +5V rail
+  { id: 'w_psu_gnd',       from: 'psu_5v:GND',       to: 'bb:bot_neg_46',    color: '#1f2937' }, // GND from Lab PSU to Common GND rail
+  { id: 'w_amp_vin',       from: 'bb:c42_j',         to: 'bb:bot_pos_35',    color: '#ef4444' }, // MAX98357A VIN -> +5V rail
+  { id: 'w_amp_gnd',       from: 'bb:c41_j',         to: 'bb:bot_neg_34',    color: '#1f2937' }, // MAX98357A GND -> Common GND rail
+
+  // 4. 8-Ohm Speaker BTL outputs (direct Class-D bridge-tied load, never tie to GND) — 2 wires
+  { id: 'w_spk_pos',       from: 'max98357a:SPK_P',  to: 'speaker_8ohm:POS', color: '#fb7185' }, // Rose (SPK+)
+  { id: 'w_spk_neg',       from: 'max98357a:SPK_N',  to: 'speaker_8ohm:NEG', color: '#14b8a6' }, // Teal (SPK-)
+
+  // 5. LCD1602 3.3V I2C (PCF8574 auto-detect 0x27 / 0x3F) on Pmod JB top row — 4 wires
+  { id: 'w_lcd_scl',       from: 'basys3_jb:JB1',    to: 'lcd1602_i2c:SCL',  color: '#f59e0b' }, // A14 - Amber   (I2C SCL)
+  { id: 'w_lcd_sda',       from: 'basys3_jb:JB2',    to: 'lcd1602_i2c:SDA',  color: '#10b981' }, // A16 - Emerald (I2C SDA)
+  { id: 'w_lcd_gnd',       from: 'basys3_jb:JB5',    to: 'lcd1602_i2c:GND',  color: '#1f2937' }, // GND - Black
+  { id: 'w_lcd_vcc',       from: 'basys3_jb:JB6',    to: 'lcd1602_i2c:VCC',  color: '#f97316' }, // 3.3V - Orange
+];
+
 function cloneWires(list) {
   return list.map((w) => ({
     id: w.id,
@@ -1269,10 +1304,10 @@ function cloneMounts(mountsObj) {
 
 /**
  * Returns a fresh preset circuit definition.
- * Supported IDs: 'empty' | 'audio_duplex_ja' | 'voicebridge_full'
+ * Supported IDs: 'empty' | 'audio_duplex_ja' | 'voicebridge_full' | 'ducduy_voicebridge_v1'
  *
  * @param {string} presetId
- * @returns {{ id: string, label: string, mounts: Record<string, {col: number, row: string}>, wires: Array<object>, psuEnabled: boolean }}
+ * @returns {{ id: string, label: string, mounts: Record<string, {col: number, row: string}>, wires: Array<object>, psuEnabled: boolean, lcdBacklightJumper?: boolean, lcdContrast?: number, routingMode?: string }}
  */
 export function getBreadboardPreset(presetId) {
   switch (presetId) {
@@ -1299,6 +1334,17 @@ export function getBreadboardPreset(presetId) {
         psuEnabled: true,
         mounts: cloneMounts(AUDIO_DUPLEX_MOUNTS),
         wires: cloneWires([...AUDIO_DUPLEX_JA_WIRES, ...LCD1602_JB_WIRES]),
+      };
+    case 'ducduy_voicebridge_v1':
+      return {
+        id: 'ducduy_voicebridge_v1',
+        label: 'DucDuy VoiceBridge V1 (JA + JB LCD + 5V)',
+        psuEnabled: true,
+        lcdBacklightJumper: true,
+        lcdContrast: 0.8,
+        routingMode: 'orthogonal',
+        mounts: cloneMounts(AUDIO_DUPLEX_MOUNTS),
+        wires: cloneWires(DUCDUY_VOICEBRIDGE_V1_WIRES),
       };
     default:
       return {
@@ -1692,6 +1738,15 @@ export class BreadboardCircuit {
     this.wires = [];
     this.mounts = {};
     this.psuEnabled = Boolean(preset.psuEnabled);
+    if (preset.lcdBacklightJumper !== undefined) {
+      this.lcdBacklightJumper = Boolean(preset.lcdBacklightJumper);
+    }
+    if (preset.lcdContrast !== undefined) {
+      this.lcdContrast = clamp01(preset.lcdContrast, 0.8);
+    }
+    if (preset.routingMode === 'free' || preset.routingMode === 'orthogonal') {
+      this.routingMode = preset.routingMode;
+    }
     if (preset.mounts && typeof preset.mounts === 'object') {
       for (const [compId, spec] of Object.entries(preset.mounts)) {
         this.mountComponent(compId, spec);

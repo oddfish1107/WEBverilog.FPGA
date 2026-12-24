@@ -140,7 +140,7 @@ for (const demo of DEMO_PROJECTS) {
     assert.ok(res.waveform?.signals?.length >= 10, 'Expected >=10 waveform signals');
     const hasFail = (res.consoleOutput || []).some((line) => /\bFAIL\b/.test(line));
     assert.equal(hasFail, false, `Testbench reported FAIL:\n${res.consoleOutput.join('\n')}`);
-    const hasAllPass = (res.consoleOutput || []).some((line) => /ALL.*PASSED/.test(line));
+    const hasAllPass = (res.consoleOutput || []).some((line) => /ALL.*PASSED|\bPASS:\s+tb_voicebridge_top\b/.test(line));
     assert.equal(hasAllPass, true, `Missing ALL PASSED banner:\n${res.consoleOutput.join('\n')}`);
 
     // Verify VCD round-trip
@@ -983,8 +983,8 @@ await test('18. Dot 4 Grand Finale (Full Tcl Engine, wave_gen + VoiceBridge 2026
   }
   assert.equal(loopCaught, true, 'Infinite Tcl while loop must be caught cleanly by watchdog');
 
-  // 18b. Demos including #11..#14 (all synthesize with 0 DRC errors!)
-  assert.equal(DEMO_PROJECTS.length, 14, 'Expected 14 bundled demos including Full-Wired VoiceBridge Audio + LCD Lab');
+  // 18b. Demos including #11..#15 (all synthesize with 0 DRC errors!)
+  assert.equal(DEMO_PROJECTS.length, 15, 'Expected 15 bundled demos including ducduyhsme VoiceBridge V1');
   for (const demoId of ['vivado_wave_gen_basys3', 'voicebridge_v1_starter']) {
     const demo = DEMO_PROJECTS.find((p) => p.id === demoId);
     assert.ok(demo, `Missing demo ${demoId}`);
@@ -1621,6 +1621,92 @@ await test('24. Patch v2025.12.0 (VoiceBridge EN-VI Translator, Hardware-Gated I
     'EN<->VI Ready!',
     `Expected real Verilog JB1/JB2 I2C driver to write Row 1 "EN<->VI Ready!", got "${fpgaLcdTel.lcdLines[1]}"`
   );
+});
+
+// 25. v2025.13.0 Demo #15 ducduyhsme VoiceBridge V1 (12 RTL Modules, 21-Wire Preset, 0-Overlap Router & Yosys Synth)
+await test('25. Patch v2025.13.0 (Demo #15 ducduyhsme VoiceBridge V1: 12 RTL Modules, 21-Wire Preset, 0-Overlap Router & Yosys Synth)', async () => {
+  const { BreadboardCircuit, routeAllWiresOrthogonal } = await import('../public/js/hardware/breadboard-engine.js');
+  const { VirtualBreadboardStudio } = await import('../public/js/hardware/virtual-breadboard-ui.js');
+
+  // 25a. Demo #15 catalog metadata & 14 bundled source files (12 verilog + 1 xdc + 1 sim)
+  assert.equal(DEMO_PROJECTS.length, 15, 'Expected 15 bundled demos in DEMO_PROJECTS');
+  const demo15 = DEMO_PROJECTS.find((p) => p.id === 'ducduy_voicebridge_v1');
+  assert.ok(demo15, 'Expected Demo #15 ducduy_voicebridge_v1 in DEMO_PROJECTS');
+  assert.equal(demo15.topModule, 'voicebridge_top');
+  assert.equal(demo15.simTop, 'tb_voicebridge_top');
+  assert.equal(demo15.breadboardPreset, 'ducduy_voicebridge_v1');
+  assert.equal(demo15.files.length, 14, `Expected 14 files in Demo #15, got ${demo15.files.length}`);
+  assert.equal(demo15.files.filter((f) => f.type === 'verilog').length, 12, 'Expected 12 Verilog RTL modules in Demo #15');
+  assert.equal(demo15.files.filter((f) => f.type === 'xdc').length, 1, 'Expected 1 XDC constraint file in Demo #15');
+  assert.equal(demo15.files.filter((f) => f.type === 'sim').length, 1, 'Expected 1 simulation testbench in Demo #15');
+
+  // 25b. BreadboardCircuit preset 'ducduy_voicebridge_v1': 21 wires, ERC clean, all devices OK, mounts @ col 14 & 36
+  const circuit15 = new BreadboardCircuit();
+  circuit15.loadPreset('ducduy_voicebridge_v1');
+  assert.equal(circuit15.wires.length, 21, `Expected 21 wires in ducduy_voicebridge_v1 preset, got ${circuit15.wires.length}`);
+  const sol15 = circuit15.solve();
+  assert.equal(sol15.ok, true, `ducduy_voicebridge_v1 ERC errors: ${JSON.stringify(sol15.errors)}`);
+  assert.equal(sol15.hasShortCircuit, false, 'ducduy_voicebridge_v1 must have no short circuits');
+  assert.equal(sol15.devices.inmp441.ok, true, 'INMP441 must be OK on ducduy_voicebridge_v1');
+  assert.equal(sol15.devices.max98357a.ok, true, 'MAX98357A must be OK on ducduy_voicebridge_v1');
+  assert.equal(sol15.devices.max98357a.speakerOk, true, '8-Ohm Speaker must be OK on ducduy_voicebridge_v1');
+  assert.equal(sol15.devices.lcd1602.ok, true, 'LCD1602 I2C must be OK on ducduy_voicebridge_v1');
+  assert.equal(sol15.mounts.inmp441?.col, 14, `Expected INMP441 mounted at col 14, got ${sol15.mounts.inmp441?.col}`);
+  assert.equal(sol15.mounts.max98357a?.col, 36, `Expected MAX98357A mounted at col 36, got ${sol15.mounts.max98357a?.col}`);
+
+  // 25c. 0-Overlap Orthogonal PCB Router check across all 21 wires of ducduy_voicebridge_v1
+  const studio15 = new VirtualBreadboardStudio(null);
+  studio15.applyPreset('ducduy_voicebridge_v1');
+  const studioSol15 = studio15.circuit.solve();
+  const specs15 = studio15.circuit.wires.map((w) => {
+    const p0 = studio15.getHoleCoords(w.from);
+    const p1 = studio15.getHoleCoords(w.to);
+    assert.ok(p0 && p1, `Expected valid coordinates for wire ${w.id} (${w.from} -> ${w.to})`);
+    return {
+      id: w.id,
+      from: w.from,
+      to: w.to,
+      p0,
+      p1,
+      waypoints: [],
+      color: w.color,
+      netId: studioSol15.wireNetIds[w.id] || '',
+    };
+  });
+  const routed15 = routeAllWiresOrthogonal(specs15, { trackStep: 8 });
+  assert.equal(routed15.length, 21, 'Expected 21 routed wires for ducduy_voicebridge_v1');
+  let overlaps15 = 0;
+  for (let i = 0; i < routed15.length; i++) {
+    for (let j = i + 1; j < routed15.length; j++) {
+      for (const s1 of routed15[i].segments) {
+        for (const s2 of routed15[j].segments) {
+          if (s1.orientation !== s2.orientation) continue;
+          if (s1.orientation === 'h' && Math.abs(s1.y1 - s2.y1) < 1e-3) {
+            const lo = Math.max(Math.min(s1.x1, s1.x2), Math.min(s2.x1, s2.x2));
+            const hi = Math.min(Math.max(s1.x1, s1.x2), Math.max(s2.x1, s2.x2));
+            if (hi - lo > 1) overlaps15++;
+          } else if (s1.orientation === 'v' && Math.abs(s1.x1 - s2.x1) < 1e-3) {
+            const lo = Math.max(Math.min(s1.y1, s1.y2), Math.min(s2.y1, s2.y2));
+            const hi = Math.min(Math.max(s1.y1, s1.y2), Math.max(s2.y1, s2.y2));
+            if (hi - lo > 1) overlaps15++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(overlaps15, 0, `Expected 0 collinear wire overlaps across all 21 ducduy_voicebridge_v1 wires, found ${overlaps15}`);
+  studio15.destroy();
+
+  // 25d. Yosys Artix-7 Synthesis with simJson containing top module voicebridge_top
+  const xdc15 = demo15.files.find((f) => f.type === 'xdc')?.content || '';
+  const synth15 = await runFullSynthesis(demo15.files, xdc15, {
+    topModule: demo15.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+    wantSimJson: true,
+  });
+  assert.equal(synth15.ok, true, `Demo #15 Yosys synthesis failed: ${JSON.stringify(synth15.messages || synth15.error || '')}`);
+  assert.ok(synth15.simJson?.modules?.voicebridge_top, 'Expected synth15.simJson to contain module voicebridge_top');
 });
 
 console.log('============================================================================');
