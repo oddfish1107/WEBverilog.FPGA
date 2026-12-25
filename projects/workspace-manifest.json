@@ -1,24 +1,8 @@
 {
   "schemaVersion": "2025.2",
   "storageDir": "projects",
-  "updatedAt": "2026-12-25T05:57:31.657Z",
+  "updatedAt": "2026-12-25T09:21:23.370Z",
   "projects": [
-    {
-      "id": "voicebridge_basys3_real_copy_3",
-      "name": "voicebridge_basys3_real_copy",
-      "title": "voicebridge_basys3_real_copy",
-      "description": "Verbatim Verilog RTL, Basys 3 XDC constraints, and integration testbench from the verified real-hardware VoiceBridge Project (12 RTL modules, full 8192-sample BRAM FIFO ADDR_W=13, 2 Mbaud UART, I2C PCF8574 LCD1602 auto-detect 0x27/0x3F, 7-seg state/latency, dual VU meters) pre-wired on the 21-wire Breadboard.",
-      "topModule": "voicebridge_top",
-      "simTop": "tb_voicebridge_top",
-      "part": "xc7a35tcpg236-1",
-      "boardName": "Digilent Basys 3",
-      "boardPart": "digilentinc.com:basys3:part0:1.2",
-      "projectType": "rtl",
-      "createdAt": "2026-12-25T05:57:31.606Z",
-      "updatedAt": "2026-12-25T05:57:31.606Z",
-      "fileCount": 14,
-      "locationPath": "projects/voicebridge_basys3_real_copy_3/voicebridge_basys3_real_copy.xpr"
-    },
     {
       "id": "voicebridge_basys3_real_copy_2",
       "name": "voicebridge_basys3_real_copy",
@@ -30,8 +14,8 @@
       "boardName": "Digilent Basys 3",
       "boardPart": "digilentinc.com:basys3:part0:1.2",
       "projectType": "rtl",
-      "createdAt": "2026-12-25T05:48:47.136Z",
-      "updatedAt": "2026-12-25T05:48:47.136Z",
+      "createdAt": "2026-12-25T06:41:47.456Z",
+      "updatedAt": "2026-12-25T06:41:47.456Z",
       "fileCount": 14,
       "locationPath": "projects/voicebridge_basys3_real_copy_2/voicebridge_basys3_real_copy.xpr"
     },
@@ -46,58 +30,10 @@
       "boardName": "Digilent Basys 3",
       "boardPart": "digilentinc.com:basys3:part0:1.2",
       "projectType": "rtl",
-      "createdAt": "2026-12-25T05:33:50.331Z",
-      "updatedAt": "2026-12-25T05:33:50.331Z",
+      "createdAt": "2026-12-25T06:02:57.847Z",
+      "updatedAt": "2026-12-25T06:02:57.847Z",
       "fileCount": 14,
       "locationPath": "projects/voicebridge_basys3_real_copy/voicebridge_basys3_real_copy.xpr"
-    },
-    {
-      "id": "ducduy_voicebridge_v1_copy_3",
-      "name": "ducduy_voicebridge_v1_copy",
-      "title": "ducduy_voicebridge_v1_copy",
-      "description": "Full 12-module VoiceBridge V1 Verilog system for Digilent Basys 3 (voicebridge_top, i2s_master, audio_player, audio_uart_streamer, uart_rx, uart_rx_demux, uart_tx, lcd1602_i2c, i2c_master, seven_seg_ctrl, vu_meter, debounce) with Basys 3 XDC constraints, tb_voicebridge_top full-system testbench, and auto-loaded 21-wire Breadboard layout (ducduy_voicebridge_v1).",
-      "topModule": "voicebridge_top",
-      "simTop": "tb_voicebridge_top",
-      "part": "xc7a35tcpg236-1",
-      "boardName": "Digilent Basys 3",
-      "boardPart": "digilentinc.com:basys3:part0:1.2",
-      "projectType": "rtl",
-      "createdAt": "2026-12-25T04:38:33.704Z",
-      "updatedAt": "2026-12-25T04:38:33.704Z",
-      "fileCount": 14,
-      "locationPath": "projects/ducduy_voicebridge_v1_copy_3/ducduy_voicebridge_v1_copy.xpr"
-    },
-    {
-      "id": "ducduy_voicebridge_v1_copy_2",
-      "name": "ducduy_voicebridge_v1_copy",
-      "title": "ducduy_voicebridge_v1_copy",
-      "description": "Full 12-module VoiceBridge V1 Verilog system for Digilent Basys 3 (voicebridge_top, i2s_master, audio_player, audio_uart_streamer, uart_rx, uart_rx_demux, uart_tx, lcd1602_i2c, i2c_master, seven_seg_ctrl, vu_meter, debounce) with Basys 3 XDC constraints, tb_voicebridge_top full-system testbench, and auto-loaded 21-wire Breadboard layout (ducduy_voicebridge_v1).",
-      "topModule": "voicebridge_top",
-      "simTop": "tb_voicebridge_top",
-      "part": "xc7a35tcpg236-1",
-      "boardName": "Digilent Basys 3",
-      "boardPart": "digilentinc.com:basys3:part0:1.2",
-      "projectType": "rtl",
-      "createdAt": "2026-12-25T04:20:13.796Z",
-      "updatedAt": "2026-12-25T04:20:13.796Z",
-      "fileCount": 14,
-      "locationPath": "projects/ducduy_voicebridge_v1_copy_2/ducduy_voicebridge_v1_copy.xpr"
-    },
-    {
-      "id": "ducduy_voicebridge_v1_copy",
-      "name": "ducduy_voicebridge_v1_copy",
-      "title": "ducduy_voicebridge_v1_copy",
-      "description": "Full 12-module VoiceBridge V1 Verilog system for Digilent Basys 3 (voicebridge_top, i2s_master, audio_player, audio_uart_streamer, uart_rx, uart_rx_demux, uart_tx, lcd1602_i2c, i2c_master, seven_seg_ctrl, vu_meter, debounce) with Basys 3 XDC constraints, tb_voicebridge_top full-system testbench, and auto-loaded 21-wire Breadboard layout (ducduy_voicebridge_v1).",
-      "topModule": "voicebridge_top",
-      "simTop": "tb_voicebridge_top",
-      "part": "xc7a35tcpg236-1",
-      "boardName": "Digilent Basys 3",
-      "boardPart": "digilentinc.com:basys3:part0:1.2",
-      "projectType": "rtl",
-      "createdAt": "2026-12-25T04:06:41.047Z",
-      "updatedAt": "2026-12-25T04:06:41.047Z",
-      "fileCount": 14,
-      "locationPath": "projects/ducduy_voicebridge_v1_copy/ducduy_voicebridge_v1_copy.xpr"
     }
   ]
 }
