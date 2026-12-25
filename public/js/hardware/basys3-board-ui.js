@@ -50,10 +50,10 @@ const PMOD_HEADERS = {
 };
 
 const SPEED_PRESETS = {
-  slow_1khz:  { label: 'Slow 1 kHz',        hz: 1_000 },
-  med_100khz: { label: '100 kHz',           hz: 100_000 },
-  fast_1mhz:  { label: '1 MHz',             hz: 1_000_000 },
-  max_rt:     { label: 'Max Real-Time MHz', hz: null }, // adaptive 60fps ~9.5ms budget
+  slow_1khz:  { label: 'Slow 1 kHz',        runLabel: '1 kHz',         hz: 1_000 },
+  med_100khz: { label: '100 kHz',           runLabel: '100 kHz',       hz: 100_000 },
+  fast_1mhz:  { label: '1 MHz',             runLabel: '1 MHz',         hz: 1_000_000 },
+  max_rt:     { label: 'Max Real-Time MHz', runLabel: 'Max Real-Time', hz: null }, // adaptive 60fps ~9.5ms budget
 };
 
 // Slanted 7-segment polygon coordinates inside viewBox="0 0 56 84"
@@ -1209,6 +1209,12 @@ export class VirtualBasys3Board {
     return this._interactionBusy;
   }
 
+  _getRunButtonLabel() {
+    if (this.running) return '⏸ Pause';
+    const preset = SPEED_PRESETS[this.speedPreset] || SPEED_PRESETS.max_rt;
+    return `▶ Run (${preset.runLabel || preset.label})`;
+  }
+
   setSpeedPreset(presetKey) {
     if (!SPEED_PRESETS[presetKey]) return;
     this.speedPreset = presetKey;
@@ -1217,6 +1223,10 @@ export class VirtualBasys3Board {
       this.dom.speedSelect.value = presetKey;
     }
     const preset = SPEED_PRESETS[presetKey];
+    if (this.dom.runBtn) {
+      this.dom.runBtn.textContent = this._getRunButtonLabel();
+      this.dom.runBtn.title = `Run FPGA simulation at ${preset.label} (board clock base 100 MHz)`;
+    }
     this.sim?.setSpeedPreset?.(this.speedPreset, preset.hz);
     this._emitStateChange();
   }
@@ -1522,7 +1532,8 @@ export class VirtualBasys3Board {
     const runBtn = document.createElement('button');
     runBtn.type = 'button';
     runBtn.className = 'vb3-btn vb3-btn-run';
-    runBtn.textContent = '▶ Run (100 MHz)';
+    runBtn.textContent = this._getRunButtonLabel();
+    runBtn.title = `Run FPGA simulation at ${(SPEED_PRESETS[this.speedPreset] || SPEED_PRESETS.max_rt).label} (board clock base 100 MHz)`;
     this.dom.runBtn = runBtn;
 
     const step1Btn = document.createElement('button');
@@ -3906,7 +3917,7 @@ export class VirtualBasys3Board {
     if (this.dom.runBtn) {
       this.dom.runBtn.classList.toggle('is-running', this.running);
       this.dom.runBtn.classList.toggle('is-board-offline', !isPowered);
-      this.dom.runBtn.textContent = this.running ? '⏸ Pause' : '▶ Run (100 MHz)';
+      this.dom.runBtn.textContent = this._getRunButtonLabel();
     }
     this.dom.step1Btn?.classList.toggle('is-board-offline', !isPowered);
     this.dom.step1kBtn?.classList.toggle('is-board-offline', !isPowered);

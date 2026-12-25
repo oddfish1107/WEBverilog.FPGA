@@ -749,12 +749,14 @@ function createYosysMemoryPrimitive(type, conns, params) {
     return val;
   };
 
-  const driveAsyncReads = (v) => {
+  const driveAsyncReads = (v, force = false) => {
     let changed = false;
     for (let i = 0; i < rdList.length; i++) {
       const rp = rdList[i];
       if (rp.clkEnable) continue;
       const addr = readAddr(v, rp.addrBits);
+      if (!force && wrList.length === 0 && addr === rp.lastAsyncAddr) continue;
+      rp.lastAsyncAddr = addr;
       const word = (addr >= 0 && addr < size) ? mem[addr] : (useU32 ? 0 : 0n);
       if (writeDataBits(v, rp.dataBits, word)) changed = true;
     }
@@ -771,12 +773,13 @@ function createYosysMemoryPrimitive(type, conns, params) {
       for (const rp of rdList) {
         rp.qVal = rp.initVal;
         rp.prevClk = rp.clkNet >= 2 ? v[rp.clkNet] : 0;
+        rp.lastAsyncAddr = -1;
         if (rp.clkEnable) writeDataBits(v, rp.dataBits, rp.qVal);
       }
       for (const wp of wrList) {
         wp.prevClk = wp.clkNet >= 2 ? v[wp.clkNet] : 0;
       }
-      driveAsyncReads(v);
+      driveAsyncReads(v, true);
     },
     evalComb(v) {
       driveAsyncReads(v);
@@ -797,6 +800,7 @@ function createYosysMemoryPrimitive(type, conns, params) {
     },
     clockMainPosedge(v) {
       let changed = false;
+      if (rdList.length === 0 && wrList.length === 0) return false;
       const pendingRd = [];
       for (let i = 0; i < rdList.length; i++) {
         const rp = rdList[i];
@@ -807,6 +811,7 @@ function createYosysMemoryPrimitive(type, conns, params) {
           pendingRd.push({ rp, addr, preVal: (addr >= 0 && addr < size) ? mem[addr] : (useU32 ? 0 : 0n) });
         }
       }
+      let anyWritten = false;
       for (let i = 0; i < wrList.length; i++) {
         const wp = wrList[i];
         if (!wp.clkEnable) continue;
@@ -822,6 +827,7 @@ function createYosysMemoryPrimitive(type, conns, params) {
           if (addr >= 0 && addr < size) {
             const dval = readWordFromNets(v, wp.dataBits);
             mem[addr] = ((mem[addr] & ~wmask) | (dval & wmask)) >>> 0;
+            anyWritten = true;
           }
         } else {
           let wmask = 0n;
@@ -834,6 +840,7 @@ function createYosysMemoryPrimitive(type, conns, params) {
           if (addr >= 0 && addr < size) {
             const dval = readWordFromNets(v, wp.dataBits);
             mem[addr] = (mem[addr] & ~wmask) | (dval & wmask);
+            anyWritten = true;
           }
         }
       }
@@ -845,7 +852,7 @@ function createYosysMemoryPrimitive(type, conns, params) {
         item.rp.qVal = val;
         if (writeDataBits(v, item.rp.dataBits, val)) changed = true;
       }
-      if (driveAsyncReads(v)) changed = true;
+      if (anyWritten && driveAsyncReads(v, true)) changed = true;
       return changed;
     },
     clockTick(v) {
@@ -1877,7 +1884,7 @@ function emitFfAsyncOverrideJs(ff) {
   return '';
 }
 
-function compileChunkedFunction(argNames, statements, chunkSize = 2500) {
+function compileChunkedFunction(argNames, statements, chunkSize = 350) {
   if (statements.length === 0) {
     return new Function(...argNames, '');
   }
@@ -1888,10 +1895,24 @@ function compileChunkedFunction(argNames, statements, chunkSize = 2500) {
   for (let i = 0; i < statements.length; i += chunkSize) {
     chunks.push(new Function(...argNames, statements.slice(i, i + chunkSize).join('\n')));
   }
+  const len = chunks.length;
+  if (argNames.length === 1) {
+    return (a) => {
+      for (let i = 0; i < len; i++) chunks[i](a);
+    };
+  }
+  if (argNames.length === 2) {
+    return (a, b) => {
+      for (let i = 0; i < len; i++) chunks[i](a, b);
+    };
+  }
+  if (argNames.length === 3) {
+    return (a, b, c) => {
+      for (let i = 0; i < len; i++) chunks[i](a, b, c);
+    };
+  }
   return (...args) => {
-    for (let i = 0; i < chunks.length; i++) {
-      chunks[i](...args);
-    }
+    for (let i = 0; i < len; i++) chunks[i](...args);
   };
 }
 
@@ -2926,13 +2947,15 @@ export class Basys3JitSimulator {
     const seenSig = new Set();
     const excludeRe = /scan|mux|seg|vga|uart|baud|shreg|shift|rx|tx|pixel|hsync|vsync|led|sw|seg|an|data|sample|peak/i;
     const i2cDivLeafRe = /^(qcnt|clk_cnt|div_cnt|cnt)$/i;
+    const scanCntLeafRe = /^(scan|mux|refresh)_?cnt$/i;
 
     for (const sig of this.signals.values()) {
       if (sig.isPort) continue;
       const leafName = sig.name.includes('.') ? sig.name.split('.').pop() : sig.name;
       const isWidePrescaler = sig.width >= 18 && sig.width <= 32 && !excludeRe.test(leafName);
       const isI2cDivider = sig.width >= 7 && sig.width <= 13 && /i2c/i.test(sig.name) && i2cDivLeafRe.test(leafName);
-      if (!isWidePrescaler && !isI2cDivider) continue;
+      const isScanCounter = this.hasSevenSeg && sig.width >= 16 && sig.width <= 32 && scanCntLeafRe.test(leafName);
+      if (!isWidePrescaler && !isI2cDivider && !isScanCounter) continue;
 
       let allFf = true;
       for (let i = 0; i < sig.width; i++) {
@@ -2955,7 +2978,9 @@ export class Basys3JitSimulator {
         maxVal,
         prevVal: 0,
         streak: 0,
-        customStep: isI2cDivider ? 10 : 0,
+        isI2cDivider,
+        learnedPeriod: 0,
+        customStep: isScanCounter ? 512 : (isI2cDivider ? 10 : 0),
       });
     }
   }
@@ -3008,6 +3033,7 @@ export class Basys3JitSimulator {
     for (const tc of this._turboCounters) {
       tc.prevVal = 0;
       tc.streak = 0;
+      tc.learnedPeriod = 0;
     }
 
     // Re-apply physical board inputs (switches, buttons, PMOD inputs, UART RsRx & PS/2 idle high)
@@ -3714,7 +3740,7 @@ export class Basys3JitSimulator {
     }
   }
 
-  _applyTurboAcceleration() {
+  _applyTurboAcceleration(skipCombEval = false) {
     const v = this.nets;
     const counters = this._turboCounters;
     const baseStep = Math.max(10, Math.min(this.turboFactor, 10000));
@@ -3722,7 +3748,6 @@ export class Basys3JitSimulator {
 
     for (let i = 0; i < counters.length; i++) {
       const tc = counters[i];
-      const step = tc.customStep ? Math.min(tc.customStep, baseStep) : baseStep;
       const qNets = tc.qNets;
       const w = tc.width;
       let cur = 0;
@@ -3731,6 +3756,43 @@ export class Basys3JitSimulator {
       }
       cur = cur >>> 0;
 
+      // Self-learning period for I2C quarter-bit dividers: learn exact reload value on first wrap,
+      // then jump directly 1 -> learnedPeriod (3 sim cycles/quarter-bit; preserves 2-FF ACK sync).
+      if (tc.isI2cDivider) {
+        if (cur === 0 && tc.prevVal >= 20 && tc.learnedPeriod === 0) {
+          tc.learnedPeriod = tc.prevVal;
+        }
+        if (cur === ((tc.prevVal + 1) >>> 0)) {
+          tc.streak++;
+          if (tc.learnedPeriod >= 20 && tc.streak >= 1 && cur >= 1 && cur < tc.learnedPeriod) {
+            const jumped = tc.learnedPeriod;
+            for (let b = 0; b < w; b++) {
+              v[qNets[b]] = (jumped >>> b) & 1;
+            }
+            tc.prevVal = jumped;
+            anyJumped = true;
+            continue;
+          }
+          if (tc.learnedPeriod === 0 && tc.streak >= 2 && (cur % 10) === 1) {
+            const jumped = Math.min(cur + 8, tc.maxVal) >>> 0;
+            if (jumped > cur) {
+              for (let b = 0; b < w; b++) {
+                v[qNets[b]] = (jumped >>> b) & 1;
+              }
+              tc.prevVal = jumped;
+              anyJumped = true;
+              continue;
+            }
+          }
+          tc.prevVal = cur;
+        } else {
+          tc.streak = 0;
+          tc.prevVal = cur;
+        }
+        continue;
+      }
+
+      const step = tc.customStep ? Math.min(tc.customStep, baseStep) : baseStep;
       if (cur === ((tc.prevVal + 1) >>> 0)) {
         tc.streak++;
         if (tc.streak >= 2 && (cur % step) === 1) {
@@ -3751,7 +3813,7 @@ export class Basys3JitSimulator {
       }
     }
 
-    if (anyJumped) {
+    if (anyJumped && !skipCombEval) {
       this._evalDynamicComb(v);
     }
   }
@@ -3906,6 +3968,10 @@ export class Basys3JitSimulator {
     const v = this.nets;
     const tmp = this.tmpFf;
     const evalComb = this._evalComb;
+    const evalDyn = this._evalDynamicComb;
+    const clkMainPos = this._clockMainPos;
+    const statefulPrims = this._statefulPrims;
+    const numStateful = statefulPrims.length;
     const stepFast = this._stepFast;
     const fastPath = this._fastPath;
     const turboActive = this.turboMode && this._turboCounters.length > 0 && !options.disableTurbo;
@@ -4000,15 +4066,21 @@ export class Basys3JitSimulator {
         nextEventCycle = this._peekNextEventCycle();
       }
 
-      // 2. Execute 1 full clock cycle
+      // 2. Execute 1 full clock cycle (when fastPath + turboActive, apply counter jumps BEFORE single evalDyn!)
       if (fastPath) {
-        stepFast(v, tmp);
+        if (turboActive) {
+          clkMainPos(v, tmp);
+          for (let sp = 0; sp < numStateful; sp++) statefulPrims[sp].clockMainPosedge(v);
+          this._applyTurboAcceleration(true);
+          evalDyn(v);
+        } else {
+          stepFast(v, tmp);
+        }
       } else {
         this._stepOneCycleGeneral();
-      }
-
-      if (turboActive) {
-        this._applyTurboAcceleration();
+        if (turboActive) {
+          this._applyTurboAcceleration(false);
+        }
       }
 
       curCycle++;

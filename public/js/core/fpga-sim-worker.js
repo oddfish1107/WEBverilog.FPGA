@@ -16,7 +16,7 @@ import { Basys3JitSimulator } from './jit-sim-engine.js';
 import { BreadboardCircuit, BreadboardDeviceRuntime } from '../hardware/breadboard-engine.js';
 
 const TICK_PERIOD_MS = 16;
-const NORMAL_COMPUTE_BUDGET_MS = 11;
+const NORMAL_COMPUTE_BUDGET_MS = 13;
 const ECO_COMPUTE_BUDGET_MS = 6;
 const NORMAL_SNAPSHOT_INTERVAL_MS = 25; // ~30–40 Hz
 const ECO_SNAPSHOT_INTERVAL_MS = 75;    // ~13 Hz

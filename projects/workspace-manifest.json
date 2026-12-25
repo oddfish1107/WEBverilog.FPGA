@@ -1,8 +1,24 @@
 {
   "schemaVersion": "2025.2",
   "storageDir": "projects",
-  "updatedAt": "2026-12-25T05:48:47.182Z",
+  "updatedAt": "2026-12-25T05:57:31.657Z",
   "projects": [
+    {
+      "id": "voicebridge_basys3_real_copy_3",
+      "name": "voicebridge_basys3_real_copy",
+      "title": "voicebridge_basys3_real_copy",
+      "description": "Verbatim Verilog RTL, Basys 3 XDC constraints, and integration testbench from the verified real-hardware VoiceBridge Project (12 RTL modules, full 8192-sample BRAM FIFO ADDR_W=13, 2 Mbaud UART, I2C PCF8574 LCD1602 auto-detect 0x27/0x3F, 7-seg state/latency, dual VU meters) pre-wired on the 21-wire Breadboard.",
+      "topModule": "voicebridge_top",
+      "simTop": "tb_voicebridge_top",
+      "part": "xc7a35tcpg236-1",
+      "boardName": "Digilent Basys 3",
+      "boardPart": "digilentinc.com:basys3:part0:1.2",
+      "projectType": "rtl",
+      "createdAt": "2026-12-25T05:57:31.606Z",
+      "updatedAt": "2026-12-25T05:57:31.606Z",
+      "fileCount": 14,
+      "locationPath": "projects/voicebridge_basys3_real_copy_3/voicebridge_basys3_real_copy.xpr"
+    },
     {
       "id": "voicebridge_basys3_real_copy_2",
       "name": "voicebridge_basys3_real_copy",
