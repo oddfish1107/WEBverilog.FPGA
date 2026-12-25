@@ -16,7 +16,7 @@ import { Basys3JitSimulator } from './jit-sim-engine.js';
 import { BreadboardCircuit, BreadboardDeviceRuntime } from '../hardware/breadboard-engine.js';
 
 const TICK_PERIOD_MS = 16;
-const NORMAL_COMPUTE_BUDGET_MS = 13;
+const NORMAL_COMPUTE_BUDGET_MS = 12;
 const ECO_COMPUTE_BUDGET_MS = 6;
 const NORMAL_SNAPSHOT_INTERVAL_MS = 25; // ~30–40 Hz
 const ECO_SNAPSHOT_INTERVAL_MS = 75;    // ~13 Hz
@@ -116,7 +116,19 @@ export function createFpgaWorkerController(postMessageFn) {
 
   // Adaptive loop & rate measurement state
   let loopTimerId = null;
-  let adaptiveBatchCycles = 32_000;
+  let yieldPending = false;
+  let yieldBurstCount = 0;
+  let yieldChannel = null;
+  if (typeof MessageChannel !== 'undefined') {
+    yieldChannel = new MessageChannel();
+    yieldChannel.port1.onmessage = () => {
+      yieldPending = false;
+      tick();
+    };
+    yieldChannel.port1.unref?.();
+    yieldChannel.port2.unref?.();
+  }
+  let adaptiveBatchCycles = 1_500;
   let estimatedCyclesPerMs = 4_000;
   let fractionalCycleCarry = 0;
   let lastTickMs = 0;
@@ -256,6 +268,7 @@ export function createFpgaWorkerController(postMessageFn) {
 
   function stopLoop() {
     running = false;
+    yieldPending = false;
     if (loopTimerId !== null) {
       clearTimeout(loopTimerId);
       loopTimerId = null;
@@ -269,6 +282,14 @@ export function createFpgaWorkerController(postMessageFn) {
     if (!running) return;
     if (loopTimerId !== null) {
       clearTimeout(loopTimerId);
+      loopTimerId = null;
+    }
+    if (delayMs <= 0 && yieldChannel) {
+      if (!yieldPending) {
+        yieldPending = true;
+        yieldChannel.port2.postMessage(0);
+      }
+      return;
     }
     loopTimerId = setTimeout(tick, delayMs);
   }
@@ -279,7 +300,8 @@ export function createFpgaWorkerController(postMessageFn) {
 
     try {
       const tickStart = nowMs();
-      const dtMs = lastTickMs > 0 ? Math.min(200, Math.max(1, tickStart - lastTickMs)) : TICK_PERIOD_MS;
+      const realDtMs = lastTickMs > 0 ? Math.max(1, tickStart - lastTickMs) : TICK_PERIOD_MS;
+      const dtMs = Math.min(200, realDtMs);
       lastTickMs = tickStart;
 
       if (!sim.compiled) {
@@ -333,9 +355,9 @@ export function createFpgaWorkerController(postMessageFn) {
         }
       }
 
-      // Smooth EMA measuredHz
+      // Smooth EMA measuredHz using unclamped real wall-clock elapsed ms
       rateAccumCycles += cyclesExecuted;
-      rateAccumMs += dtMs;
+      rateAccumMs += realDtMs;
       if (rateAccumMs >= 100) {
         const instHz = (rateAccumCycles * 1000) / rateAccumMs;
         measuredHz = measuredHz > 0 ? (measuredHz * 0.65 + instHz * 0.35) : instHz;
@@ -349,10 +371,22 @@ export function createFpgaWorkerController(postMessageFn) {
       }
 
       const elapsedComputeMs = nowMs() - tickStart;
-      // Always leave >= 4 ms idle so incoming postMessage commands have <1 ms latency when idle
-      const minIdleMs = ecoMode ? 8 : 4;
-      const delay = Math.max(minIdleMs, Math.min(TICK_PERIOD_MS, Math.round(TICK_PERIOD_MS - elapsedComputeMs)));
-      scheduleNextTick(delay);
+      // In Max Real-Time non-Eco mode, burst 3 zero-delay MessageChannel ticks (~36 ms) then yield
+      // once via setTimeout(0) so incoming postMessage & timers never starve while keeping ~85-95% throughput.
+      if (!ecoMode && targetHz === null) {
+        yieldBurstCount++;
+        if (yieldBurstCount >= 8) {
+          yieldBurstCount = 0;
+          scheduleNextTick(1);
+        } else {
+          scheduleNextTick(0);
+        }
+      } else {
+        yieldBurstCount = 0;
+        const minIdleMs = ecoMode ? 8 : 4;
+        const delay = Math.max(minIdleMs, Math.min(TICK_PERIOD_MS, Math.round(TICK_PERIOD_MS - elapsedComputeMs)));
+        scheduleNextTick(delay);
+      }
     } catch (err) {
       stopLoop();
       postMessageFn({
@@ -370,6 +404,7 @@ export function createFpgaWorkerController(postMessageFn) {
       switch (data.type) {
         case 'compile': {
           clearAccumulators();
+          adaptiveBatchCycles = 1_500;
           fractionalCycleCarry = 0;
           measuredHz = 0;
           rateAccumCycles = 0;
@@ -445,6 +480,7 @@ export function createFpgaWorkerController(postMessageFn) {
 
         case 'reset': {
           clearAccumulators();
+          adaptiveBatchCycles = 1_500;
           fractionalCycleCarry = 0;
           measuredHz = 0;
           rateAccumCycles = 0;

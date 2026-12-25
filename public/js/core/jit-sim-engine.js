@@ -1338,6 +1338,96 @@ function emitLatchJs(latch) {
   return parts.join(' ');
 }
 
+function emitSimpleGateExpr(node, exprOf, costOf) {
+  if (node.isLatch) return null;
+  const { type, conns } = node;
+  const g1 = (p, def = 0) => (conns[p] && conns[p].length > 0 ? conns[p][0] : def);
+  switch (type) {
+    case '$_BUF_':
+    case 'IBUF':
+    case 'OBUF':
+    case 'BUFG':
+    case 'BUF': {
+      const y = type === '$_BUF_' ? g1('Y') : g1('O');
+      const a = type === '$_BUF_' ? g1('A') : g1('I');
+      return y >= 2 ? { y, expr: exprOf(a), cost: costOf(a) } : null;
+    }
+    case 'VCC': {
+      const y = g1('P', g1('Y'));
+      return y >= 2 ? { y, expr: '1', cost: 0 } : null;
+    }
+    case 'GND': {
+      const y = g1('G', g1('Y'));
+      return y >= 2 ? { y, expr: '0', cost: 0 } : null;
+    }
+    case '$_NOT_':
+    case 'INV': {
+      const y = type === '$_NOT_' ? g1('Y') : g1('O');
+      const a = type === '$_NOT_' ? g1('A') : g1('I');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}^1)`, cost: costOf(a) + 1 } : null;
+    }
+    case '$_AND_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}&${exprOf(b)})`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_NAND_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `((${exprOf(a)}&${exprOf(b)})^1)`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_OR_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}|${exprOf(b)})`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_NOR_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `((${exprOf(a)}|${exprOf(b)})^1)`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_XOR_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}^${exprOf(b)})`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_XNOR_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `((${exprOf(a)}^${exprOf(b)})^1)`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_ANDNOT_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}&(${exprOf(b)}^1))`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_ORNOT_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(a)}|(${exprOf(b)}^1))`, cost: costOf(a) + costOf(b) + 1 } : null;
+    }
+    case '$_MUX_': {
+      if (node.rawAZ || node.rawBZ) return null;
+      const y = g1('Y'), s = g1('S'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `(${exprOf(s)}?${exprOf(b)}:${exprOf(a)})`, cost: costOf(s) + costOf(a) + costOf(b) + 2 } : null;
+    }
+    case '$_NMUX_': {
+      const y = g1('Y'), s = g1('S'), a = g1('A'), b = g1('B');
+      return y >= 2 ? { y, expr: `((${exprOf(s)}?${exprOf(b)}:${exprOf(a)})^1)`, cost: costOf(s) + costOf(a) + costOf(b) + 2 } : null;
+    }
+    case '$_AOI3_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B'), c = g1('C');
+      return y >= 2 ? { y, expr: `(((${exprOf(a)}&${exprOf(b)})|${exprOf(c)})^1)`, cost: costOf(a) + costOf(b) + costOf(c) + 2 } : null;
+    }
+    case '$_OAI3_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B'), c = g1('C');
+      return y >= 2 ? { y, expr: `(((${exprOf(a)}|${exprOf(b)})&${exprOf(c)})^1)`, cost: costOf(a) + costOf(b) + costOf(c) + 2 } : null;
+    }
+    case '$_AOI4_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B'), c = g1('C'), d = g1('D');
+      return y >= 2 ? { y, expr: `(((${exprOf(a)}&${exprOf(b)})|(${exprOf(c)}&${exprOf(d)}))^1)`, cost: costOf(a) + costOf(b) + costOf(c) + costOf(d) + 3 } : null;
+    }
+    case '$_OAI4_': {
+      const y = g1('Y'), a = g1('A'), b = g1('B'), c = g1('C'), d = g1('D');
+      return y >= 2 ? { y, expr: `(((${exprOf(a)}|${exprOf(b)})&(${exprOf(c)}|${exprOf(d)}))^1)`, cost: costOf(a) + costOf(b) + costOf(c) + costOf(d) + 3 } : null;
+    }
+    default:
+      return null;
+  }
+}
+
 function emitCombNodeJs(node, id) {
   if (node.isLatch) {
     return emitLatchJs(node.latch);
@@ -1912,7 +2002,9 @@ function compileChunkedFunction(argNames, statements, chunkSize = 350) {
     };
   }
   return (...args) => {
-    for (let i = 0; i < len; i++) chunks[i](...args);
+    for (let i = 0; i < len; i++) {
+      chunks[i](...args);
+    }
   };
 }
 
@@ -1936,6 +2028,7 @@ export class Basys3JitSimulator {
     this._evalStaticComb = () => {};
     this._evalDynamicComb = () => {};
     this._evalComb = () => {};
+    this._evalPmodInputComb = () => {};
     this._evalAsyncControls = null;
     this._clockMainPos = () => {};
     this._clockMainNeg = null;
@@ -2268,6 +2361,11 @@ export class Basys3JitSimulator {
       // Check stateful Artix-7 primitives (SRL16E/C32E, RAM32/64X1S, RAMB18/36E1, Sync DSP48E1)
       const stateful = createStatefulPrimitive(type, mappedConns, params);
       if (stateful) {
+        const allNets = [];
+        for (const bitIdxArr of Object.values(mappedConns)) {
+          for (const b of bitIdxArr) if (b >= 2) allNets.push(b);
+        }
+        stateful._allNets = allNets;
         statefulPrims.push(stateful);
         continue;
       }
@@ -2399,8 +2497,9 @@ export class Basys3JitSimulator {
       }
     }
 
-    // 7. Partition acyclic combinational nodes into input-only static cone vs FF/clock-dependent dynamic cone
-    //    (100% bit-exact: static cone only depends on primary inputs & constants and is re-evaluated on any input change)
+    // 7. Partition acyclic combinational nodes into input-only static cone vs FF/clock-dependent dynamic cone,
+    //    compute minimal PMOD-input fanout cone, and inline single-fanout unnamed simplemap temporaries
+    //    (100% bit-exact: all ports, named RTL signals, FF/latch/memory/PMOD-cone/multi-driver nets remain pinned in v[]).
     this._statefulPrims = statefulPrims;
     const dynamicNets = new Uint8Array(this.numNets);
     for (const ff of allFfs) {
@@ -2412,13 +2511,135 @@ export class Basys3JitSimulator {
       }
     }
     if (this.clkNet >= 2) dynamicNets[this.clkNet] = 1;
-    // Mark multi-driver nets as dynamic
     for (const [outNet, prods] of netProducers.entries()) {
       if (prods.length > 1 && outNet >= 2) dynamicNets[outNet] = 1;
     }
 
-    const staticCombStmts = [];
-    const dynamicCombStmts = [];
+    // Build exact forward fanout cone for PMOD input/inout pins (typically 0..4 nodes vs thousands!)
+    const pmodInNetSet = new Set();
+    for (const hdr of PMOD_HEADERS) {
+      const netsArr = this.pmodNets[hdr];
+      const dirsArr = this.pmodDirs[hdr];
+      for (let b = 0; b < 8; b++) {
+        if (netsArr[b] >= 2 && (dirsArr[b] === 'input' || dirsArr[b] === 'inout')) {
+          pmodInNetSet.add(netsArr[b]);
+        }
+      }
+    }
+    const pmodConeSet = new Set();
+    let pmodConeUsesStateful = false;
+    if (pmodInNetSet.size > 0) {
+      const pQ = [];
+      for (let i = 0; i < numComb; i++) {
+        const nd = combNodes[i];
+        let hit = false;
+        for (let j = 0; j < nd.inputs.length; j++) {
+          if (pmodInNetSet.has(nd.inputs[j])) { hit = true; break; }
+        }
+        if (!hit && (nd.type === '$_TBUF_' || nd.type === 'OBUFT' || nd.type === 'IOBUF' || nd.type === '$tribuf' || nd.rawAZ || nd.rawBZ)) {
+          for (let j = 0; j < nd.outputs.length; j++) {
+            if (pmodInNetSet.has(nd.outputs[j])) { hit = true; break; }
+          }
+        }
+        if (hit) {
+          pmodConeSet.add(i);
+          pQ.push(i);
+        }
+      }
+      for (let h = 0; h < pQ.length; h++) {
+        const u = pQ[h];
+        const nbrs = adj[u];
+        for (let j = 0; j < nbrs.length; j++) {
+          const w = nbrs[j];
+          if (!pmodConeSet.has(w)) {
+            pmodConeSet.add(w);
+            pQ.push(w);
+          }
+        }
+      }
+      if (statefulPrims.length > 0 && pmodConeSet.size > 0) {
+        const coneOutNets = new Set(pmodInNetSet);
+        for (const idx of pmodConeSet) {
+          for (const o of combNodes[idx].outputs) if (o >= 2) coneOutNets.add(o);
+        }
+        for (const sp of statefulPrims) {
+          for (const n of (sp._allNets || [])) {
+            if (coneOutNets.has(n)) { pmodConeUsesStateful = true; break; }
+          }
+          if (pmodConeUsesStateful) break;
+        }
+      }
+    }
+
+    // Mark all nets that must remain materialized in v[] (pinned)
+    const pinnedNets = new Uint8Array(this.numNets);
+    const pinNet = (n) => { if (n >= 2 && n < this.numNets) pinnedNets[n] = 1; };
+    for (const sig of this.signals.values()) {
+      for (let i = 0; i < sig.bits.length; i++) pinNet(sig.bits[i]);
+    }
+    pinNet(this.clkNet);
+    pinNet(this.rsRxNet);
+    pinNet(this.rsTxNet);
+    pinNet(this.ps2ClkNet);
+    pinNet(this.ps2DataNet);
+    pinNet(this.vgaHsyncNet);
+    pinNet(this.vgaVsyncNet);
+    for (const n of this.swNets) pinNet(n);
+    for (const n of this.ledNets) pinNet(n);
+    for (const n of this.segNets) pinNet(n);
+    for (const n of this.anNets) pinNet(n);
+    for (const n of this.vgaRedNets) pinNet(n);
+    for (const n of this.vgaGreenNets) pinNet(n);
+    for (const n of this.vgaBlueNets) pinNet(n);
+    for (const role of BTN_ROLE_LIST) pinNet(this.btnNets[role]);
+    for (const hdr of PMOD_HEADERS) {
+      for (const n of this.pmodNets[hdr]) pinNet(n);
+    }
+    for (const ff of allFfs) {
+      pinNet(ff.c); pinNet(ff.d); pinNet(ff.e); pinNet(ff.r);
+      pinNet(ff.s); pinNet(ff.l); pinNet(ff.ad); pinNet(ff.q);
+    }
+    for (const sp of statefulPrims) {
+      for (const n of (sp._allNets || [])) pinNet(n);
+      for (const n of (sp.outputs || [])) pinNet(n);
+    }
+    for (const idx of cyclicNodes) {
+      const nd = combNodes[idx];
+      for (const n of nd.inputs) pinNet(n);
+      for (const n of nd.outputs) pinNet(n);
+    }
+    for (const [outNet, prods] of netProducers.entries()) {
+      if (prods.length > 1) pinNet(outNet);
+    }
+    for (const idx of pmodConeSet) {
+      const nd = combNodes[idx];
+      for (const n of nd.inputs) pinNet(n);
+      for (const n of nd.outputs) pinNet(n);
+    }
+
+    // Determine static/dynamic classification and fanout count for every combinational node
+    const nodeIsDyn = new Uint8Array(numComb);
+    const combFanout = new Int32Array(this.numNets);
+    const netSingleConsumer = new Int32Array(this.numNets).fill(-1);
+    const simpleGateEligible = new Uint8Array(numComb);
+
+    for (let i = 0; i < numComb; i++) {
+      const nd = combNodes[i];
+      const isSimple = emitSimpleGateExpr(nd, netExpr, () => 0) !== null;
+      if (isSimple) {
+        simpleGateEligible[i] = 1;
+      } else {
+        for (let j = 0; j < nd.inputs.length; j++) pinNet(nd.inputs[j]);
+        for (let j = 0; j < nd.outputs.length; j++) pinNet(nd.outputs[j]);
+      }
+      for (let j = 0; j < nd.inputs.length; j++) {
+        const inp = nd.inputs[j];
+        if (inp >= 2 && inp < this.numNets) {
+          combFanout[inp]++;
+          netSingleConsumer[inp] = i;
+        }
+      }
+    }
 
     for (let k = 0; k < acyclicOrder.length; k++) {
       const idx = acyclicOrder[k];
@@ -2426,36 +2647,93 @@ export class Basys3JitSimulator {
       let isDyn = node.isLatch || node.type === '$_TBUF_' || node.type === 'OBUFT' || node.type === 'IOBUF' || node.type === '$tribuf';
       if (!isDyn) {
         for (let j = 0; j < node.inputs.length; j++) {
-          if (dynamicNets[node.inputs[j]]) {
-            isDyn = true;
-            break;
-          }
+          if (dynamicNets[node.inputs[j]]) { isDyn = true; break; }
         }
       }
       if (!isDyn) {
         for (let j = 0; j < node.outputs.length; j++) {
-          if (dynamicNets[node.outputs[j]]) {
-            isDyn = true;
-            break;
-          }
+          if (dynamicNets[node.outputs[j]]) { isDyn = true; break; }
         }
       }
-
-      const js = emitCombNodeJs(node, idx);
       if (isDyn) {
+        nodeIsDyn[idx] = 1;
         for (let j = 0; j < node.outputs.length; j++) {
           if (node.outputs[j] >= 2) dynamicNets[node.outputs[j]] = 1;
         }
-        if (js) dynamicCombStmts.push(js);
+      }
+    }
+
+    // Emit static & dynamic statements with 100% bit-exact single-fanout expression inlining
+    const inlineExpr = new Map();
+    const inlineCost = new Map();
+    const exprOf = (net) => {
+      if (net === 0) return '0';
+      if (net === 1) return '1';
+      return inlineExpr.get(net) ?? `v[${net}]`;
+    };
+    const costOf = (net) => {
+      if (net < 2) return 0;
+      return inlineCost.get(net) ?? 0;
+    };
+
+    const staticCombStmts = [];
+    const dynamicCombItems = [];
+    const pmodConeStmts = [];
+
+    for (let k = 0; k < acyclicOrder.length; k++) {
+      const idx = acyclicOrder[k];
+      const node = combNodes[idx];
+      const isDyn = nodeIsDyn[idx] === 1;
+      const inPmodCone = pmodConeSet.has(idx);
+
+      let js = '';
+      let assignY = -1;
+      let assignExpr = '';
+      if (simpleGateEligible[idx] && !inPmodCone) {
+        const sg = emitSimpleGateExpr(node, exprOf, costOf);
+        if (sg) {
+          const y = sg.y;
+          const fo = combFanout[y];
+          if (!pinnedNets[y] && fo === 0) {
+            continue;
+          }
+          const consumerIdx = netSingleConsumer[y];
+          if (
+            !pinnedNets[y] &&
+            fo === 1 &&
+            consumerIdx >= 0 &&
+            simpleGateEligible[consumerIdx] &&
+            nodeIsDyn[consumerIdx] === (isDyn ? 1 : 0) &&
+            sg.cost <= 16
+          ) {
+            inlineExpr.set(y, sg.expr);
+            inlineCost.set(y, sg.cost);
+            continue;
+          }
+          assignY = y;
+          assignExpr = sg.expr;
+          js = `v[${y}] = ${sg.expr};`;
+        }
       } else {
-        if (js) staticCombStmts.push(js);
+        js = emitCombNodeJs(node, idx);
+      }
+
+      if (js) {
+        if (isDyn) {
+          dynamicCombItems.push(assignY >= 2 ? { y: assignY, expr: assignExpr, js } : { y: -1, expr: '', js });
+        } else {
+          staticCombStmts.push(js);
+        }
+        if (inPmodCone) pmodConeStmts.push(js);
       }
     }
 
     if (cyclicNodes.length > 0) {
       const cycBody = [];
       const cycOutNets = new Set();
+      let cycInPmodCone = false;
       for (const idx of cyclicNodes) {
+        if (pmodConeSet.has(idx)) cycInPmodCone = true;
         for (const o of combNodes[idx].outputs) if (o >= 2) cycOutNets.add(o);
       }
       const cycOutArr = Array.from(cycOutNets);
@@ -2473,11 +2751,57 @@ export class Basys3JitSimulator {
       }
       cycBody.push('if (!_chg) break;');
       cycBody.push('}');
-      dynamicCombStmts.push(cycBody.join('\n'));
+      const cycJs = cycBody.join('\n');
+      dynamicCombItems.push({ y: -1, expr: '', js: cycJs });
+      if (cycInPmodCone) pmodConeStmts.push(cycJs);
+    }
+
+    // Promote unpinned chunk-local nets into JS const registers (zero Uint8Array stores/loads/bounds checks)
+    const DYN_CHUNK_SIZE = 350;
+    const netDefChunk = new Int32Array(this.numNets).fill(-1);
+    const netLastUseChunk = new Int32Array(this.numNets).fill(-1);
+    const netRefRe = /\bv\[(\d+)\]/g;
+    for (let i = 0; i < dynamicCombItems.length; i++) {
+      const chunkIdx = Math.floor(i / DYN_CHUNK_SIZE);
+      const it = dynamicCombItems[i];
+      if (it.y >= 2 && !pinnedNets[it.y]) {
+        netDefChunk[it.y] = chunkIdx;
+      }
+      const scanStr = it.y >= 2 ? it.expr : it.js;
+      netRefRe.lastIndex = 0;
+      let m;
+      while ((m = netRefRe.exec(scanStr)) !== null) {
+        const refNet = Number(m[1]);
+        if (refNet >= 2 && refNet < this.numNets && chunkIdx > netLastUseChunk[refNet]) {
+          netLastUseChunk[refNet] = chunkIdx;
+        }
+      }
+    }
+
+    const dynamicCombStmts = new Array(dynamicCombItems.length);
+    for (let i = 0; i < dynamicCombItems.length; i++) {
+      const chunkIdx = Math.floor(i / DYN_CHUNK_SIZE);
+      const it = dynamicCombItems[i];
+      if (it.y >= 2) {
+        const rhs = it.expr.replace(netRefRe, (full, nStr) => {
+          const rn = Number(nStr);
+          if (rn >= 2 && rn < this.numNets && !pinnedNets[rn] && netDefChunk[rn] === chunkIdx && netLastUseChunk[rn] <= chunkIdx) {
+            return `_r${rn}`;
+          }
+          return full;
+        });
+        if (!pinnedNets[it.y] && netDefChunk[it.y] === chunkIdx && netLastUseChunk[it.y] <= chunkIdx) {
+          dynamicCombStmts[i] = `const _r${it.y} = ${rhs};`;
+        } else {
+          dynamicCombStmts[i] = `v[${it.y}] = ${rhs};`;
+        }
+      } else {
+        dynamicCombStmts[i] = it.js;
+      }
     }
 
     const staticCombRaw = compileChunkedFunction(['v', 'ext'], staticCombStmts);
-    const dynamicCombRaw = compileChunkedFunction(['v', 'ext'], dynamicCombStmts);
+    const dynamicCombRaw = compileChunkedFunction(['v', 'ext'], dynamicCombStmts, DYN_CHUNK_SIZE);
     const staticCombFn = (v) => staticCombRaw(v, this._extPull);
     const dynamicCombFn = (v) => dynamicCombRaw(v, this._extPull);
     this._evalStaticComb = staticCombFn;
@@ -2536,6 +2860,16 @@ export class Basys3JitSimulator {
       this._evalComb = staticCombStmts.length > 0
         ? (v) => { staticCombFn(v); dynamicCombFn(v); }
         : dynamicCombFn;
+    }
+
+    // Precompile minimal PMOD-input cone evaluator for zero-overhead per-bit I2S/I2C callbacks
+    if (asyncStmts.length > 0 || pmodConeUsesStateful || pmodConeStmts.length > 256) {
+      this._evalPmodInputComb = this._evalComb;
+    } else if (pmodConeStmts.length > 0) {
+      const pmodConeRaw = compileChunkedFunction(['v', 'ext'], pmodConeStmts);
+      this._evalPmodInputComb = (v) => pmodConeRaw(v, this._extPull);
+    } else {
+      this._evalPmodInputComb = () => {};
     }
 
     // 8. Partition FFs by clock domain (Main Clock vs Derived / Divided Clocks)
@@ -2650,7 +2984,7 @@ export class Basys3JitSimulator {
     );
 
     // Fuse main clock posedge FF update + dynamic combinational settle into a single zero-overhead JIT function
-    if (this._fastPath && statefulPrims.length === 0 && asyncStmts.length === 0 && (mainPosedgeFfs.length * 2 + dynamicCombStmts.length) <= 2500) {
+    if (this._fastPath && statefulPrims.length === 0 && asyncStmts.length === 0 && (mainPosedgeFfs.length * 2 + dynamicCombStmts.length) <= 600) {
       const fused = [];
       for (let i = 0; i < mainPosedgeFfs.length; i++) {
         fused.push(emitFfCaptureJs(mainPosedgeFfs[i], i));
@@ -2681,6 +3015,19 @@ export class Basys3JitSimulator {
         dynEval(v);
       };
     }
+
+    // Track PMOD inout nets (e.g., I2C open-drain SCL/SDA) for 2-FF ACK/NACK settle cooldown
+    const inoutNets = [];
+    for (const hdr of PMOD_HEADERS) {
+      const netsArr = this.pmodNets[hdr];
+      const dirsArr = this.pmodDirs[hdr];
+      for (let b = 0; b < 8; b++) {
+        if (netsArr[b] >= 2 && dirsArr[b] === 'inout') inoutNets.push(netsArr[b]);
+      }
+    }
+    this._pmodInoutNets = Int32Array.from(inoutNets);
+    this._pmodInoutPrev = new Uint8Array(inoutNets.length);
+    this._i2cSettleCooldown = 0;
 
     // 9. Detect wide prescaler counters for Smart Prescaler Turbo Mode
     this._detectTurboCounters(mainPosedgeFfs);
@@ -2948,6 +3295,7 @@ export class Basys3JitSimulator {
     const excludeRe = /scan|mux|seg|vga|uart|baud|shreg|shift|rx|tx|pixel|hsync|vsync|led|sw|seg|an|data|sample|peak/i;
     const i2cDivLeafRe = /^(qcnt|clk_cnt|div_cnt|cnt)$/i;
     const scanCntLeafRe = /^(scan|mux|refresh)_?cnt$/i;
+    const delayCntLeafRe = /^(dly|delay|wait)_?cnt$/i;
 
     for (const sig of this.signals.values()) {
       if (sig.isPort) continue;
@@ -2955,7 +3303,8 @@ export class Basys3JitSimulator {
       const isWidePrescaler = sig.width >= 18 && sig.width <= 32 && !excludeRe.test(leafName);
       const isI2cDivider = sig.width >= 7 && sig.width <= 13 && /i2c/i.test(sig.name) && i2cDivLeafRe.test(leafName);
       const isScanCounter = this.hasSevenSeg && sig.width >= 16 && sig.width <= 32 && scanCntLeafRe.test(leafName);
-      if (!isWidePrescaler && !isI2cDivider && !isScanCounter) continue;
+      const isDelayCounter = sig.width >= 20 && sig.width <= 32 && delayCntLeafRe.test(leafName);
+      if (!isWidePrescaler && !isI2cDivider && !isScanCounter && !isDelayCounter) continue;
 
       let allFf = true;
       for (let i = 0; i < sig.width; i++) {
@@ -2971,6 +3320,9 @@ export class Basys3JitSimulator {
       seenSig.add(key);
 
       const maxVal = sig.width === 32 ? 0xffffffff : ((1 << sig.width) - 1) >>> 0;
+      const customStep = isDelayCounter
+        ? 10000
+        : (isScanCounter ? 1024 : (isI2cDivider ? 10 : 0));
       this._turboCounters.push({
         name: sig.name,
         width: sig.width,
@@ -2980,7 +3332,7 @@ export class Basys3JitSimulator {
         streak: 0,
         isI2cDivider,
         learnedPeriod: 0,
-        customStep: isScanCounter ? 512 : (isI2cDivider ? 10 : 0),
+        customStep,
       });
     }
   }
@@ -3035,6 +3387,8 @@ export class Basys3JitSimulator {
       tc.streak = 0;
       tc.learnedPeriod = 0;
     }
+    if (this._pmodInoutPrev) this._pmodInoutPrev.fill(1);
+    this._i2cSettleCooldown = 0;
 
     // Re-apply physical board inputs (switches, buttons, PMOD inputs, UART RsRx & PS/2 idle high)
     if (this.clkNet >= 2) this.nets[this.clkNet] = 0;
@@ -3233,7 +3587,7 @@ export class Basys3JitSimulator {
       this._pmodInputMutated = false;
       pmodCb({ JA: ja, JB: jb, JC: jc, JXADC: jx }, this._setPmodInputBitFast, curCycle);
       if (this._pmodInputMutated) {
-        this._evalComb(v);
+        this._evalPmodInputComb(v);
       }
     }
   }
@@ -3746,6 +4100,24 @@ export class Basys3JitSimulator {
     const baseStep = Math.max(10, Math.min(this.turboFactor, 10000));
     let anyJumped = false;
 
+    // Detect 0 -> 1 rising release on any open-drain PMOD inout line (e.g. I2C SDA release for NACK)
+    // and hold 1-cycle I2C quarter-bit jumps for 2 clocks so 2-FF synchronizers always latch true NACK.
+    const inoutNets = this._pmodInoutNets;
+    if (inoutNets && inoutNets.length > 0) {
+      const prevInout = this._pmodInoutPrev;
+      let released = false;
+      for (let i = 0; i < inoutNets.length; i++) {
+        const curBit = v[inoutNets[i]];
+        if (prevInout[i] === 0 && curBit === 1) released = true;
+        prevInout[i] = curBit;
+      }
+      if (released) {
+        this._i2cSettleCooldown = 2;
+      } else if (this._i2cSettleCooldown > 0) {
+        this._i2cSettleCooldown--;
+      }
+    }
+
     for (let i = 0; i < counters.length; i++) {
       const tc = counters[i];
       const qNets = tc.qNets;
@@ -3757,24 +4129,38 @@ export class Basys3JitSimulator {
       cur = cur >>> 0;
 
       // Self-learning period for I2C quarter-bit dividers: learn exact reload value on first wrap,
-      // then jump directly 1 -> learnedPeriod (3 sim cycles/quarter-bit; preserves 2-FF ACK sync).
+      // then jump directly to learnedPeriod (1 sim cycle/quarter-bit while active; pauses 2 clocks
+      // on any open-drain inout release so 2-FF sda_sync always samples authentic ACK & NACK).
       if (tc.isI2cDivider) {
         if (cur === 0 && tc.prevVal >= 20 && tc.learnedPeriod === 0) {
           tc.learnedPeriod = tc.prevVal;
         }
-        if (cur === ((tc.prevVal + 1) >>> 0)) {
-          tc.streak++;
-          if (tc.learnedPeriod >= 20 && tc.streak >= 1 && cur >= 1 && cur < tc.learnedPeriod) {
+        if (tc.learnedPeriod >= 20) {
+          if (this._i2cSettleCooldown > 0) {
+            tc.prevVal = cur;
+            continue;
+          }
+          if (
+            (cur === 0 && tc.prevVal === tc.learnedPeriod) ||
+            (cur === ((tc.prevVal + 1) >>> 0) && cur >= 1 && cur < tc.learnedPeriod)
+          ) {
             const jumped = tc.learnedPeriod;
             for (let b = 0; b < w; b++) {
               v[qNets[b]] = (jumped >>> b) & 1;
             }
             tc.prevVal = jumped;
+            tc.streak++;
             anyJumped = true;
             continue;
           }
-          if (tc.learnedPeriod === 0 && tc.streak >= 2 && (cur % 10) === 1) {
-            const jumped = Math.min(cur + 8, tc.maxVal) >>> 0;
+          tc.streak = 0;
+          tc.prevVal = cur;
+          continue;
+        }
+        if (cur === ((tc.prevVal + 1) >>> 0)) {
+          tc.streak++;
+          if (tc.streak >= 2 && (cur % 10) === 2) {
+            const jumped = Math.min(cur + 7, tc.maxVal) >>> 0;
             if (jumped > cur) {
               for (let b = 0; b < w; b++) {
                 v[qNets[b]] = (jumped >>> b) & 1;
@@ -3792,11 +4178,11 @@ export class Basys3JitSimulator {
         continue;
       }
 
-      const step = tc.customStep ? Math.min(tc.customStep, baseStep) : baseStep;
+      const step = tc.customStep ? Math.min(tc.customStep, 10000) : baseStep;
       if (cur === ((tc.prevVal + 1) >>> 0)) {
         tc.streak++;
-        if (tc.streak >= 2 && (cur % step) === 1) {
-          const jumped = Math.min(cur + step - 2, tc.maxVal) >>> 0;
+        if (tc.streak >= 2 && (cur % step) === 2) {
+          const jumped = Math.min(cur + step - 3, tc.maxVal) >>> 0;
           if (jumped > cur) {
             for (let b = 0; b < w; b++) {
               v[qNets[b]] = (jumped >>> b) & 1;
@@ -3972,6 +4358,7 @@ export class Basys3JitSimulator {
     const clkMainPos = this._clockMainPos;
     const statefulPrims = this._statefulPrims;
     const numStateful = statefulPrims.length;
+    const hasAsync = this._evalAsyncControls !== null;
     const stepFast = this._stepFast;
     const fastPath = this._fastPath;
     const turboActive = this.turboMode && this._turboCounters.length > 0 && !options.disableTurbo;
@@ -4066,15 +4453,18 @@ export class Basys3JitSimulator {
         nextEventCycle = this._peekNextEventCycle();
       }
 
-      // 2. Execute 1 full clock cycle (when fastPath + turboActive, apply counter jumps BEFORE single evalDyn!)
+      // 2. Execute 1 full clock cycle (fuse turbo jump BEFORE single evalDyn when no async overrides)
       if (fastPath) {
-        if (turboActive) {
+        if (turboActive && !hasAsync) {
           clkMainPos(v, tmp);
           for (let sp = 0; sp < numStateful; sp++) statefulPrims[sp].clockMainPosedge(v);
           this._applyTurboAcceleration(true);
           evalDyn(v);
         } else {
           stepFast(v, tmp);
+          if (turboActive) {
+            this._applyTurboAcceleration(false);
+          }
         }
       } else {
         this._stepOneCycleGeneral();
