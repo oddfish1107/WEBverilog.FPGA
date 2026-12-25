@@ -69,7 +69,7 @@ if exist "toolchain\basys3-win64.tar.gz.part00" (
     echo [3/5] First-time setup: Reassembling bundled Basys 3 native toolchain archive...
     copy /b "toolchain\basys3-win64.tar.gz.part*" "%~dp0.tmp-work\basys3-win64.tar.gz" >nul
     if %ERRORLEVEL% EQU 0 (
-        echo [3/5] Extracting native Basys 3 toolchain (yosys, nextpnr-xilinx, xc7frames2bit, basys3-jtag)...
+        echo [3/5] Extracting native Basys 3 toolchain: yosys, nextpnr-xilinx, xc7frames2bit, basys3-jtag...
         if not exist "toolchain" mkdir "toolchain" >nul 2>&1
         tar -xzf "%~dp0.tmp-work\basys3-win64.tar.gz" -C "toolchain"
         del /q "%~dp0.tmp-work\basys3-win64.tar.gz" >nul 2>&1
@@ -80,8 +80,13 @@ if exist "toolchain\basys3-win64.tar.gz.part00" (
 )
 
 :toolchain_ready
-if exist "toolchain\basys3-win64\bin\yosys.exe" if exist "toolchain\basys3-win64\bin\nextpnr-xilinx.exe" if exist "toolchain\basys3-win64\bin\xc7frames2bit.exe" if exist "toolchain\basys3-win64\bin\basys3-jtag.exe" (
-    echo [3/5] Basys 3 Native Toolchain Ready (Zero Vivado Required).
+set "TC_OK=1"
+if not exist "toolchain\basys3-win64\bin\yosys.exe" set "TC_OK=0"
+if not exist "toolchain\basys3-win64\bin\nextpnr-xilinx.exe" set "TC_OK=0"
+if not exist "toolchain\basys3-win64\bin\xc7frames2bit.exe" set "TC_OK=0"
+if not exist "toolchain\basys3-win64\bin\basys3-jtag.exe" set "TC_OK=0"
+if "%TC_OK%"=="1" (
+    echo [3/5] Basys 3 Native Toolchain Ready - Zero Vivado Required.
 ) else (
     echo [3/5] [WARNING] Bundled native toolchain incomplete in toolchain\basys3-win64\.
     echo       Simulation will still run via WASM/JS; real .bit generation needs the bundled archive.
