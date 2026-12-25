@@ -6,6 +6,7 @@
   "main": "server/index.js",
   "scripts": {
     "prepare-vendor": "node -e \"import('fs').then(fs=>{fs.mkdirSync('public/vendor',{recursive:true});if(fs.existsSync('node_modules/elkjs/lib/elk.bundled.js'))fs.copyFileSync('node_modules/elkjs/lib/elk.bundled.js','public/vendor/elk.bundled.js');})\"",
+    "install-toolchain": "node scripts/install-basys3-toolchain.mjs",
     "postinstall": "npm run prepare-vendor",
     "start": "node server/index.js",
     "dev": "node server/index.js",

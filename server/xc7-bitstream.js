@@ -32,20 +32,49 @@ export const BUNDLED_PRJXRAY_ARTIX7 = path.join(BUNDLED_DB_DIR, 'prjxray-artix7'
 export const BUNDLED_CHIPDB = path.join(BUNDLED_DB_DIR, 'xc7a35tcpg236-1.bin');
 export const BUNDLED_PART_YAML = path.join(BUNDLED_PRJXRAY_ARTIX7, 'xc7a35tcpg236-1', 'part.yaml');
 export const BUNDLED_YOSYS_SHARE = path.join(BUNDLED_TOOLCHAIN_ROOT, 'share', 'yosys');
+export const BUNDLED_PYTHON_STDLIB = path.join(BUNDLED_TOOLCHAIN_ROOT, 'lib', 'python3.11', 'encodings', '__init__.py');
+export const BUNDLED_YOWASP_YOSYS = path.join(PROJECT_ROOT, 'node_modules', '@yowasp', 'yosys', 'gen', 'bundle.js');
+
+function findOnPath(names = []) {
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const full = path.join(dir, name);
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile() && st.size > 0) return full;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return null;
+}
 
 export function getBundledBinaries() {
-  const ext = process.platform === 'win32' ? '.exe' : '';
+  const isWin = process.platform === 'win32';
+  const ext = isWin ? '.exe' : '';
   const check = (name) => {
     const p = path.join(BUNDLED_BIN_DIR, `${name}${ext}`);
-    return fs.existsSync(p) ? p : null;
+    try {
+      const st = fs.statSync(p);
+      return st.isFile() && st.size > 0 ? p : null;
+    } catch {
+      return null;
+    }
   };
+  const nativeYosys = check('yosys') || findOnPath(isWin ? ['yosys.exe', 'yosys.bat'] : ['yosys']);
+  const openFPGALoader = check('openFPGALoader') || findOnPath(isWin ? ['openFPGALoader.exe'] : ['openFPGALoader']);
   return {
-    yosys: check('yosys'),
+    yosys: nativeYosys,
     yosysAbc: check('yosys-abc'),
+    yowaspYosys: fs.existsSync(BUNDLED_YOWASP_YOSYS) ? BUNDLED_YOWASP_YOSYS : null,
     nextpnrXilinx: check('nextpnr-xilinx'),
     xc7frames2bit: check('xc7frames2bit'),
+    bitread: check('bitread'),
     basys3Jtag: check('basys3-jtag'),
-    openFPGALoader: check('openFPGALoader'),
+    openFPGALoader,
+    pythonHome: fs.existsSync(BUNDLED_PYTHON_STDLIB) ? BUNDLED_TOOLCHAIN_ROOT : null,
     chipdb: fs.existsSync(BUNDLED_CHIPDB) ? BUNDLED_CHIPDB : null,
     prjxrayDb: fs.existsSync(BUNDLED_PRJXRAY_ARTIX7) ? BUNDLED_PRJXRAY_ARTIX7 : null,
     partYaml: fs.existsSync(BUNDLED_PART_YAML) ? BUNDLED_PART_YAML : null,
@@ -55,7 +84,14 @@ export function getBundledBinaries() {
 
 export function isOpenXC7Ready() {
   const b = getBundledBinaries();
-  return Boolean(b.yosys && b.nextpnrXilinx && b.xc7frames2bit && b.chipdb && b.prjxrayDb && b.partYaml);
+  return Boolean(
+    (b.yosys || b.yowaspYosys) &&
+    b.nextpnrXilinx &&
+    b.xc7frames2bit &&
+    b.chipdb &&
+    b.prjxrayDb &&
+    b.partYaml
+  );
 }
 
 /**
@@ -73,6 +109,7 @@ function runTool(exePath, args, { cwd, timeoutMs = 180000, envExtra = {}, onLine
       TMP: TMP_WORK_ROOT,
       TEMP: TMP_WORK_ROOT,
       PATH: `${BUNDLED_BIN_DIR}${path.delimiter}${process.env.PATH || ''}`,
+      ...(fs.existsSync(BUNDLED_PYTHON_STDLIB) ? { PYTHONHOME: BUNDLED_TOOLCHAIN_ROOT } : {}),
       ...envExtra
     };
 
@@ -271,7 +308,7 @@ export async function buildBasys3BitstreamOpenXC7({
 
   if (!isOpenXC7Ready()) {
     const missing = Object.entries({
-      'yosys.exe': bins.yosys,
+      'yosys (@yowasp/yosys or yosys.exe)': bins.yosys || bins.yowaspYosys,
       'nextpnr-xilinx.exe': bins.nextpnrXilinx,
       'xc7frames2bit.exe': bins.xc7frames2bit,
       'xc7a35tcpg236-1.bin': bins.chipdb,
@@ -285,17 +322,38 @@ export async function buildBasys3BitstreamOpenXC7({
       engine: 'openxc7-basys3',
       topModule: topModule || 'top',
       log,
+      toolchainMissing: true,
+      missingComponents: missing,
       durationMs: Math.round(performance.now() - startTime),
-      error: `Bundled Basys 3 native toolchain is incomplete (missing: ${missing.join(', ')}). Re-run 1_CLICK_VIVADO_WEB.bat to extract toolchain/basys3-win64.`
+      error: `Bundled Basys 3 openXC7 toolchain is incomplete (missing: ${missing.join(', ')}). Click "Install Basys 3 Toolchain Now" or run "node scripts/install-basys3-toolchain.mjs" (or 1_CLICK_VIVADO_WEB.bat).`
     };
   }
 
-  const normalizedFiles = (Array.isArray(files) ? files : []).filter((f) => f && f.path);
+  const stripBomLocal = (s) => {
+    const str = String(s ?? '');
+    return str.charCodeAt(0) === 0xfeff ? str.slice(1) : str;
+  };
+  const normalizedFiles = (Array.isArray(files) ? files : [])
+    .filter((f) => f && f.path)
+    .map((f) => {
+      const safePath = stripBomLocal(f.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const ext = path.posix.extname(safePath).toLowerCase();
+      let type = String(f.type || '').toLowerCase().trim();
+      if (!type) {
+        if (ext === '.xdc') type = 'xdc';
+        else if (/\.(mem|hex|mif|dat|coe|txt)$/i.test(safePath)) type = 'data';
+        else if (/\.(xci|xcix|veo)$/i.test(safePath)) type = 'ip';
+        else if (/(^|\/)(sim|tb|testbench)\//i.test(safePath) || /(^|[/_.-])(tb|testbench)([/_.-]|$)/i.test(path.posix.basename(safePath))) type = 'sim';
+        else if (ext === '.vh' || ext === '.svh') type = 'header';
+        else type = 'verilog';
+      }
+      return { path: safePath, type, content: stripBomLocal(f.content ?? f.code ?? f.text ?? '') };
+    });
   const designFiles = normalizedFiles.filter(
     (f) => f.type !== 'sim' && f.type !== 'xdc' && f.type !== 'data' && f.type !== 'ip'
   );
   const dataFiles = normalizedFiles.filter((f) => f.type === 'data');
-  const resolvedTop = String(topModule || '').trim() || 'top';
+  const resolvedTop = stripBomLocal(topModule || '').trim() || 'top';
 
   if (designFiles.length === 0) {
     return {
@@ -310,15 +368,16 @@ export async function buildBasys3BitstreamOpenXC7({
 
   const tmpDir = await createWorkspaceTempDir('openxc7-');
   try {
-    emit(`[1/4] Preparing openXC7 Basys 3 build for '${resolvedTop}' (xc7a35tcpg236-1, zero Vivado)...`);
+    const synthEngineLabel = bins.yosys ? 'native yosys' : '@yowasp/yosys WASM';
+    emit(`[1/4] Preparing openXC7 Basys 3 build for '${resolvedTop}' (xc7a35tcpg236-1, ${synthEngineLabel}, zero Vivado)...`);
 
     const readPaths = [];
     const includeDirs = new Set(['.']);
     for (const f of designFiles) {
-      const safeRel = String(f.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const safeRel = f.path;
       const dest = path.join(tmpDir, ...safeRel.split('/'));
       await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.writeFile(dest, String(f.content ?? ''), 'utf8');
+      await fsp.writeFile(dest, f.content, 'utf8');
       const dir = path.posix.dirname(safeRel);
       if (dir && dir !== '.') includeDirs.add(dir);
       if (f.type !== 'header' && !/\.(vh|svh)$/i.test(safeRel)) {
@@ -326,60 +385,165 @@ export async function buildBasys3BitstreamOpenXC7({
       }
     }
     for (const df of dataFiles) {
-      const safeRel = String(df.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const safeRel = df.path;
       const dest = path.join(tmpDir, ...safeRel.split('/'));
       await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.writeFile(dest, String(df.content ?? ''), 'utf8');
+      await fsp.writeFile(dest, df.content, 'utf8');
       const base = path.posix.basename(safeRel);
       if (base !== safeRel) {
-        await fsp.writeFile(path.join(tmpDir, base), String(df.content ?? ''), 'utf8');
+        await fsp.writeFile(path.join(tmpDir, base), df.content, 'utf8');
       }
     }
 
-    const rawXdc = String(xdcText || '').trim()
+    const rawXdc = stripBomLocal(xdcText || '').trim()
       || normalizedFiles.filter((f) => f.type === 'xdc').map((f) => f.content).join('\n\n');
     const nextpnrXdc = normalizeXdcForNextpnr(rawXdc);
     await fsp.writeFile(path.join(tmpDir, 'design.xdc'), nextpnrXdc, 'utf8');
 
-    const incFlags = [...includeDirs].map((d) => `-I"${d}"`).join(' ');
-    const readCmds = readPaths.map((p) => `read_verilog -sv ${incFlags} "${p}"`).join('\n');
-    const runSynth = async (useAbc9) => {
-      const flags = useAbc9 ? '-flatten -nowidelut -abc9 -arch xc7' : '-flatten -nowidelut -arch xc7';
-      const ys = [
-        readCmds,
-        `synth_xilinx ${flags} -top ${resolvedTop}`,
-        'stat -tech xilinx',
-        'write_json design.json',
-        ''
-      ].join('\n');
-      const ysPath = path.join(tmpDir, useAbc9 ? 'synth_abc9.ys' : 'synth_noabc9.ys');
-      await fsp.writeFile(ysPath, ys, 'utf8');
-      return runTool(bins.yosys, ['-s', path.basename(ysPath)], {
-        cwd: tmpDir,
-        timeoutMs: Math.min(timeoutMs, 120000),
-        onLine: (l) => {
-          if (/^(\d+\.|Executing|Warning:|ERROR:)/i.test(l.trim())) emit(`[yosys] ${l}`);
-        }
-      });
-    };
+    let yosysCombinedLog = '';
+    const designJsonPath = path.join(tmpDir, 'design.json');
 
-    // Stage 1: Yosys Artix-7 Synthesis
-    emit('[1/4] Running Yosys synth_xilinx -flatten -nowidelut -abc9 -arch xc7...');
-    let yRes = await runSynth(true);
-    if (yRes.code !== 0) {
-      emit('[yosys] Retrying without -abc9 fallback...');
-      yRes = await runSynth(false);
-    }
-    if (yRes.code !== 0 || !fs.existsSync(path.join(tmpDir, 'design.json'))) {
-      return {
-        ok: false,
-        engine: 'openxc7-basys3',
-        projectName,
-        topModule: resolvedTop,
-        log,
-        durationMs: Math.round(performance.now() - startTime),
-        error: `Yosys synthesis failed (exit=${yRes.code}). Check build log.`
+    // Stage 1: Artix-7 Synthesis (Native Yosys if present, else bundled @yowasp/yosys WASM)
+    if (bins.yosys) {
+      const incFlags = [...includeDirs].map((d) => `-I"${d}"`).join(' ');
+      const readCmds = readPaths.map((p) => `read_verilog -sv ${incFlags} "${p}"`).join('\n');
+      const runSynth = async (useAbc9) => {
+        const flags = useAbc9 ? '-flatten -nowidelut -abc9 -arch xc7' : '-flatten -nowidelut -arch xc7';
+        const ys = [
+          readCmds,
+          `synth_xilinx ${flags} -top ${resolvedTop}`,
+          'stat -tech xilinx',
+          'write_json design.json',
+          ''
+        ].join('\n');
+        const ysPath = path.join(tmpDir, useAbc9 ? 'synth_abc9.ys' : 'synth_noabc9.ys');
+        await fsp.writeFile(ysPath, ys, 'utf8');
+        return runTool(bins.yosys, ['-s', path.basename(ysPath)], {
+          cwd: tmpDir,
+          timeoutMs: Math.min(timeoutMs, 120000),
+          onLine: (l) => {
+            if (/^(\d+\.|Executing|Warning:|ERROR:)/i.test(l.trim())) emit(`[yosys] ${l}`);
+          }
+        });
       };
+
+      emit('[1/4] Running native Yosys synth_xilinx -flatten -nowidelut -abc9 -arch xc7...');
+      let yRes = await runSynth(true);
+      if (yRes.code !== 0) {
+        emit('[yosys] Retrying without -abc9 fallback...');
+        yRes = await runSynth(false);
+      }
+      yosysCombinedLog = `${yRes.stdout}\n${yRes.stderr}`;
+      if (yRes.code !== 0 || !fs.existsSync(designJsonPath)) {
+        return {
+          ok: false,
+          engine: 'openxc7-basys3',
+          projectName,
+          topModule: resolvedTop,
+          log,
+          durationMs: Math.round(performance.now() - startTime),
+          error: `Yosys synthesis failed (exit=${yRes.code}). Check build log.`
+        };
+      }
+    } else {
+      // Pure in-process @yowasp/yosys WebAssembly synthesis (zero native yosys.exe needed!)
+      emit('[1/4] Running @yowasp/yosys Artix-7 XC7 synthesis (in-process WASM)...');
+      const [{ runYosys }, { GATE2LUT_TECHMAP_V }] = await Promise.all([
+        import('@yowasp/yosys'),
+        import('../public/js/core/yosys-compile.js')
+      ]);
+
+      const putTree = (root, relPath, content) => {
+        const parts = relPath.split('/').filter(Boolean);
+        let cur = root;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+          cur = cur[parts[i]];
+        }
+        if (parts.length > 0) cur[parts[parts.length - 1]] = content;
+      };
+
+      const vfs = { '__gate2lut.v': GATE2LUT_TECHMAP_V };
+      for (const f of designFiles) putTree(vfs, f.path, f.content);
+      for (const df of dataFiles) {
+        putTree(vfs, df.path, df.content);
+        const base = path.posix.basename(df.path);
+        if (base !== df.path) vfs[base] = df.content;
+      }
+
+      const incFlags = [...includeDirs].map((d) => `-I${d}`).join(' ');
+      const wasmScript = [
+        ...readPaths.map((p) => `read_verilog -sv ${incFlags} ${p}`),
+        `synth_xilinx -flatten -nowidelut -family xc7 -top ${resolvedTop} -run :map_luts`,
+        'simplemap',
+        'techmap -map __gate2lut.v',
+        'opt_lut',
+        'clean',
+        'techmap -map +/xilinx/lut_map.v -map +/xilinx/cells_map.v -D LUT_WIDTH=6',
+        'xilinx_dffopt',
+        'opt_lut_ins -tech xilinx',
+        `synth_xilinx -flatten -nowidelut -family xc7 -top ${resolvedTop} -run finalize:edif`,
+        'stat -tech xilinx',
+        'write_json design.json'
+      ].join('; ');
+
+      const decOut = new TextDecoder();
+      const decErr = new TextDecoder();
+      let yOut = '';
+      let yErr = '';
+      let carry = '';
+      try {
+        const outFiles = await runYosys(['-p', wasmScript], vfs, {
+          stdout: (chunk) => {
+            if (!chunk) return;
+            const txt = typeof chunk === 'string' ? chunk : decOut.decode(chunk, { stream: true });
+            yOut += txt;
+            carry += txt;
+            const lines = carry.split(/\r?\n/);
+            carry = lines.pop() || '';
+            for (const l of lines) {
+              if (/^(\d+\.|Executing|Warning:|ERROR:)/i.test(l.trim())) emit(`[yosys-wasm] ${l}`);
+            }
+          },
+          stderr: (chunk) => {
+            if (!chunk) return;
+            const txt = typeof chunk === 'string' ? chunk : decErr.decode(chunk, { stream: true });
+            yErr += txt;
+          }
+        });
+        if (carry.trim() && /^(\d+\.|Executing|Warning:|ERROR:)/i.test(carry.trim())) {
+          emit(`[yosys-wasm] ${carry}`);
+        }
+        yosysCombinedLog = `${yOut}\n${yErr}`;
+        const jsonPayload = outFiles?.['design.json'];
+        if (!jsonPayload) {
+          return {
+            ok: false,
+            engine: 'openxc7-basys3',
+            projectName,
+            topModule: resolvedTop,
+            log,
+            durationMs: Math.round(performance.now() - startTime),
+            error: '@yowasp/yosys synthesis did not emit design.json. Check build log.'
+          };
+        }
+        await fsp.writeFile(designJsonPath, jsonPayload);
+      } catch (err) {
+        yosysCombinedLog = `${yOut}\n${yErr}`;
+        const errLine = yosysCombinedLog
+          .split(/\r?\n/)
+          .find((l) => /\bERROR:/i.test(l));
+        if (errLine) emit(`[yosys-wasm] ${errLine}`);
+        return {
+          ok: false,
+          engine: 'openxc7-basys3',
+          projectName,
+          topModule: resolvedTop,
+          log,
+          durationMs: Math.round(performance.now() - startTime),
+          error: errLine || `Yosys WASM synthesis failed: ${err?.message || String(err)}`
+        };
+      }
     }
 
     // Stage 2: nextpnr-xilinx Place & Route
@@ -468,7 +632,7 @@ export async function buildBasys3BitstreamOpenXC7({
       };
     }
 
-    const stats = parseOpenXC7Stats(`${yRes.stdout}\n${yRes.stderr}`, `${pnrRes.stdout}\n${pnrRes.stderr}`);
+    const stats = parseOpenXC7Stats(yosysCombinedLog, `${pnrRes.stdout}\n${pnrRes.stderr}`);
     emit(`[SUCCESS] Built ${bitFilename} (${bitBuf.length} bytes, IDCODE=${check.idcode || 'n/a'}) with zero Vivado!`);
 
     return {

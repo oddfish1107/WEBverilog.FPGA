@@ -718,7 +718,7 @@ function fileExistsExecutable(filePath) {
   if (!filePath) return false;
   try {
     const stat = fs.statSync(filePath);
-    return stat.isFile();
+    return stat.isFile() && stat.size > 0;
   } catch {
     return false;
   }
@@ -808,6 +808,10 @@ function probeBinaryVersion(binPath, args = ['--version'], timeoutMs = 2500) {
  */
 export async function detectToolchains({ forceRefresh = false } = {}) {
   if (_cachedToolchains && !forceRefresh) {
+    const liveBundled = getBundledBinaries();
+    _cachedToolchains.engines.openxc7 = isOpenXC7Ready();
+    _cachedToolchains.engines.basys3Jtag = Boolean(liveBundled.basys3Jtag);
+    _cachedToolchains.engines.openFPGALoader = Boolean(liveBundled.openFPGALoader);
     return _cachedToolchains;
   }
 
@@ -900,7 +904,7 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
       ];
 
   const vivadoPath = findFirstBinary(
-    isWin ? ['vivado.bat', 'vivado.exe', 'vivado'] : ['vivado'],
+    isWin ? ['vivado.bat', 'vivado.exe'] : ['vivado'],
     vivadoCandidates
   );
 

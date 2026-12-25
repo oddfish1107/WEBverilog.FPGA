@@ -6520,13 +6520,25 @@ class VivadoWebStudioApp {
       this._updateTopStatusBadge('Real .bit Failed', 'err');
       this._setStatusHint(errMsg, 'warn');
       this.tclConsole?.print(`ERROR: [openXC7] ${errMsg}`, 'error');
+      const actions = data?.toolchainMissing
+        ? [
+            { label: 'Close' },
+            {
+              label: 'Install Basys 3 Toolchain Now',
+              primary: true,
+              onClick: () => {
+                setTimeout(() => this.installBasys3ToolchainFlow({ retryBuild: true, showModal }), 20);
+              },
+            },
+          ]
+        : [{ label: 'Close', primary: true }];
       this._openModal(
         'Real Basys 3 Bitstream Build Failed',
         `<div class="viv-hw-cli-summary">
           <p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p>
           ${logStr ? `<pre class="viv-hw-cli-log">${escapeHtml(logStr.slice(-6000))}</pre>` : ''}
         </div>`,
-        [{ label: 'Close', primary: true }]
+        actions
       );
       return data;
     } catch (err) {
@@ -6534,6 +6546,53 @@ class VivadoWebStudioApp {
       this._updateTopStatusBadge('openXC7 Error', 'err');
       this._setStatusHint(`Bitstream build error: ${msg}`, 'warn');
       this.tclConsole?.print(`ERROR: [openXC7] ${msg}`, 'error');
+      return null;
+    } finally {
+      this.isBusy = false;
+    }
+  }
+
+  async installBasys3ToolchainFlow({ retryBuild = false, showModal = true } = {}) {
+    if (this.isBusy) return null;
+    this.isBusy = true;
+    this._updateTopStatusBadge('Installing openXC7...', 'running');
+    this._setStatusHint('Downloading & installing Basys 3 openXC7 toolchain (~110 MB, one-time setup)...');
+    this._appendCompilerLog('=== Installing Vivado-Free Basys 3 openXC7 Toolchain ===', false);
+    this.activateDockPanel('dock-log');
+
+    try {
+      const resp = await fetch('/api/hardware/install-toolchain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: false }),
+      });
+      const data = await resp.json();
+      if (data?.log) {
+        this._appendCompilerLog(Array.isArray(data.log) ? data.log.join('\n') : String(data.log), false);
+      }
+      if (resp.ok && data?.ok) {
+        this._updateTopStatusBadge('openXC7 Ready', 'ok');
+        this._setStatusHint('Basys 3 openXC7 toolchain installed successfully!', 'ok');
+        this.tclConsole?.print('INFO: [openXC7] Basys 3 native toolchain installed in toolchain/basys3-win64/.', 'info');
+        if (retryBuild) {
+          this.isBusy = false;
+          return this.buildPhysicalBitstreamFlow({ showModal });
+        }
+        return data;
+      }
+      const errMsg = data?.error || `HTTP ${resp.status} — Toolchain installation failed.`;
+      this._updateTopStatusBadge('Install Failed', 'err');
+      this._setStatusHint(errMsg, 'warn');
+      this._openModal(
+        'Basys 3 Toolchain Installation Failed',
+        `<div class="viv-hw-cli-summary"><p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p></div>`,
+        [{ label: 'Close', primary: true }]
+      );
+      return data;
+    } catch (err) {
+      const msg = err?.message || String(err);
+      this._updateTopStatusBadge('Install Error', 'err');
+      this._setStatusHint(`Toolchain install error: ${msg}`, 'warn');
       return null;
     } finally {
       this.isBusy = false;

@@ -33,6 +33,10 @@ import {
   buildPhysicalBitstreamWithVivado,
   programPhysicalBoardWithVivado
 } from './toolchains.js';
+import {
+  getToolchainInstallStatus,
+  installBasys3Toolchain
+} from '../scripts/install-basys3-toolchain.mjs';
 
 import {
   DEFAULT_WORKSPACE_SCHEMA_VERSION,
@@ -1234,6 +1238,50 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         return;
       }
 
+      if (decodedPathname === '/api/hardware/toolchain-status' && (method === 'GET' || method === 'HEAD')) {
+        const status = getToolchainInstallStatus();
+        sendJson(res, 200, { ok: true, ...status });
+        return;
+      }
+
+      if (decodedPathname === '/api/hardware/install-toolchain' && method === 'POST') {
+        const jobId = `hw_tc_${++jobSequence}`;
+        const body = await readJsonBody(req);
+        broadcastWs({
+          type: 'build-start',
+          jobId,
+          endpoint: '/api/hardware/install-toolchain',
+          stage: 'toolchain-install',
+          message: 'Installing Vivado-free Basys 3 openXC7 toolchain into toolchain/basys3-win64/...'
+        });
+
+        const result = await installBasys3Toolchain({
+          force: Boolean(body.force),
+          onProgress: (ev) =>
+            broadcastWs({ type: 'build-progress', jobId, endpoint: '/api/hardware/install-toolchain', ...ev })
+        });
+
+        await detectToolchains({ forceRefresh: true }).catch(() => {});
+
+        broadcastWs({
+          type: 'build-complete',
+          jobId,
+          endpoint: '/api/hardware/install-toolchain',
+          ok: Boolean(result?.ok),
+          durationMs: result?.durationMs || 0
+        });
+
+        sendJson(res, 200, {
+          ok: Boolean(result?.ok),
+          alreadyInstalled: Boolean(result?.alreadyInstalled),
+          status: result?.status || getToolchainInstallStatus(),
+          log: Array.isArray(result?.log) ? result.log : [],
+          durationMs: result?.durationMs || 0,
+          error: result?.error || null
+        });
+        return;
+      }
+
       if (
         (decodedPathname === '/api/hardware/bitstream' || decodedPathname === '/api/vivado/bitstream') &&
         method === 'POST'
@@ -1298,6 +1346,8 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           fmaxMhz: result?.fmaxMhz ?? null,
           log: Array.isArray(result?.log) ? result.log : [],
           durationMs: result?.durationMs || 0,
+          toolchainMissing: Boolean(result?.toolchainMissing),
+          missingComponents: Array.isArray(result?.missingComponents) ? result.missingComponents : [],
           error: result?.error || null
         });
         return;
