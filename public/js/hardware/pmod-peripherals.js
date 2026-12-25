@@ -485,6 +485,8 @@ export class VirtualLcd1602I2c {
     this.rwBit = 0;
     this.addressed = false;
     this.lastAddress = null;
+    this.sdaAckLow = false;
+    this._ackRisingSeen = false;
 
     // PCF8574 -> HD44780 4-bit strobe latch state
     this._prevE = 0;
@@ -524,17 +526,21 @@ export class VirtualLcd1602I2c {
     let byteCompleted = false;
 
     // 1. START / Repeated START: SCL stays HIGH while SDA falls 1 -> 0
-    if (this.prevScl === 1 && s === 1 && this.prevSda === 1 && d === 0) {
+    if (this.prevScl === 1 && s === 1 && this.prevSda === 1 && d === 0 && !this.sdaAckLow) {
       this.i2cState = 'ADDR';
       this.bitCount = 0;
       this.shiftByte = 0;
       this.addressed = false;
+      this.sdaAckLow = false;
+      this._ackRisingSeen = false;
     }
     // 2. STOP: SCL stays HIGH while SDA rises 0 -> 1
-    else if (this.prevScl === 1 && s === 1 && this.prevSda === 0 && d === 1) {
+    else if (this.prevScl === 1 && s === 1 && this.prevSda === 0 && d === 1 && !this.sdaAckLow) {
       this.i2cState = 'IDLE';
       this.bitCount = 0;
       this.addressed = false;
+      this.sdaAckLow = false;
+      this._ackRisingSeen = false;
     }
     // 3. SCL Rising Edge: sample SDA
     else if (this.prevScl === 0 && s === 1) {
@@ -550,10 +556,11 @@ export class VirtualLcd1602I2c {
           }
           this.i2cState = 'ADDR_ACK';
           this.bitCount = 0;
+          this._ackRisingSeen = false;
         }
       } else if (this.i2cState === 'ADDR_ACK') {
-        // 9th clock pulse (ACK cycle)
-        this.i2cState = this.addressed ? 'DATA' : 'IGNORE';
+        // 9th clock pulse rising edge (master samples our ACK)
+        this._ackRisingSeen = true;
         this.bitCount = 0;
         this.shiftByte = 0;
       } else if (this.i2cState === 'DATA') {
@@ -564,12 +571,35 @@ export class VirtualLcd1602I2c {
           byteCompleted = true;
           this.i2cState = 'DATA_ACK';
           this.bitCount = 0;
+          this._ackRisingSeen = false;
         }
       } else if (this.i2cState === 'DATA_ACK') {
-        // 9th clock pulse (ACK cycle) -> ready for subsequent data byte in same burst
-        this.i2cState = 'DATA';
+        // 9th clock pulse rising edge (master samples our ACK)
+        this._ackRisingSeen = true;
         this.bitCount = 0;
         this.shiftByte = 0;
+      }
+    }
+    // 4. SCL Falling Edge: drive/release open-drain ACK on SDA (strictly while SCL is LOW)
+    else if (this.prevScl === 1 && s === 0) {
+      if (this.i2cState === 'ADDR_ACK') {
+        if (!this._ackRisingSeen) {
+          this.sdaAckLow = Boolean(this.addressed);
+        } else {
+          this.sdaAckLow = false;
+          this._ackRisingSeen = false;
+          this.i2cState = this.addressed ? 'DATA' : 'IGNORE';
+        }
+      } else if (this.i2cState === 'DATA_ACK') {
+        if (!this._ackRisingSeen) {
+          this.sdaAckLow = Boolean(this.addressed);
+        } else {
+          this.sdaAckLow = false;
+          this._ackRisingSeen = false;
+          this.i2cState = 'DATA';
+        }
+      } else {
+        this.sdaAckLow = false;
       }
     }
 

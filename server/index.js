@@ -27,6 +27,9 @@ import {
   synthesizeWithToolchain,
   simulateWithToolchain,
   buildVivadoExportBundle,
+  buildBasys3BitstreamOpenXC7,
+  detectPhysicalBasys3,
+  flashPhysicalBasys3,
   buildPhysicalBitstreamWithVivado,
   programPhysicalBoardWithVivado
 } from './toolchains.js';
@@ -1112,6 +1115,7 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           xdcText: body.xdcText || '',
           topModule: body.topModule || '',
           forceWasm: Boolean(body.forceWasm),
+          settings: body.settings || null,
           onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId, endpoint: '/api/synthesize', ...ev })
         });
 
@@ -1222,27 +1226,36 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
       }
 
       // ======================================================================
-      // REAL AMD VIVADO CLI BITSTREAM BUILD & JTAG PROGRAMMER API
+      // VIVADO-FREE BASYS 3 OPENXC7 BITSTREAM BUILD & JTAG FLASH API
       // ======================================================================
-      if (decodedPathname === '/api/vivado/bitstream' && method === 'POST') {
-        const jobId = `vivado_bit_${++jobSequence}`;
+      if (decodedPathname === '/api/hardware/detect' && (method === 'GET' || method === 'HEAD')) {
+        const result = await detectPhysicalBasys3();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (
+        (decodedPathname === '/api/hardware/bitstream' || decodedPathname === '/api/vivado/bitstream') &&
+        method === 'POST'
+      ) {
+        const jobId = `hw_bit_${++jobSequence}`;
         const body = await readJsonBody(req);
         broadcastWs({
           type: 'build-start',
           jobId,
-          endpoint: '/api/vivado/bitstream',
-          stage: 'vivado-cli',
-          message: 'Starting AMD Vivado CLI bitstream build (xc7a35tcpg236-1)...'
+          endpoint: '/api/hardware/bitstream',
+          stage: 'openxc7',
+          message: 'Starting Vivado-free openXC7 Basys 3 bitstream build (xc7a35tcpg236-1)...'
         });
 
-        const result = await buildPhysicalBitstreamWithVivado({
+        const result = await buildBasys3BitstreamOpenXC7({
           projectName: body.projectName || body.topModule || 'basys3_design',
           files: body.files || [],
           xdcText: body.xdcText || '',
           topModule: body.topModule || '',
           settings: body.settings || null,
           timeoutMs: body.timeoutMs,
-          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId, endpoint: '/api/vivado/bitstream', ...ev })
+          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId, endpoint: '/api/hardware/bitstream', ...ev })
         });
 
         if (result?.ok && result.bitBase64) {
@@ -1260,9 +1273,9 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         broadcastWs({
           type: 'build-complete',
           jobId,
-          endpoint: '/api/vivado/bitstream',
+          endpoint: '/api/hardware/bitstream',
           ok: Boolean(result?.ok),
-          engine: result?.engine || 'amd-vivado-cli',
+          engine: result?.engine || 'openxc7-basys3',
           topModule: result?.topModule || '',
           bitFilename: result?.bitFilename || null,
           bitSizeBytes: result?.bitSizeBytes || 0,
@@ -1271,15 +1284,18 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
 
         sendJson(res, 200, {
           ok: Boolean(result?.ok),
-          engine: result?.engine || 'amd-vivado-cli',
+          engine: result?.engine || 'openxc7-basys3',
           jobId,
           topModule: result?.topModule || '',
           bitFilename: result?.bitFilename || null,
           bitSizeBytes: result?.bitSizeBytes || 0,
-          downloadUrl: result?.ok ? `/api/vivado/bitstream/${jobId}` : null,
+          idcode: result?.idcode || null,
+          isBasys3: Boolean(result?.isBasys3),
+          downloadUrl: result?.ok ? `/api/hardware/bitstream/${jobId}` : null,
           bitBase64: result?.bitBase64 || null,
           utilizationReport: result?.utilizationReport || '',
           timingReport: result?.timingReport || '',
+          fmaxMhz: result?.fmaxMhz ?? null,
           log: Array.isArray(result?.log) ? result.log : [],
           durationMs: result?.durationMs || 0,
           error: result?.error || null
@@ -1287,8 +1303,14 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
         return;
       }
 
-      if (decodedPathname.startsWith('/api/vivado/bitstream/') && (method === 'GET' || method === 'HEAD')) {
-        const jobId = decodedPathname.slice('/api/vivado/bitstream/'.length);
+      if (
+        (decodedPathname.startsWith('/api/hardware/bitstream/') || decodedPathname.startsWith('/api/vivado/bitstream/')) &&
+        (method === 'GET' || method === 'HEAD')
+      ) {
+        const prefix = decodedPathname.startsWith('/api/hardware/bitstream/')
+          ? '/api/hardware/bitstream/'
+          : '/api/vivado/bitstream/';
+        const jobId = decodedPathname.slice(prefix.length);
         if (!jobId || jobId.includes('/')) {
           sendJson(res, 400, { ok: false, error: 'Invalid bitstream job ID.' });
           return;
@@ -1306,27 +1328,28 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           'Cache-Control': 'no-store',
           'Content-Length': cached.buffer.length
         });
-        if (method === 'HEAD') {
-          res.end();
-        } else {
-          res.end(cached.buffer);
-        }
+        if (method === 'HEAD') res.end();
+        else res.end(cached.buffer);
         return;
       }
 
-      if (decodedPathname === '/api/vivado/program' && method === 'POST') {
-        const progJobId = `vivado_prog_${++jobSequence}`;
+      if (
+        (decodedPathname === '/api/hardware/flash' || decodedPathname === '/api/vivado/program') &&
+        method === 'POST'
+      ) {
+        const progJobId = `hw_flash_${++jobSequence}`;
         const body = await readJsonBody(req);
 
         let resolvedBitBase64 = typeof body.bitBase64 === 'string' ? body.bitBase64 : '';
-        let resolvedBitFilename = body.bitFilename || 'design.bit';
+        let resolvedBitFilename = body.bitFilename || `${body.topModule || 'design'}.bit`;
+        let buildMeta = null;
 
         if (!resolvedBitBase64 && typeof body.jobId === 'string' && body.jobId.trim()) {
           const cached = bitstreamCache.get(body.jobId.trim());
           if (!cached) {
             sendJson(res, 404, {
               ok: false,
-              engine: 'amd-vivado-cli',
+              engine: 'none',
               error: `Cached bitstream job "${body.jobId.trim()}" not found.`
             });
             return;
@@ -1335,33 +1358,70 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           resolvedBitFilename = body.bitFilename || cached.bitFilename || 'design.bit';
         }
 
+        // One-click build + flash when caller sends HDL files directly
+        if (!resolvedBitBase64 && Array.isArray(body.files) && body.files.length > 0) {
+          buildMeta = await buildBasys3BitstreamOpenXC7({
+            projectName: body.projectName || body.topModule || 'basys3_design',
+            files: body.files,
+            xdcText: body.xdcText || '',
+            topModule: body.topModule || '',
+            onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId: progJobId, endpoint: '/api/hardware/flash', ...ev })
+          });
+          if (!buildMeta.ok || !buildMeta.bitBase64) {
+            sendJson(res, 200, {
+              ok: false,
+              stage: 'bitstream',
+              engine: buildMeta.engine,
+              build: buildMeta,
+              error: buildMeta.error || 'Bitstream build failed.',
+              log: buildMeta.log || []
+            });
+            return;
+          }
+          resolvedBitBase64 = buildMeta.bitBase64;
+          resolvedBitFilename = buildMeta.bitFilename;
+          const bitBuf = Buffer.from(resolvedBitBase64, 'base64');
+          cacheBitstream(progJobId, {
+            buffer: bitBuf,
+            bitFilename: resolvedBitFilename,
+            bitSizeBytes: bitBuf.length,
+            topModule: buildMeta.topModule || '',
+            createdAt: new Date().toISOString()
+          });
+        }
+
         broadcastWs({
           type: 'build-start',
           jobId: progJobId,
-          endpoint: '/api/vivado/program',
-          stage: 'vivado-program',
-          message: `Programming Basys 3 over JTAG (${body.hwServerUrl || 'localhost:3121'})...`
+          endpoint: '/api/hardware/flash',
+          stage: 'basys3-flash',
+          message: `Flashing physical Basys 3 over USB-JTAG (no Vivado): ${resolvedBitFilename}`
         });
 
-        const result = await programPhysicalBoardWithVivado({
+        const result = await flashPhysicalBasys3({
           bitBase64: resolvedBitBase64,
           bitFilename: resolvedBitFilename,
-          hwServerUrl: body.hwServerUrl || 'localhost:3121',
+          freqHz: Number(body.freqHz) || 6_000_000,
           timeoutMs: body.timeoutMs,
-          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId: progJobId, endpoint: '/api/vivado/program', ...ev })
+          onProgress: (ev) => broadcastWs({ type: 'build-progress', jobId: progJobId, endpoint: '/api/hardware/flash', ...ev })
         });
 
         broadcastWs({
           type: 'build-complete',
           jobId: progJobId,
-          endpoint: '/api/vivado/program',
+          endpoint: '/api/hardware/flash',
           ok: Boolean(result?.ok),
-          engine: result?.engine || 'amd-vivado-cli',
-          hwServerUrl: result?.hwServerUrl || 'localhost:3121',
+          engine: result?.engine || 'none',
           durationMs: result?.durationMs || 0
         });
 
-        sendJson(res, 200, result);
+        sendJson(res, 200, {
+          ...result,
+          jobId: progJobId,
+          bitFilename: resolvedBitFilename,
+          downloadUrl: `/api/hardware/bitstream/${progJobId}`,
+          build: buildMeta
+        });
         return;
       }
 

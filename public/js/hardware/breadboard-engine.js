@@ -2392,6 +2392,8 @@ export class BreadboardDeviceRuntime {
     this._lcdSclBit = 0;
     this._lcdSdaHdr = -1;
     this._lcdSdaBit = 0;
+    this._lcdSdaHeader = null;
+    this._lcdLastAckDrive = -1;
   }
 
   /**
@@ -2437,6 +2439,7 @@ export class BreadboardDeviceRuntime {
     this.lcd.reset();
     this._lcdPrevScl = -1;
     this._lcdPrevSda = -1;
+    this._lcdLastAckDrive = -1;
 
     this.refreshCircuit();
   }
@@ -2499,6 +2502,8 @@ export class BreadboardDeviceRuntime {
     this._lcdSclBit = lcdDev.pins.scl ? lcdDev.pins.scl.bit : 0;
     this._lcdSdaHdr = lcdDev.pins.sda ? (HEADER_TO_IDX[lcdDev.pins.sda.header] ?? -1) : -1;
     this._lcdSdaBit = lcdDev.pins.sda ? lcdDev.pins.sda.bit : 0;
+    this._lcdSdaHeader = lcdDev.pins.sda ? lcdDev.pins.sda.header : null;
+    this._lcdLastAckDrive = -1;
     if (!this._lcdOk) {
       this._lcdPrevScl = -1;
       this._lcdPrevSda = -1;
@@ -2918,7 +2923,7 @@ export class BreadboardDeviceRuntime {
     }
 
     // ------------------------------------------------------------------------
-    // 3. LCD1602 I2C (PCF8574 @ 0x27 / 0x3F)
+    // 3. LCD1602 I2C (PCF8574 @ 0x27 / 0x3F) with real open-drain ACK drive
     // ------------------------------------------------------------------------
     if (this._lcdOk) {
       const sclMask = this._lcdSclHdr === 0 ? m0 : (this._lcdSclHdr === 1 ? m1 : m2);
@@ -2929,6 +2934,19 @@ export class BreadboardDeviceRuntime {
         this._lcdPrevScl = scl;
         this._lcdPrevSda = sda;
         this.lcd.feedI2cPins(scl, sda);
+      }
+      if (this._lcdSdaHeader && setPmodInputBit) {
+        const wantSda = this.lcd.sdaAckLow ? 0 : 1;
+        if (wantSda !== this._lcdLastAckDrive) {
+          this._lcdLastAckDrive = wantSda;
+          setPmodInputBit(this._lcdSdaHeader, this._lcdSdaBit, wantSda);
+        }
+      }
+    } else if (this._lcdSdaHeader && setPmodInputBit) {
+      // Disconnected/unpowered LCD1602 leaves open-drain pull-up HIGH (NACK)
+      if (this._lcdLastAckDrive !== 1) {
+        this._lcdLastAckDrive = 1;
+        setPmodInputBit(this._lcdSdaHeader, this._lcdSdaBit, 1);
       }
     }
 

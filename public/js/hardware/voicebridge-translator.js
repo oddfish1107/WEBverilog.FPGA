@@ -638,3 +638,147 @@ export class VoiceBridgeSpeechController {
     }
   }
 }
+
+/* ==========================================================================
+ * 6. Real VoiceBridge 2 Mbaud Binary UART Protocol (matches fpga_link.py)
+ * ========================================================================== */
+
+export const VB_UART_BAUD = 2_000_000;
+export const VB_CMD_FLUSH = 0x7F;
+export const VB_CMD_LCD = 0x7E;
+export const VB_CMD_STATUS = 0x7C;
+export const VB_CMD_LATENCY = 0x7B;
+export const VB_CREDIT_BYTE = 0x4B;
+
+/**
+ * Encodes `0x7E` + 32 printable ASCII bytes (0x20..0x7D) for `uart_rx_demux.v`.
+ */
+export function encodeVoiceBridgeLcdCommand(line0 = '', line1 = '') {
+  const l0 = stripVietnameseAccents(line0).slice(0, 16).padEnd(16, ' ');
+  const l1 = stripVietnameseAccents(line1).slice(0, 16).padEnd(16, ' ');
+  const out = new Uint8Array(33);
+  out[0] = VB_CMD_LCD;
+  const text = l0 + l1;
+  for (let i = 0; i < 32; i++) {
+    const code = text.charCodeAt(i);
+    out[i + 1] = (code >= 0x20 && code <= 0x7D) ? code : 0x20;
+  }
+  return out;
+}
+
+/**
+ * Encodes `0x7C` + status byte `{dirEn2Vi, vadActive, state[2:0]}`.
+ * state: 0=Idle, 1=Listening (rEC), 2=Translating (trAn), 3=Playing (PLAy), 4=Error (Err)
+ */
+export function encodeVoiceBridgeStatusCommand(state = 0, vadActive = false, dirEn2Vi = false) {
+  const b = (Number(state) & 0x07) | (vadActive ? 0x08 : 0) | (dirEn2Vi ? 0x10 : 0);
+  return new Uint8Array([VB_CMD_STATUS, b & 0x7F]);
+}
+
+/**
+ * Encodes `0x7B` + sec + centiseconds for `seven_seg_ctrl.v` latency display.
+ */
+export function encodeVoiceBridgeLatencyCommand(seconds = 0) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) {
+    return new Uint8Array([VB_CMD_LATENCY, 0, 0]);
+  }
+  const totalCs = Math.min(Math.round(s * 100), 9999);
+  const sec = Math.min(Math.floor(totalCs / 100), 99);
+  const csec = totalCs % 100;
+  return new Uint8Array([VB_CMD_LATENCY, sec & 0x7F, csec & 0x7F]);
+}
+
+/**
+ * Encodes `0x7F 0x7F` audio FIFO flush command.
+ */
+export function encodeVoiceBridgeFlushCommand() {
+  return new Uint8Array([VB_CMD_FLUSH, VB_CMD_FLUSH]);
+}
+
+/**
+ * Packs normalized Float32 PCM samples (-1..+1) into self-syncing 3-byte UART frames
+ * `[1 s20..s14] [0 s13..s7] [0 s6..s0]` matching `fpga_link.py:pack_audio_samples`.
+ */
+export function encodeVoiceBridgeAudioFrames(floatSamples, volume = 0.45) {
+  if (!floatSamples || !floatSamples.length) return new Uint8Array(0);
+  const vol = Math.max(0, Math.min(1, Number(volume) || 0.45));
+  const out = new Uint8Array(floatSamples.length * 3);
+  for (let i = 0; i < floatSamples.length; i++) {
+    const raw = Math.round(floatSamples[i] * 32767 * vol);
+    const s16 = Math.max(-32768, Math.min(32767, raw));
+    const v = (s16 << 5) & 0x1FFFFF;
+    const base = i * 3;
+    out[base] = 0x80 | ((v >>> 14) & 0x7F);
+    out[base + 1] = (v >>> 7) & 0x7F;
+    out[base + 2] = v & 0x7F;
+  }
+  return out;
+}
+
+/**
+ * Stateful parser for FPGA -> Host 2 Mbaud UART stream (`audio_uart_streamer.v`).
+ */
+export class VoiceBridgeUartRxParser {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.st = 0;
+    this.b0 = 0;
+    this.b1 = 0;
+    this.credits = 0;
+    this.telemetry = {
+      btnU: false,
+      btnD: false,
+      btnL: false,
+      btnR: false,
+      sw1Vad: false,
+      sw2En2Vi: false,
+      lcdOk: false,
+      lcdAddr3f: false,
+      sw3Nr: true,
+      micOverflow: false,
+    };
+  }
+
+  feed(bytes) {
+    let creditsAdded = 0;
+    let micSamples = 0;
+    let telemetryChanged = false;
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i] & 0xFF;
+      if (b & 0x80) {
+        this.b0 = b & 0x7F;
+        this.st = 1;
+      } else if (this.st === 1) {
+        this.b1 = b;
+        this.st = 2;
+      } else if (this.st === 2) {
+        micSamples++;
+        this.st = 0;
+      } else if (b === VB_CREDIT_BYTE) {
+        creditsAdded++;
+        this.credits++;
+      } else if ((b & 0xC0) === 0x00) {
+        const v = b & 0x3F;
+        this.telemetry.btnU = Boolean(v & 0x01);
+        this.telemetry.btnD = Boolean(v & 0x02);
+        this.telemetry.btnL = Boolean(v & 0x04);
+        this.telemetry.btnR = Boolean(v & 0x08);
+        this.telemetry.sw1Vad = Boolean(v & 0x10);
+        this.telemetry.sw2En2Vi = Boolean(v & 0x20);
+        telemetryChanged = true;
+      } else if ((b & 0xF0) === 0x60) {
+        const v = b & 0x0F;
+        this.telemetry.lcdOk = Boolean(v & 0x01);
+        this.telemetry.lcdAddr3f = Boolean(v & 0x02);
+        this.telemetry.sw3Nr = Boolean(v & 0x04);
+        this.telemetry.micOverflow = Boolean(v & 0x08);
+        telemetryChanged = true;
+      }
+    }
+    return { creditsAdded, micSamples, telemetryChanged, telemetry: { ...this.telemetry } };
+  }
+}

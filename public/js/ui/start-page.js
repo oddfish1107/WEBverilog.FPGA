@@ -303,7 +303,7 @@ export function renderStartPageMarkup({
                 <button type="button" class="vsp-action-link" data-vsp-action="open-example">
                   <span class="vsp-action-link-main">
                     <span class="vsp-action-link-label">Open Example Project</span>
-                    <span class="vsp-action-link-desc">Browse VoiceBridge 2026, Vivado Classic, MicroBlaze-V RV32I SoC, and Basys 3 designs</span>
+                    <span class="vsp-action-link-desc">Browse Voicebridge Lab 1, Lab 2, and VoiceBridge 2026 (Real Basys 3 System)</span>
                   </span>
                   ${CHEVRON_SVG}
                 </button>

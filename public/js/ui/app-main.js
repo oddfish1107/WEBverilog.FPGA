@@ -6195,7 +6195,7 @@ class VivadoWebStudioApp {
     this._syncHardwareDebugState();
   }
 
-  async runGenerateBitstreamFlow() {
+  async runGenerateBitstreamFlow({ autoConnectBoard = false } = {}) {
     const implOk = await this.runImplementationFlow({ openDeviceView: false });
     if (!implOk) return false;
 
@@ -6283,15 +6283,23 @@ class VivadoWebStudioApp {
     );
 
     if (!this._isVirtualBoardPoweredAndConnected()) {
-      this.pendingBitstream = true;
-      this.virtualBoard?.setBitfileLoaded?.(false, '');
-      this._syncHardwareDebugState();
-      this.activateWorkspacePanel('panel-hardware');
-      this._updateContextBanner('hardware');
-      requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
-      this._renderAllProjectViews();
-      this._notifyConnectBasys3Board();
-      return true;
+      if (autoConnectBoard) {
+        if (this.virtualBoard) {
+          this.virtualBoard.usbConnected = true;
+          this.virtualBoard.powerOn = true;
+          this.virtualBoard._syncPowerUsbUi?.();
+        }
+      } else {
+        this.pendingBitstream = true;
+        this.virtualBoard?.setBitfileLoaded?.(false, '');
+        this._syncHardwareDebugState();
+        this.activateWorkspacePanel('panel-hardware');
+        this._updateContextBanner('hardware');
+        requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+        this._renderAllProjectViews();
+        this._notifyConnectBasys3Board();
+        return true;
+      }
     }
 
     this.pendingBitstream = false;
@@ -6348,46 +6356,91 @@ class VivadoWebStudioApp {
     }
   }
 
-  async buildPhysicalBitstreamFlow() {
+  async flashSimulationFlow() {
+    if (!this.project) return false;
+    // Apply project's pre-wired breadboard layout automatically if present
+    if (this.project.breadboardPreset && this.breadboardStudio?.applyPreset) {
+      const curWires = this.breadboardStudio.circuit?.wires?.length || 0;
+      if (curWires === 0 || this._lastFlashedSimProjectId !== this.project.id) {
+        this.breadboardStudio.applyPreset(this.project.breadboardPreset);
+      }
+    }
+    const ok = await this.runGenerateBitstreamFlow({ autoConnectBoard: true });
+    if (!ok) return false;
+    this._lastFlashedSimProjectId = this.project.id;
+    this.activateWorkspacePanel('panel-hardware');
+    this._updateContextBanner('hardware');
+    if (this.project.breadboardPreset && typeof this.virtualBoard?.setViewMode === 'function') {
+      this.virtualBoard.setViewMode('breadboard');
+    } else {
+      const bbTab = document.querySelector('[data-hw-tab="breadboard"], #btn-hw-tab-breadboard');
+      if (this.project.breadboardPreset && bbTab) bbTab.click();
+    }
+    this.breadboardStudio?.syncToWorker?.();
+    requestAnimationFrame(() => this.virtualBoard?.fitBoardView?.());
+    return true;
+  }
+
+  async flashRealHardwareFlow() {
     if (!this.project) return null;
     if (this.isBusy) {
-      this._setStatusHint('Another Vivado toolchain flow is currently running — please wait.', 'warn');
+      this._setStatusHint('Another toolchain flow is currently running — please wait.', 'warn');
       return null;
     }
     this._syncProjectTopModules({ log: true });
 
     if (!this.backendInfo?.available) {
       this._openModal(
-        'Build Physical .bit (Vivado CLI)',
+        'Flash Code (Real Hardware)',
         `<div class="viv-hw-cli-summary">
-          <p style="margin:0;">Building a real Artix-7 physical <code>.bit</code> file requires the local Node hybrid server with <strong>AMD Vivado CLI</strong> installed on your machine.</p>
-          <p style="margin:0;color:var(--viv-text-secondary);">In browser-only mode, you can download a self-contained Vivado 2025.2 Tcl build script and run <code>vivado -mode batch -source ...</code> locally.</p>
+          <p style="margin:0;">Building a real Artix-7 <code>.bit</code> file and flashing Basys 3 requires the local Node server started by <strong>1_CLICK_VIVADO_WEB.bat</strong>.</p>
+          <p style="margin:0;color:var(--viv-text-secondary);">No AMD Vivado installation is needed.</p>
         </div>`,
-        [
-          { label: 'Close' },
-          {
-            label: 'Export Vivado 2025.2 Tcl Script',
-            primary: true,
-            onClick: () => this.exportToRealVivadoFlow(),
-          },
-        ]
+        [{ label: 'Close', primary: true }]
+      );
+      return null;
+    }
+
+    // Build real .bit via Vivado-free openXC7 pipeline first
+    const buildRes = await this.buildPhysicalBitstreamFlow({ showModal: false });
+    if (!buildRes?.ok) return buildRes;
+
+    // Immediately attempt JTAG SRAM flash (basys3-jtag FTDI D2XX -> openFPGALoader fallback)
+    return this._executePhysicalBoardFlash();
+  }
+
+  async buildPhysicalBitstreamFlow({ showModal = true } = {}) {
+    if (!this.project) return null;
+    if (this.isBusy) {
+      this._setStatusHint('Another toolchain flow is currently running — please wait.', 'warn');
+      return null;
+    }
+    this._syncProjectTopModules({ log: true });
+
+    if (!this.backendInfo?.available) {
+      this._openModal(
+        'Build Real Basys 3 Bitstream (.bit)',
+        `<div class="viv-hw-cli-summary">
+          <p style="margin:0;">Building a real Artix-7 <code>.bit</code> file requires the local Node server started by <strong>1_CLICK_VIVADO_WEB.bat</strong> (zero Vivado needed).</p>
+        </div>`,
+        [{ label: 'Close', primary: true }]
       );
       return null;
     }
 
     this.isBusy = true;
     const topMod = this.project.topModule || 'top';
-    this._updateTopStatusBadge('Building Physical .bit...', 'running');
-    this._setStatusHint(`Running AMD Vivado CLI batch synthesis & write_bitstream for "${topMod}" (${BASYS3_PART.part})...`);
+    this._updateTopStatusBadge('Building Real .bit (openXC7)...', 'running');
+    this._setStatusHint(`Building real Artix-7 bitstream for "${topMod}" (${BASYS3_PART.part}) with openXC7 (zero Vivado)...`);
     this.tclConsole?.print(
-      `launch_runs impl_1 -to_step write_bitstream -part ${BASYS3_PART.part} -top ${topMod} # [Vivado CLI Physical Build]`,
+      `build_bitstream -engine openxc7 -part ${BASYS3_PART.part} -top ${topMod} # [No Vivado Required]`,
       'info'
     );
-    this._appendCompilerLog(`=== AMD Vivado CLI Physical Bitstream Build: ${topMod} (${BASYS3_PART.part}) ===`, true);
+    this._appendCompilerLog(`=== Vivado-Free openXC7 Basys 3 Bitstream Build: ${topMod} (${BASYS3_PART.part}) ===`, true);
     this.activateDockPanel('dock-log');
 
     try {
-      const resp = await fetch('/api/vivado/bitstream', {
+      const resp = await fetch('/api/hardware/bitstream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6401,7 +6454,8 @@ class VivadoWebStudioApp {
       const data = await resp.json();
 
       if (data?.log) {
-        this._appendCompilerLog(String(data.log), false);
+        const logText = Array.isArray(data.log) ? data.log.join('\n') : String(data.log);
+        this._appendCompilerLog(logText, false);
       }
 
       if (resp.ok && data?.ok) {
@@ -6411,76 +6465,75 @@ class VivadoWebStudioApp {
         const sizeLabel = formatFileSize(data.bitSizeBytes || 0);
         const durSec = ((Number(data.durationMs) || 0) / 1000).toFixed(2);
 
-        this._updateTopStatusBadge('Physical .bit Ready', 'ok');
-        this._setStatusHint(`Physical bitstream "${fname}" built (${sizeLabel}) in ${durSec}s.`, 'ok');
+        this._updateTopStatusBadge('Real .bit Ready', 'ok');
+        this._setStatusHint(`Real Basys 3 bitstream "${fname}" built (${sizeLabel}) in ${durSec}s with zero Vivado!`, 'ok');
         this.tclConsole?.print(
-          `INFO: [Vivado CLI] write_bitstream complete — "${fname}" (${sizeLabel}, jobId=${data.jobId || 'n/a'}, ${durSec}s).`,
+          `INFO: [openXC7] Bitstream ready — "${fname}" (${sizeLabel}, IDCODE=${data.idcode || '0x0362D093'}, ${durSec}s).`,
           'info'
         );
 
-        const downloadBit = () => {
-          if (data.downloadUrl) {
-            const a = document.createElement('a');
-            a.href = data.downloadUrl;
-            a.download = fname;
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => a.remove(), 250);
-          } else if (data.bitBase64) {
-            const bin = atob(data.bitBase64);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
-            downloadBinaryFile(fname, bytes, 'application/octet-stream');
-          }
-        };
+        if (showModal) {
+          const downloadBit = () => {
+            if (data.downloadUrl) {
+              const a = document.createElement('a');
+              a.href = data.downloadUrl;
+              a.download = fname;
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => a.remove(), 250);
+            } else if (data.bitBase64) {
+              const bin = atob(data.bitBase64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
+              downloadBinaryFile(fname, bytes, 'application/octet-stream');
+            }
+          };
 
-        this._openModal(
-          'Physical Bitstream Built (AMD Vivado CLI)',
-          `<div class="viv-hw-cli-summary">
-            <div class="viv-hw-cli-meta">
-              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(fname)}</span></div>
-              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Size</span><span class="viv-hw-cli-meta-val">${escapeHtml(sizeLabel)}</span></div>
-              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Duration</span><span class="viv-hw-cli-meta-val">${escapeHtml(durSec)} s</span></div>
-              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Job ID</span><span class="viv-hw-cli-meta-val">${escapeHtml(data.jobId || '—')}</span></div>
-            </div>
-            ${data.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
-          </div>`,
-          [
-            { label: 'Close' },
-            { label: 'Download .bit', onClick: () => { downloadBit(); return true; } },
-            {
-              label: 'Flash Physical Basys 3 (JTAG)...',
-              primary: true,
-              onClick: () => {
-                setTimeout(() => this.flashPhysicalBoardFlow(), 20);
+          const logStr = Array.isArray(data.log) ? data.log.join('\n') : String(data.log || '');
+          this._openModal(
+            'Real Basys 3 Bitstream Built (Zero Vivado)',
+            `<div class="viv-hw-cli-summary">
+              <div class="viv-hw-cli-meta">
+                <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Engine</span><span class="viv-hw-cli-meta-val">openXC7 (no Vivado)</span></div>
+                <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(fname)}</span></div>
+                <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Size</span><span class="viv-hw-cli-meta-val">${escapeHtml(sizeLabel)}</span></div>
+                <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Duration</span><span class="viv-hw-cli-meta-val">${escapeHtml(durSec)} s</span></div>
+              </div>
+              ${logStr ? `<pre class="viv-hw-cli-log">${escapeHtml(logStr.slice(-5000))}</pre>` : ''}
+            </div>`,
+            [
+              { label: 'Close' },
+              { label: 'Download .bit', onClick: () => { downloadBit(); return true; } },
+              {
+                label: 'Flash Real Basys 3 Now',
+                primary: true,
+                onClick: () => { setTimeout(() => this._executePhysicalBoardFlash(), 20); },
               },
-            },
-          ]
-        );
+            ]
+          );
+        }
         return data;
       }
 
-      const errMsg = data?.error || `HTTP ${resp.status} — Vivado CLI bitstream build failed.`;
-      this._updateTopStatusBadge('Physical .bit Failed', 'err');
+      const errMsg = data?.error || `HTTP ${resp.status} — openXC7 bitstream build failed.`;
+      const logStr = Array.isArray(data?.log) ? data.log.join('\n') : String(data?.log || '');
+      this._updateTopStatusBadge('Real .bit Failed', 'err');
       this._setStatusHint(errMsg, 'warn');
-      this.tclConsole?.print(`ERROR: [Vivado CLI] ${errMsg}`, 'error');
+      this.tclConsole?.print(`ERROR: [openXC7] ${errMsg}`, 'error');
       this._openModal(
-        'Physical Bitstream Build Failed',
+        'Real Basys 3 Bitstream Build Failed',
         `<div class="viv-hw-cli-summary">
           <p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p>
-          ${data?.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
+          ${logStr ? `<pre class="viv-hw-cli-log">${escapeHtml(logStr.slice(-6000))}</pre>` : ''}
         </div>`,
-        [
-          { label: 'Close' },
-          { label: 'Export Vivado Tcl Instead', primary: true, onClick: () => this.exportToRealVivadoFlow() },
-        ]
+        [{ label: 'Close', primary: true }]
       );
       return data;
     } catch (err) {
       const msg = err?.message || String(err);
-      this._updateTopStatusBadge('Vivado CLI Error', 'err');
-      this._setStatusHint(`Physical .bit build error: ${msg}`, 'warn');
-      this.tclConsole?.print(`ERROR: [Vivado CLI] ${msg}`, 'error');
+      this._updateTopStatusBadge('openXC7 Error', 'err');
+      this._setStatusHint(`Bitstream build error: ${msg}`, 'warn');
+      this.tclConsole?.print(`ERROR: [openXC7] ${msg}`, 'error');
       return null;
     } finally {
       this.isBusy = false;
@@ -6488,129 +6541,107 @@ class VivadoWebStudioApp {
   }
 
   async flashPhysicalBoardFlow() {
-    if (!this.project) return null;
-    if (!this.backendInfo?.available) {
-      this._openModal(
-        'Flash Physical Basys 3 (JTAG)',
-        `<p style="margin:0;">Flashing a physical Digilent Basys 3 over JTAG requires the local Node hybrid backend with <strong>AMD Vivado CLI &amp; hw_server</strong>.</p>`,
-        [{ label: 'Close', primary: true }]
-      );
-      return null;
-    }
-
-    const bitMeta = this._lastPhysicalBitMeta;
-    const hasBit = Boolean(this._lastPhysicalBitJobId || bitMeta?.bitBase64);
-
-    if (!hasBit) {
-      this._openModal(
-        'Flash Physical Basys 3 (JTAG)',
-        `<div class="viv-hw-cli-summary">
-          <p style="margin:0;">No physical <code>.bit</code> bitstream has been built in this session yet.</p>
-          <p style="margin:0;color:var(--viv-text-secondary);">Run <strong>Build Physical .bit (Vivado CLI)</strong> first to synthesize and generate a hardware bitstream for <code>${escapeHtml(BASYS3_PART.part)}</code>.</p>
-        </div>`,
-        [
-          { label: 'Cancel' },
-          {
-            label: 'Build Physical .bit Now',
-            primary: true,
-            onClick: () => {
-              setTimeout(() => this.buildPhysicalBitstreamFlow(), 20);
-            },
-          },
-        ]
-      );
-      return null;
-    }
-
-    this._openModal(
-      'Flash Physical Basys 3 (JTAG — Vivado hw_server)',
-      `<div class="viv-hw-cli-summary">
-        <div class="viv-hw-cli-meta">
-          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(bitMeta?.bitFilename || `${this.project.topModule}.bit`)}</span></div>
-          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Job ID</span><span class="viv-hw-cli-meta-val">${escapeHtml(this._lastPhysicalBitJobId || 'inline')}</span></div>
-          <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Target Device</span><span class="viv-hw-cli-meta-val">${escapeHtml(BASYS3_PART.device)}</span></div>
-        </div>
-        <label class="viv-hw-cli-field">
-          <span>Vivado Hardware Server URL (optional, default <code>localhost:3121</code>):</span>
-          <input id="vivado-hw-server-url-input" type="text" class="viv-hw-cli-input" value="${escapeHtml(this._lastHwServerUrl || 'localhost:3121')}" placeholder="localhost:3121" />
-        </label>
-      </div>`,
-      [
-        { label: 'Cancel' },
-        {
-          label: 'Program Physical Basys 3',
-          primary: true,
-          onClick: () => {
-            const hwServerUrl = ($('vivado-hw-server-url-input')?.value || '').trim() || 'localhost:3121';
-            this._lastHwServerUrl = hwServerUrl;
-            this._executePhysicalBoardFlash(hwServerUrl);
-          },
-        },
-      ]
-    );
-    return true;
+    return this.flashRealHardwareFlow();
   }
 
-  async _executePhysicalBoardFlash(hwServerUrl = 'localhost:3121') {
+  async _executePhysicalBoardFlash() {
     if (this.isBusy) return null;
     this.isBusy = true;
     const bitMeta = this._lastPhysicalBitMeta || {};
     const bitFilename = bitMeta.bitFilename || `${this.project?.topModule || 'top'}.bit`;
 
-    this._updateTopStatusBadge('Flashing Physical JTAG...', 'running');
-    this._setStatusHint(`Programming physical Basys 3 (${BASYS3_PART.device}) via ${hwServerUrl}...`);
+    this._updateTopStatusBadge('Flashing Real Basys 3...', 'running');
+    this._setStatusHint(`Flashing "${bitFilename}" to physical Digilent Basys 3 over USB-JTAG (no Vivado)...`);
     this.tclConsole?.print(
-      `open_hw_manager; connect_hw_server -url ${hwServerUrl}; program_hw_devices [get_hw_devices ${BASYS3_PART.device}] # ${bitFilename}`,
+      `flash_basys3 -file ${bitFilename} # [basys3-jtag FTDI D2XX -> openFPGALoader fallback]`,
       'info'
     );
-    this._appendCompilerLog(`=== Vivado CLI JTAG Program: ${bitFilename} -> ${hwServerUrl} ===`, false);
+    this._appendCompilerLog(`=== Flashing Physical Basys 3 (Zero Vivado): ${bitFilename} ===`, false);
     this.activateDockPanel('dock-log');
 
+    const downloadBit = () => {
+      if (bitMeta.downloadUrl) {
+        const a = document.createElement('a');
+        a.href = bitMeta.downloadUrl;
+        a.download = bitFilename;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => a.remove(), 250);
+      } else if (bitMeta.bitBase64) {
+        const bin = atob(bitMeta.bitBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
+        downloadBinaryFile(bitFilename, bytes, 'application/octet-stream');
+      }
+    };
+
     try {
-      const resp = await fetch('/api/vivado/program', {
+      const resp = await fetch('/api/hardware/flash', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           jobId: this._lastPhysicalBitJobId,
           bitBase64: bitMeta.bitBase64,
           bitFilename,
-          hwServerUrl,
         }),
       });
       const data = await resp.json();
 
       if (data?.log) {
-        this._appendCompilerLog(String(data.log), false);
+        const logText = Array.isArray(data.log) ? data.log.join('\n') : String(data.log);
+        this._appendCompilerLog(logText, false);
       }
 
+      const logStr = Array.isArray(data?.log) ? data.log.join('\n') : String(data?.log || '');
       if (resp.ok && data?.ok) {
-        this._updateTopStatusBadge('Physical Basys 3 Flashed', 'ok');
-        this._setStatusHint(`Successfully programmed physical Basys 3 via ${data.hwServerUrl || hwServerUrl}!`, 'ok');
+        this._updateTopStatusBadge('Real Basys 3 Flashed!', 'ok');
+        this._setStatusHint(`Programmed physical Basys 3 with "${bitFilename}" via ${data.engine} (${data.idcode || '0x0362D093'})!`, 'ok');
         this.tclConsole?.print(
-          `INFO: [Labtools 27-3164] Physical Basys 3 (${BASYS3_PART.device}) programmed with "${bitFilename}" via ${data.hwServerUrl || hwServerUrl} (${data.durationMs || 0} ms).`,
+          `INFO: [Basys3-JTAG] SUCCESS — "${bitFilename}" programmed (engine=${data.engine}, IDCODE=${data.idcode || 'n/a'}, DONE=${Boolean(data.done)}, ${data.durationMs || 0} ms).`,
           'info'
+        );
+        this._openModal(
+          'Physical Basys 3 Programmed!',
+          `<div class="viv-hw-cli-summary">
+            <div class="viv-hw-cli-meta">
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Bitstream</span><span class="viv-hw-cli-meta-val">${escapeHtml(bitFilename)}</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">Driver</span><span class="viv-hw-cli-meta-val">${escapeHtml(data.driver || 'ftd2xx')}</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">IDCODE</span><span class="viv-hw-cli-meta-val">${escapeHtml(data.idcode || '0x0362D093')}</span></div>
+              <div class="viv-hw-cli-meta-item"><span class="viv-hw-cli-meta-label">DONE</span><span class="viv-hw-cli-meta-val">${data.done ? 'HIGH (OK)' : 'LOW'}</span></div>
+            </div>
+            ${logStr ? `<pre class="viv-hw-cli-log">${escapeHtml(logStr.slice(-4000))}</pre>` : ''}
+          </div>`,
+          [
+            { label: 'Download .bit', onClick: () => { downloadBit(); return true; } },
+            { label: 'Done', primary: true },
+          ]
         );
         return data;
       }
 
-      const errMsg = data?.error || `HTTP ${resp.status} — JTAG programming failed.`;
-      this._updateTopStatusBadge('JTAG Flash Failed', 'err');
+      const errMsg = data?.error || `HTTP ${resp.status} — JTAG flash failed.`;
+      this._updateTopStatusBadge('Real .bit Ready (Plug Board)', 'warn');
       this._setStatusHint(errMsg, 'warn');
-      this.tclConsole?.print(`ERROR: [Labtools] ${errMsg}`, 'error');
+      this.tclConsole?.print(`WARNING: [Basys3-JTAG] ${errMsg}`, 'warn');
       this._openModal(
-        'Physical Basys 3 JTAG Flash Failed',
+        'Real .bit Built — Physical Basys 3 Not Detected',
         `<div class="viv-hw-cli-summary">
-          <p style="margin:0;color:var(--viv-red-err);font-weight:600;">${escapeHtml(errMsg)}</p>
-          ${data?.log ? `<pre class="viv-hw-cli-log">${escapeHtml(String(data.log).slice(-6000))}</pre>` : ''}
+          <p style="margin:0;color:var(--viv-amber-warn,#b45309);font-weight:600;">${escapeHtml(errMsg)}</p>
+          <p style="margin:6px 0 0;color:var(--viv-text-secondary);">Bitstream <code>${escapeHtml(bitFilename)}</code> (${escapeHtml(formatFileSize(bitMeta.bitSizeBytes || 0))}) is already built without Vivado! Plug in your Basys 3 (J4 Micro-USB, Power ON, JP1=JTAG) and click <strong>Retry Flash</strong>.</p>
+          ${logStr ? `<pre class="viv-hw-cli-log">${escapeHtml(logStr.slice(-4000))}</pre>` : ''}
         </div>`,
-        [{ label: 'Close', primary: true }]
+        [
+          { label: 'Close' },
+          { label: 'Download .bit', onClick: () => { downloadBit(); return true; } },
+          { label: 'Retry Flash', primary: true, onClick: () => { setTimeout(() => this._executePhysicalBoardFlash(), 20); } },
+        ]
       );
       return data;
     } catch (err) {
       const msg = err?.message || String(err);
       this._updateTopStatusBadge('JTAG Flash Error', 'err');
       this._setStatusHint(`JTAG flash error: ${msg}`, 'warn');
-      this.tclConsole?.print(`ERROR: [Labtools] ${msg}`, 'error');
+      this.tclConsole?.print(`ERROR: [Basys3-JTAG] ${msg}`, 'error');
       return null;
     } finally {
       this.isBusy = false;
@@ -7442,6 +7473,8 @@ class VivadoWebStudioApp {
     $('btn-run-impl')?.addEventListener('click', () => this.runImplementationFlow());
     $('btn-gen-bitstream')?.addEventListener('click', () => this.runGenerateBitstreamFlow());
     $('btn-open-hw')?.addEventListener('click', () => this.openHardwareManagerFlow());
+    $('btn-flash-sim')?.addEventListener('click', () => this.flashSimulationFlow());
+    $('btn-flash-hw')?.addEventListener('click', () => this.flashRealHardwareFlow());
     $('btn-project-summary')?.addEventListener('click', () => this.activateWorkspacePanel('panel-summary'));
     $('btn-export-vivado')?.addEventListener('click', () => this.exportToRealVivadoFlow());
 

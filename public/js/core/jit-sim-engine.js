@@ -607,7 +607,323 @@ function writeBitsBigInt(v, bits, val) {
   }
 }
 
+function createYosysMemoryPrimitive(type, conns, params) {
+  const width = Math.max(1, parseParamInt(params.WIDTH, 8));
+  const size = Math.max(1, parseParamInt(params.SIZE, 16));
+  const abits = Math.max(1, parseParamInt(params.ABITS, Math.ceil(Math.log2(size + 1))));
+  const offset = parseParamInt(params.OFFSET, 0);
+  const rdPorts = Math.max(0, parseParamInt(params.RD_PORTS, 0));
+  const wrPorts = Math.max(0, parseParamInt(params.WR_PORTS, 0));
+
+  const rdClkEnBig = parseParamBigInt(params.RD_CLK_ENABLE, 0n);
+  const rdClkPolBig = parseParamBigInt(params.RD_CLK_POLARITY, (1n << BigInt(rdPorts)) - 1n);
+  const wrClkEnBig = parseParamBigInt(params.WR_CLK_ENABLE, (1n << BigInt(wrPorts)) - 1n);
+  const wrClkPolBig = parseParamBigInt(params.WR_CLK_POLARITY, (1n << BigInt(wrPorts)) - 1n);
+  const rdTransMaskBig = parseParamBigInt(params.RD_TRANSPARENCY_MASK, 0n);
+  const rdInitStr = params.RD_INIT_VALUE !== undefined ? String(params.RD_INIT_VALUE).trim() : '';
+
+  const rdClkAll = conns.RD_CLK || [];
+  const rdEnAll = conns.RD_EN || [];
+  const rdAddrAll = conns.RD_ADDR || [];
+  const rdDataAll = conns.RD_DATA || [];
+  const wrClkAll = conns.WR_CLK || [];
+  const wrEnAll = conns.WR_EN || [];
+  const wrAddrAll = conns.WR_ADDR || [];
+  const wrDataAll = conns.WR_DATA || [];
+
+  const useU32 = width <= 32;
+  const initMem = useU32 ? new Uint32Array(size) : new Array(size).fill(0n);
+  if (params.INIT !== undefined) {
+    const rawInit = String(params.INIT).trim();
+    if (/^[01xzXZ]+$/.test(rawInit)) {
+      const clean = rawInit.replace(/[xzXZ]/g, '0');
+      const total = clean.length;
+      for (let wIdx = 0; wIdx < size; wIdx++) {
+        const bitEnd = total - wIdx * width;
+        if (bitEnd <= 0) break;
+        const bitStart = Math.max(0, bitEnd - width);
+        const slice = clean.slice(bitStart, bitEnd);
+        if (useU32) {
+          initMem[wIdx] = parseInt(slice, 2) >>> 0;
+        } else {
+          initMem[wIdx] = BigInt('0b' + slice);
+        }
+      }
+    }
+  }
+  const mem = useU32 ? new Uint32Array(initMem) : initMem.slice();
+
+  const rdList = [];
+  const outputs = [];
+  const clkNetsSet = new Set();
+  for (let p = 0; p < rdPorts; p++) {
+    const clkEnable = Boolean((rdClkEnBig >> BigInt(p)) & 1n);
+    const clkPol = Number((rdClkPolBig >> BigInt(p)) & 1n);
+    const clkNet = rdClkAll[p] ?? 0;
+    const enNet = rdEnAll[p] ?? 1;
+    const addrBits = rdAddrAll.slice(p * abits, (p + 1) * abits);
+    const dataBits = rdDataAll.slice(p * width, (p + 1) * width);
+    const transMask = Number((rdTransMaskBig >> BigInt(p * Math.max(1, wrPorts))) & ((1n << BigInt(Math.max(1, wrPorts))) - 1n));
+    let initVal = 0n;
+    if (rdInitStr && /^[01xzXZ]+$/.test(rdInitStr)) {
+      const end = rdInitStr.length - p * width;
+      if (end > 0) {
+        const start = Math.max(0, end - width);
+        initVal = BigInt('0b' + rdInitStr.slice(start, end).replace(/[xzXZ]/g, '0'));
+      }
+    }
+    if (clkEnable && clkNet >= 2) clkNetsSet.add(clkNet);
+    for (const d of dataBits) if (d >= 2) outputs.push(d);
+    rdList.push({
+      clkEnable,
+      clkPol,
+      clkNet,
+      enNet,
+      addrBits,
+      dataBits,
+      transMask,
+      initVal: useU32 ? Number(initVal & 0xffffffffn) : initVal,
+      qVal: useU32 ? Number(initVal & 0xffffffffn) : initVal,
+      prevClk: 0,
+    });
+  }
+
+  const wrList = [];
+  for (let p = 0; p < wrPorts; p++) {
+    const clkEnable = Boolean((wrClkEnBig >> BigInt(p)) & 1n);
+    const clkPol = Number((wrClkPolBig >> BigInt(p)) & 1n);
+    const clkNet = wrClkAll[p] ?? 0;
+    const enBits = wrEnAll.slice(p * width, (p + 1) * width);
+    const addrBits = wrAddrAll.slice(p * abits, (p + 1) * abits);
+    const dataBits = wrDataAll.slice(p * width, (p + 1) * width);
+    if (clkEnable && clkNet >= 2) clkNetsSet.add(clkNet);
+    wrList.push({ clkEnable, clkPol, clkNet, enBits, addrBits, dataBits, prevClk: 0 });
+  }
+
+  const readAddr = (v, addrBits) => {
+    let addr = 0;
+    for (let i = 0; i < addrBits.length; i++) {
+      const b = addrBits[i];
+      if (b === 1 || (b >= 2 && v[b])) addr |= (1 << i);
+    }
+    return (addr >>> 0) - offset;
+  };
+
+  const writeDataBits = (v, dataBits, val) => {
+    let changed = false;
+    if (useU32) {
+      const u = val >>> 0;
+      for (let i = 0; i < dataBits.length; i++) {
+        const b = dataBits[i];
+        if (b >= 2) {
+          const nb = (u >>> i) & 1;
+          if (v[b] !== nb) { v[b] = nb; changed = true; }
+        }
+      }
+    } else {
+      for (let i = 0; i < dataBits.length; i++) {
+        const b = dataBits[i];
+        if (b >= 2) {
+          const nb = Number((val >> BigInt(i)) & 1n);
+          if (v[b] !== nb) { v[b] = nb; changed = true; }
+        }
+      }
+    }
+    return changed;
+  };
+
+  const readWordFromNets = (v, dataBits) => {
+    if (useU32) {
+      let val = 0;
+      for (let i = 0; i < dataBits.length; i++) {
+        const b = dataBits[i];
+        if (b === 1 || (b >= 2 && v[b])) val |= (1 << i);
+      }
+      return val >>> 0;
+    }
+    let val = 0n;
+    for (let i = 0; i < dataBits.length; i++) {
+      const b = dataBits[i];
+      if (b === 1 || (b >= 2 && v[b])) val |= (1n << BigInt(i));
+    }
+    return val;
+  };
+
+  const driveAsyncReads = (v) => {
+    let changed = false;
+    for (let i = 0; i < rdList.length; i++) {
+      const rp = rdList[i];
+      if (rp.clkEnable) continue;
+      const addr = readAddr(v, rp.addrBits);
+      const word = (addr >= 0 && addr < size) ? mem[addr] : (useU32 ? 0 : 0n);
+      if (writeDataBits(v, rp.dataBits, word)) changed = true;
+    }
+    return changed;
+  };
+
+  return {
+    type,
+    clkNets: Array.from(clkNetsSet),
+    outputs,
+    reset(v) {
+      if (useU32) mem.set(initMem);
+      else for (let i = 0; i < size; i++) mem[i] = initMem[i];
+      for (const rp of rdList) {
+        rp.qVal = rp.initVal;
+        rp.prevClk = rp.clkNet >= 2 ? v[rp.clkNet] : 0;
+        if (rp.clkEnable) writeDataBits(v, rp.dataBits, rp.qVal);
+      }
+      for (const wp of wrList) {
+        wp.prevClk = wp.clkNet >= 2 ? v[wp.clkNet] : 0;
+      }
+      driveAsyncReads(v);
+    },
+    evalComb(v) {
+      driveAsyncReads(v);
+    },
+    isMainPosedgeOnly(mainClkNet) {
+      if (mainClkNet < 2) return false;
+      for (let i = 0; i < rdList.length; i++) {
+        if (rdList[i].clkEnable && (rdList[i].clkNet !== mainClkNet || rdList[i].clkPol !== 1)) {
+          return false;
+        }
+      }
+      for (let i = 0; i < wrList.length; i++) {
+        if (wrList[i].clkEnable && (wrList[i].clkNet !== mainClkNet || wrList[i].clkPol !== 1)) {
+          return false;
+        }
+      }
+      return true;
+    },
+    clockMainPosedge(v) {
+      let changed = false;
+      const pendingRd = [];
+      for (let i = 0; i < rdList.length; i++) {
+        const rp = rdList[i];
+        if (!rp.clkEnable) continue;
+        const en = rp.enNet === 1 ? 1 : (rp.enNet >= 2 ? v[rp.enNet] : 0);
+        if (en) {
+          const addr = readAddr(v, rp.addrBits);
+          pendingRd.push({ rp, addr, preVal: (addr >= 0 && addr < size) ? mem[addr] : (useU32 ? 0 : 0n) });
+        }
+      }
+      for (let i = 0; i < wrList.length; i++) {
+        const wp = wrList[i];
+        if (!wp.clkEnable) continue;
+        let anyEn = false;
+        if (useU32) {
+          let wmask = 0;
+          for (let b = 0; b < width; b++) {
+            const enNet = wp.enBits[b] ?? 0;
+            if (enNet === 1 || (enNet >= 2 && v[enNet])) { wmask |= (1 << b); anyEn = true; }
+          }
+          if (!anyEn) continue;
+          const addr = readAddr(v, wp.addrBits);
+          if (addr >= 0 && addr < size) {
+            const dval = readWordFromNets(v, wp.dataBits);
+            mem[addr] = ((mem[addr] & ~wmask) | (dval & wmask)) >>> 0;
+          }
+        } else {
+          let wmask = 0n;
+          for (let b = 0; b < width; b++) {
+            const enNet = wp.enBits[b] ?? 0;
+            if (enNet === 1 || (enNet >= 2 && v[enNet])) { wmask |= (1n << BigInt(b)); anyEn = true; }
+          }
+          if (!anyEn) continue;
+          const addr = readAddr(v, wp.addrBits);
+          if (addr >= 0 && addr < size) {
+            const dval = readWordFromNets(v, wp.dataBits);
+            mem[addr] = (mem[addr] & ~wmask) | (dval & wmask);
+          }
+        }
+      }
+      for (let i = 0; i < pendingRd.length; i++) {
+        const item = pendingRd[i];
+        const val = item.rp.transMask && item.addr >= 0 && item.addr < size
+          ? mem[item.addr]
+          : item.preVal;
+        item.rp.qVal = val;
+        if (writeDataBits(v, item.rp.dataBits, val)) changed = true;
+      }
+      if (driveAsyncReads(v)) changed = true;
+      return changed;
+    },
+    clockTick(v) {
+      let changed = false;
+
+      // Capture read-before-write sync reads first
+      const pendingRd = [];
+      for (let i = 0; i < rdList.length; i++) {
+        const rp = rdList[i];
+        if (!rp.clkEnable) continue;
+        const curClk = rp.clkNet === 1 ? 1 : (rp.clkNet >= 2 ? v[rp.clkNet] : 0);
+        const edge = rp.clkPol ? (rp.prevClk === 0 && curClk === 1) : (rp.prevClk === 1 && curClk === 0);
+        rp.prevClk = curClk;
+        if (edge) {
+          const en = rp.enNet === 1 ? 1 : (rp.enNet >= 2 ? v[rp.enNet] : 0);
+          if (en) {
+            const addr = readAddr(v, rp.addrBits);
+            pendingRd.push({ rp, addr, preVal: (addr >= 0 && addr < size) ? mem[addr] : (useU32 ? 0 : 0n) });
+          }
+        }
+      }
+
+      // Apply writes on matching clock edges
+      for (let i = 0; i < wrList.length; i++) {
+        const wp = wrList[i];
+        if (!wp.clkEnable) continue;
+        const curClk = wp.clkNet === 1 ? 1 : (wp.clkNet >= 2 ? v[wp.clkNet] : 0);
+        const edge = wp.clkPol ? (wp.prevClk === 0 && curClk === 1) : (wp.prevClk === 1 && curClk === 0);
+        wp.prevClk = curClk;
+        if (!edge) continue;
+        let anyEn = false;
+        if (useU32) {
+          let wmask = 0;
+          for (let b = 0; b < width; b++) {
+            const enNet = wp.enBits[b] ?? 0;
+            if (enNet === 1 || (enNet >= 2 && v[enNet])) { wmask |= (1 << b); anyEn = true; }
+          }
+          if (!anyEn) continue;
+          const addr = readAddr(v, wp.addrBits);
+          if (addr >= 0 && addr < size) {
+            const dval = readWordFromNets(v, wp.dataBits);
+            mem[addr] = ((mem[addr] & ~wmask) | (dval & wmask)) >>> 0;
+          }
+        } else {
+          let wmask = 0n;
+          for (let b = 0; b < width; b++) {
+            const enNet = wp.enBits[b] ?? 0;
+            if (enNet === 1 || (enNet >= 2 && v[enNet])) { wmask |= (1n << BigInt(b)); anyEn = true; }
+          }
+          if (!anyEn) continue;
+          const addr = readAddr(v, wp.addrBits);
+          if (addr >= 0 && addr < size) {
+            const dval = readWordFromNets(v, wp.dataBits);
+            mem[addr] = (mem[addr] & ~wmask) | (dval & wmask);
+          }
+        }
+      }
+
+      // Commit sync read outputs (transparent reads see post-write value)
+      for (const item of pendingRd) {
+        const val = item.rp.transMask && item.addr >= 0 && item.addr < size
+          ? mem[item.addr]
+          : item.preVal;
+        item.rp.qVal = val;
+        if (writeDataBits(v, item.rp.dataBits, val)) changed = true;
+      }
+
+      // Refresh async read outputs
+      if (driveAsyncReads(v)) changed = true;
+      return changed;
+    },
+  };
+}
+
 function createStatefulPrimitive(type, conns, params) {
+  if (type === '$mem_v2' || type === '$mem') {
+    return createYosysMemoryPrimitive(type, conns, params);
+  }
   const g1 = (p, def = 0) => (conns[p] && conns[p].length > 0 ? conns[p][0] : def);
   const gv = (p) => conns[p] || [];
 
@@ -1086,7 +1402,10 @@ function emitCombNodeJs(node, id) {
     }
     case '$_MUX_': {
       const y = g1('Y');
-      return y >= 2 ? `v[${y}] = ${netExpr(g1('S'))} ? ${netExpr(g1('B'))} : ${netExpr(g1('A'))};` : '';
+      if (y < 2) return '';
+      const aExpr = (node.rawAZ && node.rawAZ[0]) ? `(ext ? ext[${y}] : 1)` : netExpr(g1('A'));
+      const bExpr = (node.rawBZ && node.rawBZ[0]) ? `(ext ? ext[${y}] : 1)` : netExpr(g1('B'));
+      return `v[${y}] = ${netExpr(g1('S'))} ? ${bExpr} : ${aExpr};`;
     }
     case '$_NMUX_': {
       const y = g1('Y');
@@ -1129,16 +1448,16 @@ function emitCombNodeJs(node, id) {
     }
     case '$_TBUF_': {
       const y = g1('Y');
-      return y >= 2 ? `if (${netExpr(g1('E'))}) v[${y}] = ${netExpr(g1('A'))};` : '';
+      return y >= 2 ? `v[${y}] = ${netExpr(g1('E'))} ? ${netExpr(g1('A'))} : (ext ? ext[${y}] : 1);` : '';
     }
     case 'OBUFT': {
       const y = g1('O');
-      return y >= 2 ? `if (!${netExpr(g1('T'))}) v[${y}] = ${netExpr(g1('I'))};` : '';
+      return y >= 2 ? `v[${y}] = (!${netExpr(g1('T'))}) ? ${netExpr(g1('I'))} : (ext ? ext[${y}] : 1);` : '';
     }
     case 'IOBUF': {
       const o = g1('O'), io = g1('IO'), i = g1('I'), t = g1('T');
       let s = '';
-      if (io >= 2) s += `if (!${netExpr(t)}) v[${io}] = ${netExpr(i)}; `;
+      if (io >= 2) s += `v[${io}] = (!${netExpr(t)}) ? ${netExpr(i)} : (ext ? ext[${io}] : 1); `;
       if (o >= 2) s += `v[${o}] = ${netExpr(io)};`;
       return s;
     }
@@ -1311,9 +1630,9 @@ function emitCombNodeJs(node, id) {
       const en = netExpr(g1('EN', 1));
       const lines = [];
       for (let i = 0; i < yW; i++) {
-        if (yBits[i] >= 2) lines.push(`v[${yBits[i]}] = ${netExpr(aBits[i] ?? 0)};`);
+        if (yBits[i] >= 2) lines.push(`v[${yBits[i]}] = ${en} ? ${netExpr(aBits[i] ?? 0)} : (ext ? ext[${yBits[i]}] : 1);`);
       }
-      return lines.length > 0 ? `if (${en}) { ${lines.join(' ')} }` : '';
+      return lines.join(' ');
     }
     case '$mux': {
       const s = netExpr(g1('S', 0));
@@ -1321,7 +1640,9 @@ function emitCombNodeJs(node, id) {
       for (let i = 0; i < yW; i++) {
         const y = yBits[i];
         if (y < 2) continue;
-        lines.push(`v[${y}] = ${s} ? ${netExpr(bBits[i] ?? 0)} : ${netExpr(aBits[i] ?? 0)};`);
+        const aExpr = (node.rawAZ && node.rawAZ[i]) ? `(ext ? ext[${y}] : 1)` : netExpr(aBits[i] ?? 0);
+        const bExpr = (node.rawBZ && node.rawBZ[i]) ? `(ext ? ext[${y}] : 1)` : netExpr(bBits[i] ?? 0);
+        lines.push(`v[${y}] = ${s} ? ${bExpr} : ${aExpr};`);
       }
       return lines.join(' ');
     }
@@ -1635,6 +1956,9 @@ export class Basys3JitSimulator {
       if (netId >= 2) {
         const dir = this.pmodDirs[hdr][b];
         if (dir === 'input' || dir === 'inout') {
+          if (this._extPull && netId < this._extPull.length) {
+            this._extPull[netId] = bVal;
+          }
           if (this.nets[netId] !== bVal) {
             this.nets[netId] = bVal;
             this._pmodInputMutated = true;
@@ -1870,6 +2194,16 @@ export class Basys3JitSimulator {
         mappedConns[portKey] = Array.from(mapBitArray(bitList));
       }
       const getMapped = (p) => mappedConns[p];
+      let rawAZ = null;
+      let rawBZ = null;
+      if (type === '$_MUX_' || type === '$mux') {
+        if (Array.isArray(rawConns.A) && rawConns.A.some((b) => b === 'z' || b === 'Z')) {
+          rawAZ = rawConns.A.map((b) => b === 'z' || b === 'Z');
+        }
+        if (Array.isArray(rawConns.B) && rawConns.B.some((b) => b === 'z' || b === 'Z')) {
+          rawBZ = rawConns.B.map((b) => b === 'z' || b === 'Z');
+        }
+      }
 
       // Check sequential cells first
       const seq = parseSequentialCell(type, getMapped, params);
@@ -1946,12 +2280,7 @@ export class Basys3JitSimulator {
         }
       }
 
-      const testJs = emitCombNodeJs({ isLatch: false, type, conns: mappedConns, params }, 0);
-      if (testJs === '' && outputs.length > 0) {
-        unsupportedTypes.add(type);
-      }
-
-      combNodes.push({
+      const nodeObj = {
         name: cellName,
         type,
         isLatch: false,
@@ -1959,15 +2288,27 @@ export class Basys3JitSimulator {
         params,
         inputs,
         outputs,
-      });
+        rawAZ,
+        rawBZ,
+      };
+      const testJs = emitCombNodeJs(nodeObj, 0);
+      if (testJs === '' && outputs.length > 0) {
+        unsupportedTypes.add(type);
+      }
+
+      combNodes.push(nodeObj);
     }
 
     // 4. Allocate flat net arrays and populate power-on init values
     this.numNets = nextNetIdx;
     this.nets = new Uint8Array(this.numNets);
     this.initNets = new Uint8Array(this.numNets);
+    this._extPull = new Uint8Array(this.numNets);
+    this._extPull.fill(1); // default open-drain external pull-up HIGH (e.g. I2C SCL/SDA)
     this.initNets[0] = 0;
     this.initNets[1] = 1;
+    this._extPull[0] = 0;
+    this._extPull[1] = 1;
     for (const [netIdx, val] of initAssignments.entries()) {
       if (netIdx >= 2 && netIdx < this.numNets) {
         this.initNets[netIdx] = val & 1;
@@ -2114,8 +2455,10 @@ export class Basys3JitSimulator {
       dynamicCombStmts.push(cycBody.join('\n'));
     }
 
-    const staticCombFn = compileChunkedFunction(['v'], staticCombStmts);
-    const dynamicCombFn = compileChunkedFunction(['v'], dynamicCombStmts);
+    const staticCombRaw = compileChunkedFunction(['v', 'ext'], staticCombStmts);
+    const dynamicCombRaw = compileChunkedFunction(['v', 'ext'], dynamicCombStmts);
+    const staticCombFn = (v) => staticCombRaw(v, this._extPull);
+    const dynamicCombFn = (v) => dynamicCombRaw(v, this._extPull);
     this._evalStaticComb = staticCombFn;
 
     // Async FF control overrides (FDCE, FDPE, $_DFF_PP0_, $_DFFSR_*, $_ALDFF_*)
@@ -2158,13 +2501,11 @@ export class Basys3JitSimulator {
     } else if (evalStatefulComb) {
       this._evalAsyncControls = null;
       this._evalDynamicComb = (v) => {
-        evalStatefulComb(v);
         dynamicCombFn(v);
         evalStatefulComb(v);
       };
       this._evalComb = (v) => {
         staticCombFn(v);
-        evalStatefulComb(v);
         dynamicCombFn(v);
         evalStatefulComb(v);
       };
@@ -2277,15 +2618,18 @@ export class Basys3JitSimulator {
       this._stepDerivedEdge = null;
     }
 
+    const allStatefulMainPos = statefulPrims.every(
+      (sp) => typeof sp.isMainPosedgeOnly === 'function' && sp.isMainPosedgeOnly(this.clkNet)
+    );
     this._fastPath = (
       derivedNetsArr.length === 0 &&
       mainNegedgeFfs.length === 0 &&
       !combReadsMainClk &&
-      statefulPrims.length === 0
+      allStatefulMainPos
     );
 
     // Fuse main clock posedge FF update + dynamic combinational settle into a single zero-overhead JIT function
-    if (this._fastPath && asyncStmts.length === 0 && (mainPosedgeFfs.length * 2 + dynamicCombStmts.length) <= 2500) {
+    if (this._fastPath && statefulPrims.length === 0 && asyncStmts.length === 0 && (mainPosedgeFfs.length * 2 + dynamicCombStmts.length) <= 2500) {
       const fused = [];
       for (let i = 0; i < mainPosedgeFfs.length; i++) {
         fused.push(emitFfCaptureJs(mainPosedgeFfs[i], i));
@@ -2297,6 +2641,17 @@ export class Basys3JitSimulator {
         fused.push(dynamicCombStmts[i]);
       }
       this._stepFast = new Function('v', 'tmp', fused.join('\n'));
+    } else if (this._fastPath && statefulPrims.length > 0) {
+      const clkPos = this._clockMainPos;
+      const dynEval = this._evalDynamicComb;
+      const sPrims = statefulPrims;
+      this._stepFast = (v, tmp) => {
+        clkPos(v, tmp);
+        for (let i = 0; i < sPrims.length; i++) {
+          sPrims[i].clockMainPosedge(v);
+        }
+        dynEval(v);
+      };
     } else {
       const clkPos = this._clockMainPos;
       const dynEval = this._evalDynamicComb;
@@ -2569,12 +2924,15 @@ export class Basys3JitSimulator {
     this._turboCounters = [];
     const mainFfQSet = new Set(mainPosedgeFfs.map((ff) => ff.q));
     const seenSig = new Set();
-    const excludeRe = /scan|mux|seg|vga|uart|baud|shreg|shift|rx|tx|pixel|hsync|vsync|led|sw|seg|an/i;
+    const excludeRe = /scan|mux|seg|vga|uart|baud|shreg|shift|rx|tx|pixel|hsync|vsync|led|sw|seg|an|data|sample|peak/i;
+    const i2cDivLeafRe = /^(qcnt|clk_cnt|div_cnt|cnt)$/i;
 
     for (const sig of this.signals.values()) {
       if (sig.isPort) continue;
-      if (sig.width < 18 || sig.width > 32) continue;
-      if (excludeRe.test(sig.name)) continue;
+      const leafName = sig.name.includes('.') ? sig.name.split('.').pop() : sig.name;
+      const isWidePrescaler = sig.width >= 18 && sig.width <= 32 && !excludeRe.test(leafName);
+      const isI2cDivider = sig.width >= 7 && sig.width <= 13 && /i2c/i.test(sig.name) && i2cDivLeafRe.test(leafName);
+      if (!isWidePrescaler && !isI2cDivider) continue;
 
       let allFf = true;
       for (let i = 0; i < sig.width; i++) {
@@ -2597,6 +2955,7 @@ export class Basys3JitSimulator {
         maxVal,
         prevVal: 0,
         streak: 0,
+        customStep: isI2cDivider ? 10 : 0,
       });
     }
   }
@@ -2611,6 +2970,16 @@ export class Basys3JitSimulator {
     this.nets.set(this.initNets);
     this.nets[0] = 0;
     this.nets[1] = 1;
+    if (this._extPull) {
+      this._extPull.fill(1);
+      this._extPull[0] = 0;
+    }
+    if (Array.isArray(this._statefulPrims)) {
+      for (let i = 0; i < this._statefulPrims.length; i++) {
+        const sp = this._statefulPrims[i];
+        if (sp && typeof sp.reset === 'function') sp.reset(this.nets);
+      }
+    }
 
     // Clear queued events
     this._bounceEvents.length = 0;
@@ -3348,11 +3717,12 @@ export class Basys3JitSimulator {
   _applyTurboAcceleration() {
     const v = this.nets;
     const counters = this._turboCounters;
-    const step = Math.max(10, Math.min(this.turboFactor, 10000));
+    const baseStep = Math.max(10, Math.min(this.turboFactor, 10000));
     let anyJumped = false;
 
     for (let i = 0; i < counters.length; i++) {
       const tc = counters[i];
+      const step = tc.customStep ? Math.min(tc.customStep, baseStep) : baseStep;
       const qNets = tc.qNets;
       const w = tc.width;
       let cur = 0;

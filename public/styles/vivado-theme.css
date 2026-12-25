@@ -618,6 +618,39 @@ textarea.code-input,
   font-size: 11.5px;
   font-weight: 500;
   padding-right: 2px;
+  white-space: nowrap;
+}
+
+.tool-btn--flash-sim {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.tool-btn--flash-sim:hover {
+  background: rgba(22, 163, 74, 0.18);
+  border-color: #16a34a;
+}
+
+.tool-btn--flash-hw {
+  border-color: rgba(234, 88, 12, 0.38);
+  background: rgba(234, 88, 12, 0.1);
+}
+
+.tool-btn--flash-hw:hover {
+  background: rgba(234, 88, 12, 0.18);
+  border-color: #ea580c;
+}
+
+:root[data-theme="dark"] .tool-btn--flash-sim,
+#vivado-app[data-theme="dark"] .tool-btn--flash-sim {
+  border-color: rgba(74, 222, 128, 0.4);
+  background: rgba(22, 163, 74, 0.18);
+}
+
+:root[data-theme="dark"] .tool-btn--flash-hw,
+#vivado-app[data-theme="dark"] .tool-btn--flash-hw {
+  border-color: rgba(251, 146, 60, 0.42);
+  background: rgba(234, 88, 12, 0.2);
 }
 
 .tool-btn-sigma {

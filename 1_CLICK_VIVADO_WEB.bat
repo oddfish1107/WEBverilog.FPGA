@@ -1,19 +1,26 @@
 @echo off
 setlocal EnableExtensions
-title WEBverilog.FPGA - Vivado 2025.2 Web IDE + Virtual Digilent Basys 3
+title WEBverilog.FPGA - Vivado-Free Basys 3 Web IDE (No Vivado Required)
 cd /d "%~dp0"
 
+rem Keep all temporary files and npm cache inside the project directory (protects Drive C)
+if not exist "%~dp0.tmp-work" mkdir "%~dp0.tmp-work" >nul 2>&1
+if not exist "%~dp0.tmp-work\npm-cache" mkdir "%~dp0.tmp-work\npm-cache" >nul 2>&1
+set "TMP=%~dp0.tmp-work"
+set "TEMP=%~dp0.tmp-work"
+set "npm_config_cache=%~dp0.tmp-work\npm-cache"
+
 echo ============================================================================
-echo   WEBverilog.FPGA - Vivado 2025.2 Web IDE + Virtual Digilent Basys 3
+echo   WEBverilog.FPGA - Vivado-Free Basys 3 Web IDE + Real Hardware Flasher
 echo   Target Device : AMD Artix-7 xc7a35tcpg236-1 (cpg236, -1, 100 MHz W5)
-echo   Mode          : True 1-Click Installer ^& Smart-Port Launcher (Windows)
+echo   Toolchain     : Bundled openXC7 + Yosys + Basys 3 JTAG (Zero Vivado)
 echo ============================================================================
 echo.
 
 where node >nul 2>&1
 if %ERRORLEVEL% EQU 0 goto :node_ready
 
-echo [1/4] Node.js not found. Installing OpenJS.NodeJS.LTS silently via winget...
+echo [1/5] Node.js not found. Installing OpenJS.NodeJS.LTS silently via winget...
 where winget >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] winget is not available on this Windows installation.
@@ -35,11 +42,11 @@ if %ERRORLEVEL% NEQ 0 (
 
 :node_ready
 for /f "delims=" %%V in ('node -v') do set "NODE_VER=%%V"
-echo [1/4] Node.js detected: %NODE_VER%
+echo [1/5] Node.js detected: %NODE_VER%
 
-if exist "node_modules\@yowasp\yosys\gen\bundle.js" goto :deps_ready
+if exist "node_modules\ws\package.json" if exist "node_modules\elkjs\lib\elk.bundled.js" goto :deps_ready
 
-echo [2/4] First-time setup: Installing FPGA WebAssembly ^& Schematic engines...
+echo [2/5] First-time setup: Installing Web IDE dependencies...
 call npm install --no-audit --no-fund
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] npm install failed. Please check your internet connection and retry.
@@ -49,23 +56,47 @@ if %ERRORLEVEL% NEQ 0 (
 goto :check_vendor
 
 :deps_ready
-echo [2/4] Dependencies verified (node_modules ready).
+echo [2/5] Dependencies verified (node_modules ready).
 
 :check_vendor
 if not exist "public\vendor\elk.bundled.js" (
     call npm run prepare-vendor >nul 2>&1
 )
 
+if exist "toolchain\basys3-win64\bin\yosys.exe" if exist "toolchain\basys3-win64\bin\nextpnr-xilinx.exe" if exist "toolchain\basys3-win64\bin\xc7frames2bit.exe" if exist "toolchain\basys3-win64\bin\basys3-jtag.exe" if exist "toolchain\basys3-win64\db\xc7a35tcpg236-1.bin" goto :toolchain_ready
+
+if exist "toolchain\basys3-win64.tar.gz.part00" (
+    echo [3/5] First-time setup: Reassembling bundled Basys 3 native toolchain archive...
+    copy /b "toolchain\basys3-win64.tar.gz.part*" "%~dp0.tmp-work\basys3-win64.tar.gz" >nul
+    if %ERRORLEVEL% EQU 0 (
+        echo [3/5] Extracting native Basys 3 toolchain (yosys, nextpnr-xilinx, xc7frames2bit, basys3-jtag)...
+        if not exist "toolchain" mkdir "toolchain" >nul 2>&1
+        tar -xzf "%~dp0.tmp-work\basys3-win64.tar.gz" -C "toolchain"
+        del /q "%~dp0.tmp-work\basys3-win64.tar.gz" >nul 2>&1
+    )
+) else if exist "toolchain\basys3-win64.tar.gz" (
+    echo [3/5] First-time setup: Extracting bundled Basys 3 native toolchain...
+    tar -xzf "toolchain\basys3-win64.tar.gz" -C "toolchain"
+)
+
+:toolchain_ready
+if exist "toolchain\basys3-win64\bin\yosys.exe" if exist "toolchain\basys3-win64\bin\nextpnr-xilinx.exe" if exist "toolchain\basys3-win64\bin\xc7frames2bit.exe" if exist "toolchain\basys3-win64\bin\basys3-jtag.exe" (
+    echo [3/5] Basys 3 Native Toolchain Ready (Zero Vivado Required).
+) else (
+    echo [3/5] [WARNING] Bundled native toolchain incomplete in toolchain\basys3-win64\.
+    echo       Simulation will still run via WASM/JS; real .bit generation needs the bundled archive.
+)
+
 if not exist "projects" (
     mkdir "projects" >nul 2>&1
 )
-echo [3/4] Portable project workspace ready: "%~dp0projects"
+echo [4/5] Portable project workspace ready: "%~dp0projects"
 
 set "VIVADO_PORT=%~1"
 if "%VIVADO_PORT%"=="" set "VIVADO_PORT=%PORT%"
 if "%VIVADO_PORT%"=="" set "VIVADO_PORT=8080"
 
-echo [4/4] Launching Vivado 2025.2 Web IDE (preferred port %VIVADO_PORT%, auto-fallback if busy)...
+echo [5/5] Launching WEBverilog.FPGA Web IDE (preferred port %VIVADO_PORT%, auto-fallback if busy)...
 echo       (Keep this window open while working; press Ctrl+C to stop server)
 echo.
 node server/index.js --open --auto-port --port %VIVADO_PORT%

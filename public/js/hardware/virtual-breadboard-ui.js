@@ -24,6 +24,12 @@ import {
   synthesizeVoiceCadencePcm,
   QUICK_VOICEBRIDGE_PHRASES,
   VoiceBridgeSpeechController,
+  VB_UART_BAUD,
+  encodeVoiceBridgeLcdCommand,
+  encodeVoiceBridgeStatusCommand,
+  encodeVoiceBridgeLatencyCommand,
+  encodeVoiceBridgeFlushCommand,
+  encodeVoiceBridgeAudioFrames,
 } from './voicebridge-translator.js';
 
 const {
@@ -3488,11 +3494,30 @@ export class VirtualBreadboardStudio {
     trResultPill.className = 'vbb-tr-result';
     trResultPill.textContent = 'Translator Ready (EN -> VI)';
 
+    const btnTestLcd = document.createElement('button');
+    btnTestLcd.type = 'button';
+    btnTestLcd.id = 'vbb-tr-btn-test-lcd';
+    btnTestLcd.className = 'vbb-btn';
+    btnTestLcd.textContent = 'Test LCD';
+    btnTestLcd.title = 'Send real VoiceBridge 0x7E UART packet -> FPGA lcd1602_i2c -> JB1/JB2 I2C LCD1602';
+    btnTestLcd.addEventListener('click', () => this.sendVoiceBridgeTestLcd());
+
+    const btnTestTone = document.createElement('button');
+    btnTestTone.type = 'button';
+    btnTestTone.id = 'vbb-tr-btn-test-440';
+    btnTestTone.className = 'vbb-btn';
+    btnTestTone.textContent = 'Test Loa 440Hz';
+    btnTestTone.title = 'Send real VoiceBridge 440Hz 3-byte UART audio stream -> FPGA BRAM FIFO -> MAX98357A Speaker';
+    btnTestTone.addEventListener('click', () => this.sendVoiceBridgeTestSpeaker440());
+
     translatorBar.append(
       trLabel,
       trDirSelect,
       btnTrListen,
       trInput,
+      btnTrTranslate,
+      btnTestLcd,
+      btnTestTone,
       btnTrTranslate,
       trQuickSelect,
       trSpeakLabel,
@@ -6984,6 +7009,57 @@ export class VirtualBreadboardStudio {
    * @param {string} rawText
    * @param {{ dir?: 'en-vi'|'vi-en', speak?: boolean, allowOnline?: boolean }} [opts]
    */
+  _isRealVoiceBridgeRtlActive() {
+    if (!this._sim || typeof this._sim.enqueueUartRxBytes !== 'function') return false;
+    const top = String(this._sim.topModule || '').toLowerCase();
+    if (top === 'voicebridge_top') return true;
+    return false;
+  }
+
+  sendVoiceBridgeTestLcd() {
+    const line0 = 'VoiceBridge 2026';
+    const line1 = 'LCD Test OK!    ';
+    if (this._isRealVoiceBridgeRtlActive()) {
+      this._sim.enqueueUartRxBytes(encodeVoiceBridgeLcdCommand(line0, line1), VB_UART_BAUD, 100_000_000);
+      this._onLog?.('[VoiceBridge UART] Sent 0x7E Test LCD packet (2 Mbaud) -> FPGA lcd1602_i2c -> JB1/JB2 I2C.', 'info');
+      if (this._dom?.trResultPill) {
+        this._dom.trResultPill.className = 'vbb-tr-result is-ok';
+        this._dom.trResultPill.textContent = 'Sent 0x7E Test LCD -> FPGA UART';
+      }
+      return true;
+    }
+    const sol = this.lastSolution || this.circuit.solve();
+    if (sol?.devices?.lcd1602?.ok && !sol?.hasShortCircuit) {
+      this.runtime.writeHostLcdText(line0, line1);
+      this._lastTelemetry = this.runtime.getTelemetry();
+      this._updateLiveHardwareVisuals(this._lastTelemetry);
+      return true;
+    }
+    return false;
+  }
+
+  sendVoiceBridgeTestSpeaker440() {
+    if (!this._isRealVoiceBridgeRtlActive()) {
+      this._onLog?.('[VoiceBridge] Load & Flash voicebridge_top first to stream UART 440Hz audio.', 'warn');
+      return false;
+    }
+    const sr = 48828;
+    const count = 2048; // ~42 ms burst, fits cleanly inside 8192-sample BRAM FIFO
+    const pcm = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      pcm[i] = 0.72 * Math.sin((2 * Math.PI * 440 * i) / sr);
+    }
+    this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(3, false, false), VB_UART_BAUD, 100_000_000);
+    this._sim.enqueueUartRxBytes(encodeVoiceBridgeFlushCommand(), VB_UART_BAUD, 100_000_000);
+    this._sim.enqueueUartRxBytes(encodeVoiceBridgeAudioFrames(pcm, 0.5), VB_UART_BAUD, 100_000_000);
+    this._onLog?.(`[VoiceBridge UART] Streamed ${count} 440Hz samples (2 Mbaud) -> FPGA BRAM FIFO -> MAX98357A.`, 'info');
+    if (this._dom?.trResultPill) {
+      this._dom.trResultPill.className = 'vbb-tr-result is-ok';
+      this._dom.trResultPill.textContent = 'Streaming 440Hz -> FPGA BRAM FIFO -> Speaker';
+    }
+    return true;
+  }
+
   async translateAndSendToHardware(rawText, opts = {}) {
     const text = String(rawText ?? '').trim();
     const dir = opts.dir === 'vi-en'
@@ -7002,6 +7078,12 @@ export class VirtualBreadboardStudio {
       return null;
     }
 
+    const useRealRtl = this._isRealVoiceBridgeRtlActive();
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (useRealRtl) {
+      this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(2, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
+    }
+
     if (this._dom?.trResultPill) {
       this._dom.trResultPill.className = 'vbb-tr-result';
       this._dom.trResultPill.textContent = 'Translating...';
@@ -7012,6 +7094,7 @@ export class VirtualBreadboardStudio {
       targetLang,
       allowOnline: opts.allowOnline !== false,
     });
+    const elapsedSec = Math.max(0.01, ((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) / 1000);
 
     const sol = this.lastSolution || this.circuit.solve();
     const hasShort = Boolean(sol?.hasShortCircuit);
@@ -7023,7 +7106,12 @@ export class VirtualBreadboardStudio {
     );
 
     let lcdWritten = false;
-    if (lcdReady) {
+    if (useRealRtl) {
+      // Authentic hardware path: stream 0x7E + 0x7B directly into FPGA RsRx (2 Mbaud)!
+      this._sim.enqueueUartRxBytes(encodeVoiceBridgeLcdCommand(res.lcdLines[0], res.lcdLines[1]), VB_UART_BAUD, 100_000_000);
+      this._sim.enqueueUartRxBytes(encodeVoiceBridgeLatencyCommand(elapsedSec), VB_UART_BAUD, 100_000_000);
+      lcdWritten = lcdReady;
+    } else if (lcdReady) {
       lcdWritten = Boolean(this.runtime.writeHostLcdText(res.lcdLines[0], res.lcdLines[1]));
       if (this._sim && typeof this._sim.writeHostLcdText === 'function') {
         this._sim.writeHostLcdText(res.lcdLines[0], res.lcdLines[1]);
@@ -7039,10 +7127,14 @@ export class VirtualBreadboardStudio {
       : Boolean(this._dom?.trAutoSpeak?.checked !== false);
 
     if (spkReady) {
-      // Pulse a brief speech-cadence PCM burst so Basys 3 VU LEDs & speaker scope react
       const dur = Math.max(0.4, Math.min(1.6, res.translatedText.length * 0.055));
       const cadence = synthesizeVoiceCadencePcm(dur, 48000);
-      if (this._micSource !== 'live_mic') {
+      if (useRealRtl) {
+        const chunk = cadence.subarray(0, Math.min(cadence.length, 2048));
+        this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(3, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
+        this._sim.enqueueUartRxBytes(encodeVoiceBridgeFlushCommand(), VB_UART_BAUD, 100_000_000);
+        this._sim.enqueueUartRxBytes(encodeVoiceBridgeAudioFrames(chunk, 0.5), VB_UART_BAUD, 100_000_000);
+      } else if (this._micSource !== 'live_mic') {
         this.runtime.pushExternalMicSamples(cadence, 'custom_pcm');
         if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
           this._sim.pushExternalMicSamples(cadence, 48000, 'custom_pcm');
@@ -7052,6 +7144,9 @@ export class VirtualBreadboardStudio {
         const ctrl = this._ensureTranslatorSpeech();
         ttsSpoken = ctrl.speak(res.translatedText, targetLang, { volume: this._spkVolume });
       }
+    }
+    if (useRealRtl) {
+      this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(0, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
     }
 
     if (this._dom?.trResultPill) {

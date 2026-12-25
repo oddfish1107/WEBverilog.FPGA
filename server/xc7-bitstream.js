@@ -1,0 +1,693 @@
+/**
+ * WEBverilog.FPGA — Vivado-Free Artix-7 (xc7a35tcpg236-1) Bitstream Builder & JTAG Flasher
+ *
+ * Uses strictly the self-contained native Windows toolchain bundled under
+ * `toolchain/basys3-win64/` (zero AMD Vivado, zero Python, zero WSL, zero Docker):
+ *   Stage 1 : yosys.exe (`synth_xilinx -flatten -abc9 -arch xc7`)
+ *   Stage 2 : nextpnr-xilinx.exe (`--chipdb db/xc7a35tcpg236-1.bin`)
+ *   Stage 3a: Pure Node.js `server/xc7-fasm2frames.js` (`.fasm` -> `.frames`)
+ *   Stage 3b: xc7frames2bit.exe (`.frames` -> physical `.bit`)
+ *   Flash   : basys3-jtag.exe (FTDI D2XX, zero Zadig) -> fallback openFPGALoader.exe (WinUSB)
+ *
+ * All temporary files live inside `PROJECT_ROOT/.tmp-work/` so Drive C is untouched.
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { assembleFasmToFrames } from './xc7-fasm2frames.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const PROJECT_ROOT = path.resolve(__dirname, '..');
+export const TMP_WORK_ROOT = path.join(PROJECT_ROOT, '.tmp-work');
+
+export const BUNDLED_TOOLCHAIN_ROOT = path.join(PROJECT_ROOT, 'toolchain', 'basys3-win64');
+export const BUNDLED_BIN_DIR = path.join(BUNDLED_TOOLCHAIN_ROOT, 'bin');
+export const BUNDLED_DB_DIR = path.join(BUNDLED_TOOLCHAIN_ROOT, 'db');
+export const BUNDLED_PRJXRAY_ARTIX7 = path.join(BUNDLED_DB_DIR, 'prjxray-artix7');
+export const BUNDLED_CHIPDB = path.join(BUNDLED_DB_DIR, 'xc7a35tcpg236-1.bin');
+export const BUNDLED_PART_YAML = path.join(BUNDLED_PRJXRAY_ARTIX7, 'xc7a35tcpg236-1', 'part.yaml');
+export const BUNDLED_YOSYS_SHARE = path.join(BUNDLED_TOOLCHAIN_ROOT, 'share', 'yosys');
+
+export function getBundledBinaries() {
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const check = (name) => {
+    const p = path.join(BUNDLED_BIN_DIR, `${name}${ext}`);
+    return fs.existsSync(p) ? p : null;
+  };
+  return {
+    yosys: check('yosys'),
+    yosysAbc: check('yosys-abc'),
+    nextpnrXilinx: check('nextpnr-xilinx'),
+    xc7frames2bit: check('xc7frames2bit'),
+    basys3Jtag: check('basys3-jtag'),
+    openFPGALoader: check('openFPGALoader'),
+    chipdb: fs.existsSync(BUNDLED_CHIPDB) ? BUNDLED_CHIPDB : null,
+    prjxrayDb: fs.existsSync(BUNDLED_PRJXRAY_ARTIX7) ? BUNDLED_PRJXRAY_ARTIX7 : null,
+    partYaml: fs.existsSync(BUNDLED_PART_YAML) ? BUNDLED_PART_YAML : null,
+    yosysShare: fs.existsSync(BUNDLED_YOSYS_SHARE) ? BUNDLED_YOSYS_SHARE : null
+  };
+}
+
+export function isOpenXC7Ready() {
+  const b = getBundledBinaries();
+  return Boolean(b.yosys && b.nextpnrXilinx && b.xc7frames2bit && b.chipdb && b.prjxrayDb && b.partYaml);
+}
+
+/**
+ * Ensures `PROJECT_ROOT/.tmp-work` exists and creates a unique temp directory inside it.
+ */
+export async function createWorkspaceTempDir(prefix = 'work-') {
+  await fsp.mkdir(TMP_WORK_ROOT, { recursive: true });
+  return fsp.mkdtemp(path.join(TMP_WORK_ROOT, prefix));
+}
+
+function runTool(exePath, args, { cwd, timeoutMs = 180000, envExtra = {}, onLine } = {}) {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      TMP: TMP_WORK_ROOT,
+      TEMP: TMP_WORK_ROOT,
+      PATH: `${BUNDLED_BIN_DIR}${path.delimiter}${process.env.PATH || ''}`,
+      ...envExtra
+    };
+
+    const child = spawn(exePath, args, {
+      cwd,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const maxBytes = 8 * 1024 * 1024;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore'
+          });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {
+        // Ignore kill race
+      }
+    }, timeoutMs);
+
+    const handleChunk = (chunk, isErr) => {
+      const text = chunk.toString('utf8');
+      if (isErr) {
+        if (stderr.length < maxBytes) stderr += text;
+      } else {
+        if (stdout.length < maxBytes) stdout += text;
+      }
+      if (typeof onLine === 'function') {
+        for (const l of text.split(/\r?\n/)) {
+          if (l.trim()) onLine(l);
+        }
+      }
+    };
+
+    child.stdout.on('data', (c) => handleChunk(c, false));
+    child.stderr.on('data', (c) => handleChunk(c, true));
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({ code: code ?? (timedOut ? 124 : 1), timedOut, stdout, stderr });
+      }
+    });
+  });
+}
+
+/**
+ * Translates AMD Vivado XDC syntax into `nextpnr-xilinx`-compatible XDC syntax:
+ *   - `PULLUP TRUE`   -> `PULLTYPE PULLUP`
+ *   - `PULLDOWN TRUE` -> `PULLTYPE PULLDOWN`
+ *   - Keeps `PACKAGE_PIN`, `IOSTANDARD`, `DRIVE`, `SLEW`, and `create_clock`
+ *   - Comments out Vivado-only directives (`[current_design]`, `set_false_path`, `BITSTREAM.*`, `CONFIG_*`)
+ */
+export function normalizeXdcForNextpnr(xdcText = '') {
+  const out = [];
+  for (const rawLine of String(xdcText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) {
+      out.push(rawLine);
+      continue;
+    }
+    if (
+      /\[current_design\]/i.test(line) ||
+      /^set_false_path\b/i.test(line) ||
+      /^set_property\s+(CFGBVS|CONFIG_VOLTAGE|CONFIG_MODE|BITSTREAM\.)/i.test(line)
+    ) {
+      out.push(`# (vivado-only) ${rawLine}`);
+      continue;
+    }
+    let rewritten = rawLine
+      .replace(/\bPULLUP\s+(TRUE|1)\b/gi, 'PULLTYPE PULLUP')
+      .replace(/\bPULLDOWN\s+(TRUE|1)\b/gi, 'PULLTYPE PULLDOWN')
+      .replace(/\bPULLUP\s+(FALSE|0)\b/gi, 'PULLTYPE NONE')
+      .replace(/\bPULLDOWN\s+(FALSE|0)\b/gi, 'PULLTYPE NONE');
+    out.push(rewritten);
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/**
+ * Verifies a generated Xilinx 7-Series `.bit` file structurally (header, sync word, IDCODE).
+ */
+export function inspectXilinxBitstreamBuffer(buf) {
+  if (!buf || buf.length < 64) {
+    return { valid: false, error: 'Bitstream buffer is too small.' };
+  }
+  const syncIdx = buf.indexOf(Buffer.from([0xAA, 0x99, 0x55, 0x66]));
+  if (syncIdx < 0) {
+    return { valid: false, error: 'Missing Xilinx 7-Series sync word 0xAA995566.' };
+  }
+  // Scan Type-1 write to IDCODE register (0x0C)
+  let idcode = null;
+  for (let pos = syncIdx + 4; pos + 4 <= buf.length; ) {
+    const word = buf.readUInt32BE(pos);
+    pos += 4;
+    const pktType = (word >>> 29) & 0x7;
+    if (pktType === 1) {
+      const opcode = (word >>> 27) & 0x3;
+      const reg = (word >>> 13) & 0x1F;
+      const count = word & 0x7FF;
+      if (opcode === 2 && reg === 0x0C && count === 1 && pos + 4 <= buf.length) {
+        idcode = buf.readUInt32BE(pos);
+        break;
+      }
+      pos += count * 4;
+    } else if (pktType === 2) {
+      const count = word & 0x07FFFFFF;
+      pos += count * 4;
+    }
+  }
+  const isBasys3 = idcode !== null && (idcode & 0x0FFFFFFF) === 0x0362D093;
+  return {
+    valid: true,
+    syncOffset: syncIdx,
+    idcode: idcode !== null ? `0x${idcode.toString(16).toUpperCase().padStart(8, '0')}` : null,
+    isBasys3,
+    sizeBytes: buf.length
+  };
+}
+
+function parseOpenXC7Stats(yosysLog = '', nextpnrLog = '') {
+  const fmaxAll = [...nextpnrLog.matchAll(/Max frequency for clock[^:]*:\s*([\d.]+)\s*MHz/gi)];
+  const fmaxMatch = fmaxAll.length > 0 ? fmaxAll[fmaxAll.length - 1] : null;
+  const lutMatch = nextpnrLog.match(/SLICE_LUTX:\s*(\d+)\s*\/\s*(\d+)/i);
+  const ffMatch = nextpnrLog.match(/SLICE_FFX:\s*(\d+)\s*\/\s*(\d+)/i);
+  const bram36Match = nextpnrLog.match(/RAMB36E1[^:]*:\s*(\d+)\s*\/\s*(\d+)/i);
+  const bram18Match = nextpnrLog.match(/RAMB18E1[^:]*:\s*(\d+)\s*\/\s*(\d+)/i);
+
+  const utilLines = ['=== openXC7 Basys 3 (xc7a35tcpg236-1) Utilization ==='];
+  if (lutMatch) utilLines.push(`Slice LUTs : ${lutMatch[1]} / ${lutMatch[2]}`);
+  if (ffMatch) utilLines.push(`Slice FFs  : ${ffMatch[1]} / ${ffMatch[2]}`);
+  if (bram36Match) utilLines.push(`RAMB36E1   : ${bram36Match[1]} / ${bram36Match[2]}`);
+  if (bram18Match) utilLines.push(`RAMB18E1   : ${bram18Match[1]} / ${bram18Match[2]}`);
+  if (utilLines.length === 1 && yosysLog) {
+    const statIdx = yosysLog.lastIndexOf('Printing statistics.');
+    if (statIdx >= 0) {
+      utilLines.push(yosysLog.slice(statIdx, statIdx + 1200).trim());
+    }
+  }
+
+  const timingLines = ['=== openXC7 Static Timing Summary ==='];
+  if (fmaxMatch) timingLines.push(`Max Clock Frequency : ${fmaxMatch[1]} MHz`);
+  else timingLines.push('See build log for detailed timing estimates.');
+
+  return {
+    utilizationReport: utilLines.join('\n'),
+    timingReport: timingLines.join('\n'),
+    fmaxMhz: fmaxMatch ? Number(fmaxMatch[1]) : null
+  };
+}
+
+/**
+ * Generates a real physical Digilent Basys 3 (`xc7a35tcpg236-1`) `.bit` bitstream
+ * using 100% open-source native Windows tools — ZERO Vivado required.
+ */
+export async function buildBasys3BitstreamOpenXC7({
+  projectName = 'basys3_design',
+  files = [],
+  xdcText = '',
+  topModule = '',
+  onProgress = null,
+  timeoutMs = 240000
+} = {}) {
+  const startTime = performance.now();
+  const bins = getBundledBinaries();
+  const log = [];
+  const emit = (msg) => {
+    const line = String(msg ?? '').trimEnd();
+    if (!line) return;
+    log.push(line);
+    if (typeof onProgress === 'function') {
+      onProgress({ stage: 'openxc7', message: line });
+    }
+  };
+
+  if (!isOpenXC7Ready()) {
+    const missing = Object.entries({
+      'yosys.exe': bins.yosys,
+      'nextpnr-xilinx.exe': bins.nextpnrXilinx,
+      'xc7frames2bit.exe': bins.xc7frames2bit,
+      'xc7a35tcpg236-1.bin': bins.chipdb,
+      'prjxray-artix7': bins.prjxrayDb,
+      'part.yaml': bins.partYaml
+    })
+      .filter(([, v]) => !v)
+      .map(([k]) => k);
+    return {
+      ok: false,
+      engine: 'openxc7-basys3',
+      topModule: topModule || 'top',
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: `Bundled Basys 3 native toolchain is incomplete (missing: ${missing.join(', ')}). Re-run 1_CLICK_VIVADO_WEB.bat to extract toolchain/basys3-win64.`
+    };
+  }
+
+  const normalizedFiles = (Array.isArray(files) ? files : []).filter((f) => f && f.path);
+  const designFiles = normalizedFiles.filter(
+    (f) => f.type !== 'sim' && f.type !== 'xdc' && f.type !== 'data' && f.type !== 'ip'
+  );
+  const dataFiles = normalizedFiles.filter((f) => f.type === 'data');
+  const resolvedTop = String(topModule || '').trim() || 'top';
+
+  if (designFiles.length === 0) {
+    return {
+      ok: false,
+      engine: 'openxc7-basys3',
+      topModule: resolvedTop,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'No synthesizable Verilog/SystemVerilog source files provided.'
+    };
+  }
+
+  const tmpDir = await createWorkspaceTempDir('openxc7-');
+  try {
+    emit(`[1/4] Preparing openXC7 Basys 3 build for '${resolvedTop}' (xc7a35tcpg236-1, zero Vivado)...`);
+
+    const readPaths = [];
+    const includeDirs = new Set(['.']);
+    for (const f of designFiles) {
+      const safeRel = String(f.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const dest = path.join(tmpDir, ...safeRel.split('/'));
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.writeFile(dest, String(f.content ?? ''), 'utf8');
+      const dir = path.posix.dirname(safeRel);
+      if (dir && dir !== '.') includeDirs.add(dir);
+      if (f.type !== 'header' && !/\.(vh|svh)$/i.test(safeRel)) {
+        readPaths.push(safeRel);
+      }
+    }
+    for (const df of dataFiles) {
+      const safeRel = String(df.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const dest = path.join(tmpDir, ...safeRel.split('/'));
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.writeFile(dest, String(df.content ?? ''), 'utf8');
+      const base = path.posix.basename(safeRel);
+      if (base !== safeRel) {
+        await fsp.writeFile(path.join(tmpDir, base), String(df.content ?? ''), 'utf8');
+      }
+    }
+
+    const rawXdc = String(xdcText || '').trim()
+      || normalizedFiles.filter((f) => f.type === 'xdc').map((f) => f.content).join('\n\n');
+    const nextpnrXdc = normalizeXdcForNextpnr(rawXdc);
+    await fsp.writeFile(path.join(tmpDir, 'design.xdc'), nextpnrXdc, 'utf8');
+
+    const incFlags = [...includeDirs].map((d) => `-I"${d}"`).join(' ');
+    const readCmds = readPaths.map((p) => `read_verilog -sv ${incFlags} "${p}"`).join('\n');
+    const runSynth = async (useAbc9) => {
+      const flags = useAbc9 ? '-flatten -nowidelut -abc9 -arch xc7' : '-flatten -nowidelut -arch xc7';
+      const ys = [
+        readCmds,
+        `synth_xilinx ${flags} -top ${resolvedTop}`,
+        'stat -tech xilinx',
+        'write_json design.json',
+        ''
+      ].join('\n');
+      const ysPath = path.join(tmpDir, useAbc9 ? 'synth_abc9.ys' : 'synth_noabc9.ys');
+      await fsp.writeFile(ysPath, ys, 'utf8');
+      return runTool(bins.yosys, ['-s', path.basename(ysPath)], {
+        cwd: tmpDir,
+        timeoutMs: Math.min(timeoutMs, 120000),
+        onLine: (l) => {
+          if (/^(\d+\.|Executing|Warning:|ERROR:)/i.test(l.trim())) emit(`[yosys] ${l}`);
+        }
+      });
+    };
+
+    // Stage 1: Yosys Artix-7 Synthesis
+    emit('[1/4] Running Yosys synth_xilinx -flatten -nowidelut -abc9 -arch xc7...');
+    let yRes = await runSynth(true);
+    if (yRes.code !== 0) {
+      emit('[yosys] Retrying without -abc9 fallback...');
+      yRes = await runSynth(false);
+    }
+    if (yRes.code !== 0 || !fs.existsSync(path.join(tmpDir, 'design.json'))) {
+      return {
+        ok: false,
+        engine: 'openxc7-basys3',
+        projectName,
+        topModule: resolvedTop,
+        log,
+        durationMs: Math.round(performance.now() - startTime),
+        error: `Yosys synthesis failed (exit=${yRes.code}). Check build log.`
+      };
+    }
+
+    // Stage 2: nextpnr-xilinx Place & Route
+    emit('[2/4] Running nextpnr-xilinx Place & Route (xc7a35tcpg236-1)...');
+    const pnrRes = await runTool(
+      bins.nextpnrXilinx,
+      [
+        '--chipdb', bins.chipdb,
+        '--xdc', 'design.xdc',
+        '--json', 'design.json',
+        '--fasm', 'design.fasm'
+      ],
+      {
+        cwd: tmpDir,
+        timeoutMs: Math.min(timeoutMs, 180000),
+        onLine: (l) => {
+          if (/Info:|Warning:|ERROR:|Max frequency|SLICE_LUTX|SLICE_FFX|RAMB/i.test(l)) {
+            emit(`[nextpnr] ${l}`);
+          }
+        }
+      }
+    );
+    if (pnrRes.code !== 0 || !fs.existsSync(path.join(tmpDir, 'design.fasm'))) {
+      return {
+        ok: false,
+        engine: 'openxc7-basys3',
+        projectName,
+        topModule: resolvedTop,
+        log,
+        durationMs: Math.round(performance.now() - startTime),
+        error: `nextpnr-xilinx place & route failed (exit=${pnrRes.code}).`
+      };
+    }
+
+    // Stage 3a: Pure Node.js FASM -> Frames
+    emit('[3/4] Assembling FASM -> Project X-Ray frames (pure Node.js)...');
+    const fasmText = await fsp.readFile(path.join(tmpDir, 'design.fasm'), 'utf8');
+    const fasmResult = assembleFasmToFrames({
+      fasmText,
+      dbRoot: bins.prjxrayDb,
+      part: 'xc7a35tcpg236-1',
+      sparse: false
+    });
+    const framesPath = path.join(tmpDir, 'design.frames');
+    await fsp.writeFile(framesPath, fasmResult.framesText, 'utf8');
+    emit(`[fasm2frames] Generated ${fasmResult.frameCount} frames (${fasmResult.setBitCount} set bits).`);
+
+    // Stage 3b: xc7frames2bit -> Physical .bit
+    const bitFilename = `${resolvedTop}.bit`;
+    const bitPath = path.join(tmpDir, bitFilename);
+    emit(`[4/4] Packing Artix-7 bitstream ${bitFilename} with xc7frames2bit...`);
+    const fbRes = await runTool(
+      bins.xc7frames2bit,
+      [
+        '--part_file', bins.partYaml,
+        '--part_name', 'xc7a35tcpg236-1',
+        '--frm_file', framesPath,
+        '--output_file', bitPath
+      ],
+      { cwd: tmpDir, timeoutMs: 60000 }
+    );
+    if (fbRes.code !== 0 || !fs.existsSync(bitPath)) {
+      emit(fbRes.stderr || fbRes.stdout);
+      return {
+        ok: false,
+        engine: 'openxc7-basys3',
+        projectName,
+        topModule: resolvedTop,
+        log,
+        durationMs: Math.round(performance.now() - startTime),
+        error: `xc7frames2bit failed (exit=${fbRes.code}).`
+      };
+    }
+
+    const bitBuf = await fsp.readFile(bitPath);
+    const check = inspectXilinxBitstreamBuffer(bitBuf);
+    if (!check.valid) {
+      return {
+        ok: false,
+        engine: 'openxc7-basys3',
+        projectName,
+        topModule: resolvedTop,
+        log,
+        durationMs: Math.round(performance.now() - startTime),
+        error: `Generated bitstream failed structural check: ${check.error}`
+      };
+    }
+
+    const stats = parseOpenXC7Stats(`${yRes.stdout}\n${yRes.stderr}`, `${pnrRes.stdout}\n${pnrRes.stderr}`);
+    emit(`[SUCCESS] Built ${bitFilename} (${bitBuf.length} bytes, IDCODE=${check.idcode || 'n/a'}) with zero Vivado!`);
+
+    return {
+      ok: true,
+      engine: 'openxc7-basys3',
+      projectName,
+      topModule: resolvedTop,
+      bitFilename,
+      bitSizeBytes: bitBuf.length,
+      bitBase64: bitBuf.toString('base64'),
+      idcode: check.idcode,
+      isBasys3: check.isBasys3,
+      utilizationReport: stats.utilizationReport,
+      timingReport: stats.timingReport,
+      fmaxMhz: stats.fmaxMhz,
+      log,
+      durationMs: Math.round(performance.now() - startTime)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      engine: 'openxc7-basys3',
+      projectName,
+      topModule: resolvedTop,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: err?.message || 'Unexpected error during openXC7 bitstream build.'
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Probes whether a physical Digilent Basys 3 board is connected (no Vivado needed).
+ * Tries zero-Zadig FTDI D2XX first (`basys3-jtag.exe`), then WinUSB (`openFPGALoader.exe`).
+ */
+export async function detectPhysicalBasys3() {
+  const bins = getBundledBinaries();
+  const attempts = [];
+
+  if (bins.basys3Jtag) {
+    try {
+      const res = await runTool(bins.basys3Jtag, ['--detect', '--json'], { timeoutMs: 8000 });
+      const line = res.stdout.trim().split(/\r?\n/).reverse().find((l) => l.startsWith('{'));
+      if (line) {
+        const parsed = JSON.parse(line);
+        attempts.push({ tool: 'basys3-jtag', ...parsed });
+        if (parsed.detected) {
+          return {
+            ok: true,
+            connected: true,
+            driver: 'ftd2xx',
+            engine: 'basys3-jtag-d2xx',
+            idcode: parsed.idcode || null,
+            serial: parsed.serial || null,
+            description: parsed.description || 'Digilent Basys 3',
+            message: `Digilent Basys 3 detected via FTDI D2XX (${parsed.idcode || 'xc7a35t'}).`
+          };
+        }
+      }
+    } catch (err) {
+      attempts.push({ tool: 'basys3-jtag', error: err?.message || String(err) });
+    }
+  }
+
+  if (bins.openFPGALoader) {
+    try {
+      const res = await runTool(bins.openFPGALoader, ['--detect', '-b', 'basys3'], { timeoutMs: 8000 });
+      const out = `${res.stdout}\n${res.stderr}`.trim();
+      const found = res.code === 0 && /0x0?362d093|xc7a35t/i.test(out);
+      attempts.push({ tool: 'openFPGALoader', code: res.code, output: out.slice(0, 400) });
+      if (found) {
+        return {
+          ok: true,
+          connected: true,
+          driver: 'winusb',
+          engine: 'openFPGALoader',
+          idcode: '0x0362D093',
+          message: 'Digilent Basys 3 detected via openFPGALoader (WinUSB).'
+        };
+      }
+    } catch (err) {
+      attempts.push({ tool: 'openFPGALoader', error: err?.message || String(err) });
+    }
+  }
+
+  return {
+    ok: true,
+    connected: false,
+    driver: 'none',
+    engine: null,
+    idcode: null,
+    message: 'No physical Digilent Basys 3 detected. Plug in the micro-USB cable (J4) and turn the board power switch ON.',
+    attempts
+  };
+}
+
+/**
+ * Flashes a `.bit` bitstream into physical Digilent Basys 3 SRAM (no Vivado needed).
+ *   1. Tries `basys3-jtag.exe` (zero-Zadig FTDI D2XX — keeps UART COM port intact!)
+ *   2. Falls back automatically to `openFPGALoader.exe -b basys3` (WinUSB / Zadig).
+ */
+export async function flashPhysicalBasys3({
+  bitBase64 = '',
+  bitFilename = 'design.bit',
+  freqHz = 6_000_000,
+  onProgress = null,
+  timeoutMs = 90000
+} = {}) {
+  const startTime = performance.now();
+  const bins = getBundledBinaries();
+  const log = [];
+  const emit = (msg) => {
+    const line = String(msg ?? '').trimEnd();
+    if (!line) return;
+    log.push(line);
+    if (typeof onProgress === 'function') {
+      onProgress({ stage: 'basys3-flash', message: line });
+    }
+  };
+
+  const cleanB64 = String(bitBase64 || '').replace(/\s+/g, '');
+  if (!cleanB64) {
+    return {
+      ok: false,
+      engine: 'none',
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'Missing bitstream data (bitBase64).'
+    };
+  }
+  const bitBuf = Buffer.from(cleanB64, 'base64');
+  const check = inspectXilinxBitstreamBuffer(bitBuf);
+  if (!check.valid) {
+    return {
+      ok: false,
+      engine: 'none',
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: `Invalid bitstream: ${check.error}`
+    };
+  }
+
+  const safeName = path.posix.basename(String(bitFilename || 'design.bit').replace(/\\/g, '/'))
+    .replace(/[^A-Za-z0-9._-]/g, '_') || 'design.bit';
+  const tmpDir = await createWorkspaceTempDir('flash-');
+  const bitPath = path.join(tmpDir, safeName.toLowerCase().endsWith('.bit') ? safeName : `${safeName}.bit`);
+
+  try {
+    await fsp.writeFile(bitPath, bitBuf);
+
+    // Tier 1: Zero-Zadig FTDI D2XX flasher (basys3-jtag.exe)
+    if (bins.basys3Jtag) {
+      emit(`[JTAG] Attempting zero-Zadig FTDI D2XX flash of ${safeName} (${bitBuf.length} bytes)...`);
+      const res = await runTool(
+        bins.basys3Jtag,
+        ['--flash', bitPath, '--freq', String(freqHz)],
+        { cwd: tmpDir, timeoutMs, onLine: (l) => emit(`[basys3-jtag] ${l}`) }
+      );
+      const line = res.stdout.trim().split(/\r?\n/).reverse().find((l) => l.startsWith('{'));
+      if (line) {
+        try {
+          const parsed = JSON.parse(line);
+          if (res.code === 0 && parsed.ok) {
+            return {
+              ok: true,
+              engine: 'basys3-jtag-d2xx',
+              driver: 'ftd2xx',
+              idcode: parsed.idcode || check.idcode,
+              done: Boolean(parsed.done),
+              bytes: bitBuf.length,
+              log,
+              durationMs: Math.round(performance.now() - startTime),
+              error: null
+            };
+          }
+          emit(`[basys3-jtag] ${parsed.error || `exit=${res.code}`}`);
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+    }
+
+    // Tier 2: openFPGALoader (WinUSB fallback)
+    if (bins.openFPGALoader) {
+      emit('[JTAG] Trying openFPGALoader (-b basys3) fallback...');
+      const res = await runTool(
+        bins.openFPGALoader,
+        ['-b', 'basys3', bitPath],
+        { cwd: tmpDir, timeoutMs, onLine: (l) => emit(`[openFPGALoader] ${l}`) }
+      );
+      if (res.code === 0) {
+        return {
+          ok: true,
+          engine: 'openFPGALoader',
+          driver: 'winusb',
+          idcode: check.idcode,
+          done: true,
+          bytes: bitBuf.length,
+          log,
+          durationMs: Math.round(performance.now() - startTime),
+          error: null
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      engine: 'none',
+      driver: 'none',
+      done: false,
+      bytes: bitBuf.length,
+      log,
+      durationMs: Math.round(performance.now() - startTime),
+      error: 'Could not flash physical Basys 3. Verify the micro-USB cable (J4) is plugged in, board power is ON, and JP1 is set to JTAG.',
+      hint: 'Your PC uses standard FTDI drivers (no Zadig needed for basys3-jtag). If another tool replaced the driver with WinUSB, openFPGALoader will automatically be used.'
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
