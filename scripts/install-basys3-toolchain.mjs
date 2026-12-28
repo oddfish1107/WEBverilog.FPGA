@@ -20,6 +20,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,13 +35,55 @@ export const TOOLCHAIN_SOURCES = Object.freeze({
   chipdbUrl:
     'https://github.com/FPGAwars/tools-openxc7/releases/download/2026-09-24/apio-xilinx-chipdb-xc7a35tcpg236-20260924.bin.tgz',
   openFpgaLoaderUrl:
-    'https://github.com/fredemmott/openFPGALoader/releases/download/v1.1.1%2Bfredemmott.1/openFPGALoader.exe'
+    'https://github.com/fredemmott/openFPGALoader/releases/download/v1.1.1%2Bfredemmott.1/openFPGALoader.exe',
+  msys2YosysPackages: [
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-yosys',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-yosys-0.66-1-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-tcl',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tcl-8.6.18-1-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-readline',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-readline-8.3.006-1-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-zlib',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-termcap',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-termcap-1.3.1-8-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-libffi',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libffi-3.8.3-1-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-libwinpthread',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-libgcc',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libgcc-16.2.0-8-any.pkg.tar.zst'
+    },
+    {
+      pkg: 'mingw-w64-ucrt-x86_64-libstdc++',
+      url: 'https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libstdc%2B%2B-16.2.0-8-any.pkg.tar.zst'
+    }
+  ]
 });
 
 export function getToolchainInstallStatus() {
   const binDir = path.join(TOOLCHAIN_ROOT, 'bin');
+  const yosysBinDir = path.join(TOOLCHAIN_ROOT, 'yosys', 'bin');
   const dbDir = path.join(TOOLCHAIN_ROOT, 'db');
   const checks = {
+    nativeYosys:
+      fs.existsSync(path.join(yosysBinDir, 'yosys.exe')) &&
+      fs.existsSync(path.join(yosysBinDir, 'yosys-abc.exe')),
     nextpnrXilinx: fs.existsSync(path.join(binDir, 'nextpnr-xilinx.exe')),
     xc7frames2bit: fs.existsSync(path.join(binDir, 'xc7frames2bit.exe')),
     pythonStdlib: fs.existsSync(path.join(TOOLCHAIN_ROOT, 'lib', 'python3.11', 'encodings', '__init__.py')),
@@ -49,8 +92,9 @@ export function getToolchainInstallStatus() {
     basys3Jtag: fs.existsSync(path.join(binDir, 'basys3-jtag.exe')),
     openFPGALoader: fs.existsSync(path.join(binDir, 'openFPGALoader.exe'))
   };
+  const canExtractZstd = typeof zlib.zstdDecompressSync === 'function';
   const missing = Object.entries(checks)
-    .filter(([, ok]) => !ok)
+    .filter(([k, ok]) => !ok && (k !== 'nativeYosys' || canExtractZstd))
     .map(([k]) => k);
   return {
     ready: missing.length === 0,
@@ -170,6 +214,75 @@ async function copyDirRecursive(src, dest) {
       await fsp.copyFile(srcPath, destPath);
     }
   }
+}
+
+async function resolveMsys2PackageUrl(pkgName, pinnedUrl) {
+  try {
+    const head = await fetch(pinnedUrl, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: { 'User-Agent': 'WEBverilog.FPGA-Toolchain-Installer/2025.2' }
+    });
+    if (head.ok) return pinnedUrl;
+  } catch {
+    // fallback to dynamic lookup below
+  }
+  const page = await fetch(`https://packages.msys2.org/packages/${encodeURIComponent(pkgName)}`, {
+    headers: { 'User-Agent': 'WEBverilog.FPGA-Toolchain-Installer/2025.2' }
+  });
+  if (!page.ok) {
+    throw new Error(`Could not resolve MSYS2 package URL for ${pkgName} (HTTP ${page.status})`);
+  }
+  const html = await page.text();
+  const m = html.match(/https:\/\/mirror\.msys2\.org\/mingw\/ucrt64\/[^"'\s<>]+\.pkg\.tar\.zst/);
+  if (!m) {
+    throw new Error(`MSYS2 package page for ${pkgName} did not list a .pkg.tar.zst download URL.`);
+  }
+  return m[0];
+}
+
+async function installNativeYosysAbc9({ emit = () => {} } = {}) {
+  if (typeof zlib.zstdDecompressSync !== 'function') {
+    emit('[warn] Node.js lacks built-in zlib.zstdDecompressSync; skipping native Yosys ABC9 download (using @yowasp/yosys fallback).');
+    return false;
+  }
+  const yosysWork = path.join(TMP_DL_ROOT, 'msys2-yosys');
+  const yosysDest = path.join(TOOLCHAIN_ROOT, 'yosys');
+  await fsp.rm(yosysWork, { recursive: true, force: true });
+  await fsp.mkdir(yosysWork, { recursive: true });
+
+  emit('[download] Installing isolated native Yosys + ABC9 (~23 MB, required for 100 MHz Artix-7 timing closure)...');
+  for (const item of TOOLCHAIN_SOURCES.msys2YosysPackages) {
+    const url = await resolveMsys2PackageUrl(item.pkg, item.url);
+    const zstPath = path.join(yosysWork, path.basename(decodeURIComponent(url)));
+    const tarPath = zstPath.replace(/\.zst$/i, '');
+    await downloadFile(url, zstPath, item.pkg, emit);
+    const tarBuf = zlib.zstdDecompressSync(await fsp.readFile(zstPath));
+    await fsp.writeFile(tarPath, tarBuf);
+    await runCommand('tar', ['-xf', tarPath, '-C', yosysWork]);
+    await fsp.rm(zstPath, { force: true }).catch(() => {});
+    await fsp.rm(tarPath, { force: true }).catch(() => {});
+  }
+
+  await fsp.rm(yosysDest, { recursive: true, force: true });
+  await fsp.mkdir(path.join(yosysDest, 'bin'), { recursive: true });
+  const srcBin = path.join(yosysWork, 'ucrt64', 'bin');
+  for (const fname of await fsp.readdir(srcBin)) {
+    if (/\.(exe|dll)$/i.test(fname) && !/^(tclsh|yosys-smtbmc|yosys-witness|yosys-filterlib)/i.test(fname)) {
+      await fsp.copyFile(path.join(srcBin, fname), path.join(yosysDest, 'bin', fname));
+    }
+  }
+  const srcShare = path.join(yosysWork, 'ucrt64', 'share', 'yosys');
+  if (fs.existsSync(srcShare)) {
+    await copyDirRecursive(srcShare, path.join(yosysDest, 'share', 'yosys'));
+  }
+  const srcTcl = path.join(yosysWork, 'ucrt64', 'lib', 'tcl8.6');
+  if (fs.existsSync(srcTcl)) {
+    await copyDirRecursive(srcTcl, path.join(yosysDest, 'lib', 'tcl8.6'));
+  }
+  await fsp.rm(yosysWork, { recursive: true, force: true }).catch(() => {});
+  emit('[ok] Isolated native Yosys + yosys-abc.exe installed under toolchain/basys3-win64/yosys/.');
+  return true;
 }
 
 let _activeInstallPromise = null;
@@ -292,6 +405,10 @@ export async function installBasys3Toolchain({ force = false, onProgress = null 
 
         await fsp.rm(chipExtract, { recursive: true, force: true }).catch(() => {});
         await fsp.rm(chipdbTgz, { force: true }).catch(() => {});
+      }
+
+      if (force || !before.checks.nativeYosys) {
+        await installNativeYosysAbc9({ emit });
       }
 
       if (force || !before.checks.basys3Jtag) {

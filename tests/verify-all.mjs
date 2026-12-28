@@ -1998,6 +1998,12 @@ await test('25. Real VoiceBridge 2026 (14 Verbatim FPGA Files, 21-Wire Preset, 0
         assert.equal(bitRes.ok, true, `openXC7 .bit build failed for ${d.id}: ${bitRes.error || ''}`);
         assert.equal(bitRes.isBasys3, true, `${d.id}: expected Basys 3 IDCODE 0x0362D093`);
         assert.ok(bitRes.bitSizeBytes > 100_000, `${d.id}: expected full xc7a35t bitstream > 100 KB`);
+        if (bins.yosys && bins.yosysAbc && bitRes.fmaxMhz !== null && d.id === 'voicebridge_basys3_real') {
+          assert.ok(
+            bitRes.fmaxMhz >= 100,
+            `${d.id}: expected >= 100 MHz timing closure with native Yosys ABC9, got ${bitRes.fmaxMhz} MHz`
+          );
+        }
         const bitPath = path.join(tmpBitDir, bitRes.bitFilename);
         fs.writeFileSync(bitPath, Buffer.from(bitRes.bitBase64, 'base64'));
         if (bins.bitread && bins.partYaml) {

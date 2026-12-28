@@ -780,11 +780,17 @@ function probeBinaryVersion(binPath, args = ['--version'], timeoutMs = 2500) {
     const isBat = process.platform === 'win32' && /\.(bat|cmd)$/i.test(binPath);
     const cmd = isBat ? (process.env.ComSpec || 'cmd.exe') : binPath;
     const finalArgs = isBat ? ['/d', '/s', '/c', `"${binPath}" ${args.join(' ')}`] : args;
+    const binDir = path.dirname(path.resolve(binPath));
+    const probeEnv = {
+      ...process.env,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`
+    };
 
     execFile(
       cmd,
       finalArgs,
       {
+        env: probeEnv,
         timeout: timeoutMs,
         windowsHide: true,
         windowsVerbatimArguments: isBat,
@@ -822,6 +828,7 @@ export async function detectToolchains({ forceRefresh = false } = {}) {
 
   const ossCadDirs = isWin
     ? [
+        path.join(PROJECT_ROOT, 'toolchain', 'basys3-win64', 'yosys', 'bin'),
         path.join(PROJECT_ROOT, 'toolchain', 'basys3-win64', 'bin'),
         'C:\\oss-cad-suite\\bin',
         'D:\\oss-cad-suite\\bin',
@@ -1030,9 +1037,14 @@ function runProcessWithTimeout(command, args, { cwd, timeoutMs = 15000, onLine }
     const spawnArgs = isWinBat
       ? ['/d', '/s', '/c', `"${command}" ${args.map((a) => `"${String(a).replace(/"/g, '\\"')}"`).join(' ')}`]
       : args;
+    const cmdDir = path.isAbsolute(command) ? path.dirname(command) : null;
+    const childEnv = cmdDir
+      ? { ...process.env, PATH: `${cmdDir}${path.delimiter}${process.env.PATH || ''}` }
+      : process.env;
 
     const child = spawn(spawnCmd, spawnArgs, {
       cwd,
+      env: childEnv,
       windowsHide: true,
       windowsVerbatimArguments: isWinBat,
       stdio: ['ignore', 'pipe', 'pipe']
@@ -1805,7 +1817,7 @@ export async function synthesizeWithToolchain({
     await fsp.writeFile(path.join(tmpDir, '__run_synth.ys'), buildScript(preferGate2Lut), 'utf8');
     let runRes = await runProcessWithTimeout(yosysBin, ['-s', '__run_synth.ys'], {
       cwd: tmpDir,
-      timeoutMs: 20000,
+      timeoutMs: 90000,
       onLine: typeof onProgress === 'function'
         ? (line) => {
             if (/^(\d+\.|Executing|Warning:|ERROR:|Longest topological)/i.test(line.trim())) {
@@ -1831,7 +1843,7 @@ export async function synthesizeWithToolchain({
       await fsp.writeFile(path.join(tmpDir, '__run_synth_fallback.ys'), buildScript(true), 'utf8');
       runRes = await runProcessWithTimeout(yosysBin, ['-s', '__run_synth_fallback.ys'], {
         cwd: tmpDir,
-        timeoutMs: 20000
+        timeoutMs: 90000
       });
     }
 

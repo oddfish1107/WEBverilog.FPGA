@@ -27,11 +27,14 @@ export const TMP_WORK_ROOT = path.join(PROJECT_ROOT, '.tmp-work');
 
 export const BUNDLED_TOOLCHAIN_ROOT = path.join(PROJECT_ROOT, 'toolchain', 'basys3-win64');
 export const BUNDLED_BIN_DIR = path.join(BUNDLED_TOOLCHAIN_ROOT, 'bin');
+export const BUNDLED_YOSYS_DIR = path.join(BUNDLED_TOOLCHAIN_ROOT, 'yosys');
+export const BUNDLED_YOSYS_BIN_DIR = path.join(BUNDLED_YOSYS_DIR, 'bin');
 export const BUNDLED_DB_DIR = path.join(BUNDLED_TOOLCHAIN_ROOT, 'db');
 export const BUNDLED_PRJXRAY_ARTIX7 = path.join(BUNDLED_DB_DIR, 'prjxray-artix7');
 export const BUNDLED_CHIPDB = path.join(BUNDLED_DB_DIR, 'xc7a35tcpg236-1.bin');
 export const BUNDLED_PART_YAML = path.join(BUNDLED_PRJXRAY_ARTIX7, 'xc7a35tcpg236-1', 'part.yaml');
-export const BUNDLED_YOSYS_SHARE = path.join(BUNDLED_TOOLCHAIN_ROOT, 'share', 'yosys');
+export const BUNDLED_YOSYS_SHARE = path.join(BUNDLED_YOSYS_DIR, 'share', 'yosys');
+export const BUNDLED_YOSYS_SHARE_LEGACY = path.join(BUNDLED_TOOLCHAIN_ROOT, 'share', 'yosys');
 export const BUNDLED_PYTHON_STDLIB = path.join(BUNDLED_TOOLCHAIN_ROOT, 'lib', 'python3.11', 'encodings', '__init__.py');
 export const BUNDLED_YOWASP_YOSYS = path.join(PROJECT_ROOT, 'node_modules', '@yowasp', 'yosys', 'gen', 'bundle.js');
 
@@ -54,8 +57,8 @@ function findOnPath(names = []) {
 export function getBundledBinaries() {
   const isWin = process.platform === 'win32';
   const ext = isWin ? '.exe' : '';
-  const check = (name) => {
-    const p = path.join(BUNDLED_BIN_DIR, `${name}${ext}`);
+  const checkIn = (dir, name) => {
+    const p = path.join(dir, `${name}${ext}`);
     try {
       const st = fs.statSync(p);
       return st.isFile() && st.size > 0 ? p : null;
@@ -63,11 +66,17 @@ export function getBundledBinaries() {
       return null;
     }
   };
-  const nativeYosys = check('yosys') || findOnPath(isWin ? ['yosys.exe', 'yosys.bat'] : ['yosys']);
+  const check = (name) => checkIn(BUNDLED_BIN_DIR, name);
+  const nativeYosys = checkIn(BUNDLED_YOSYS_BIN_DIR, 'yosys')
+    || check('yosys')
+    || findOnPath(isWin ? ['yosys.exe', 'yosys.bat'] : ['yosys']);
+  const nativeYosysAbc = checkIn(BUNDLED_YOSYS_BIN_DIR, 'yosys-abc')
+    || check('yosys-abc')
+    || (nativeYosys ? checkIn(path.dirname(nativeYosys), 'yosys-abc') : null);
   const openFPGALoader = check('openFPGALoader') || findOnPath(isWin ? ['openFPGALoader.exe'] : ['openFPGALoader']);
   return {
     yosys: nativeYosys,
-    yosysAbc: check('yosys-abc'),
+    yosysAbc: nativeYosysAbc,
     yowaspYosys: fs.existsSync(BUNDLED_YOWASP_YOSYS) ? BUNDLED_YOWASP_YOSYS : null,
     nextpnrXilinx: check('nextpnr-xilinx'),
     xc7frames2bit: check('xc7frames2bit'),
@@ -78,7 +87,9 @@ export function getBundledBinaries() {
     chipdb: fs.existsSync(BUNDLED_CHIPDB) ? BUNDLED_CHIPDB : null,
     prjxrayDb: fs.existsSync(BUNDLED_PRJXRAY_ARTIX7) ? BUNDLED_PRJXRAY_ARTIX7 : null,
     partYaml: fs.existsSync(BUNDLED_PART_YAML) ? BUNDLED_PART_YAML : null,
-    yosysShare: fs.existsSync(BUNDLED_YOSYS_SHARE) ? BUNDLED_YOSYS_SHARE : null
+    yosysShare: fs.existsSync(BUNDLED_YOSYS_SHARE)
+      ? BUNDLED_YOSYS_SHARE
+      : (fs.existsSync(BUNDLED_YOSYS_SHARE_LEGACY) ? BUNDLED_YOSYS_SHARE_LEGACY : null)
   };
 }
 
@@ -104,12 +115,16 @@ export async function createWorkspaceTempDir(prefix = 'work-') {
 
 function runTool(exePath, args, { cwd, timeoutMs = 180000, envExtra = {}, onLine } = {}) {
   return new Promise((resolve, reject) => {
+    const exeDir = path.dirname(path.resolve(exePath));
+    const isIsolatedYosys = exeDir.toLowerCase() === BUNDLED_YOSYS_BIN_DIR.toLowerCase();
+    // Keep isolated native Yosys (MSYS2 POSIX libstdc++) separate from openXC7 bin (MCF libstdc++)
+    const toolPathPrefix = isIsolatedYosys ? exeDir : `${exeDir}${path.delimiter}${BUNDLED_BIN_DIR}`;
     const env = {
       ...process.env,
       TMP: TMP_WORK_ROOT,
       TEMP: TMP_WORK_ROOT,
-      PATH: `${BUNDLED_BIN_DIR}${path.delimiter}${process.env.PATH || ''}`,
-      ...(fs.existsSync(BUNDLED_PYTHON_STDLIB) ? { PYTHONHOME: BUNDLED_TOOLCHAIN_ROOT } : {}),
+      PATH: `${toolPathPrefix}${path.delimiter}${process.env.PATH || ''}`,
+      ...(!isIsolatedYosys && fs.existsSync(BUNDLED_PYTHON_STDLIB) ? { PYTHONHOME: BUNDLED_TOOLCHAIN_ROOT } : {}),
       ...envExtra
     };
 
@@ -408,7 +423,7 @@ export async function buildBasys3BitstreamOpenXC7({
       const incFlags = [...includeDirs].map((d) => `-I"${d}"`).join(' ');
       const readCmds = readPaths.map((p) => `read_verilog -sv ${incFlags} "${p}"`).join('\n');
       const runSynth = async (useAbc9) => {
-        const flags = useAbc9 ? '-flatten -nowidelut -abc9 -arch xc7' : '-flatten -nowidelut -arch xc7';
+        const flags = useAbc9 ? '-flatten -nowidelut -abc9 -family xc7' : '-flatten -nowidelut -family xc7';
         const ys = [
           readCmds,
           `synth_xilinx ${flags} -top ${resolvedTop}`,
@@ -420,14 +435,14 @@ export async function buildBasys3BitstreamOpenXC7({
         await fsp.writeFile(ysPath, ys, 'utf8');
         return runTool(bins.yosys, ['-s', path.basename(ysPath)], {
           cwd: tmpDir,
-          timeoutMs: Math.min(timeoutMs, 120000),
+          timeoutMs: Math.min(timeoutMs, 180000),
           onLine: (l) => {
             if (/^(\d+\.|Executing|Warning:|ERROR:)/i.test(l.trim())) emit(`[yosys] ${l}`);
           }
         });
       };
 
-      emit('[1/4] Running native Yosys synth_xilinx -flatten -nowidelut -abc9 -arch xc7...');
+      emit('[1/4] Running native Yosys synth_xilinx -flatten -nowidelut -abc9 -family xc7...');
       let yRes = await runSynth(true);
       if (yRes.code !== 0) {
         emit('[yosys] Retrying without -abc9 fallback...');
@@ -446,12 +461,62 @@ export async function buildBasys3BitstreamOpenXC7({
         };
       }
     } else {
-      // Pure in-process @yowasp/yosys WebAssembly synthesis (zero native yosys.exe needed!)
-      emit('[1/4] Running @yowasp/yosys Artix-7 XC7 synthesis (in-process WASM)...');
-      const [{ runYosys }, { GATE2LUT_TECHMAP_V }] = await Promise.all([
-        import('@yowasp/yosys'),
-        import('../public/js/core/yosys-compile.js')
-      ]);
+      // Pure in-process @yowasp/yosys WebAssembly synthesis fallback (used when native yosys.exe is absent)
+      emit('[1/4] Running @yowasp/yosys Artix-7 XC7 synthesis (in-process WASM fallback)...');
+      const { runYosys } = await import('@yowasp/yosys');
+
+      // Pad initial gate-to-$lut mapping to WIDTH=6 so Yosys `opt_lut` can pack multi-input 6-LUTs
+      // in-process without needing an external yosys-abc binary.
+      const GATE2LUT6_WASM_V = `
+(* techmap_celltype = "$_NOT_" *)
+module _90_lut_not (A, Y); input A; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h5555555555555555)) _TECHMAP_REPLACE_ (.A({5'b0, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_BUF_" *)
+module _90_lut_buf (A, Y); input A; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'hAAAAAAAAAAAAAAAA)) _TECHMAP_REPLACE_ (.A({5'b0, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_AND_" *)
+module _90_lut_and (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h8888888888888888)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_NAND_" *)
+module _90_lut_nand (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h7777777777777777)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_OR_" *)
+module _90_lut_or (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'hEEEEEEEEEEEEEEEE)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_NOR_" *)
+module _90_lut_nor (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h1111111111111111)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_XOR_" *)
+module _90_lut_xor (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h6666666666666666)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_XNOR_" *)
+module _90_lut_xnor (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h9999999999999999)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_ANDNOT_" *)
+module _90_lut_andnot (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h2222222222222222)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_ORNOT_" *)
+module _90_lut_ornot (A, B, Y); input A, B; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'hBBBBBBBBBBBBBBBB)) _TECHMAP_REPLACE_ (.A({4'b0, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_MUX_" *)
+module _90_lut_mux (A, B, S, Y); input A, B, S; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'hCACACACACACACACA)) _TECHMAP_REPLACE_ (.A({3'b0, S, B, A}), .Y(Y));
+endmodule
+(* techmap_celltype = "$_NMUX_" *)
+module _90_lut_nmux (A, B, S, Y); input A, B, S; output Y;
+  \\$lut #(.WIDTH(6), .LUT(64'h3535353535353535)) _TECHMAP_REPLACE_ (.A({3'b0, S, B, A}), .Y(Y));
+endmodule
+`.trim() + '\n';
 
       const putTree = (root, relPath, content) => {
         const parts = relPath.split('/').filter(Boolean);
@@ -463,7 +528,7 @@ export async function buildBasys3BitstreamOpenXC7({
         if (parts.length > 0) cur[parts[parts.length - 1]] = content;
       };
 
-      const vfs = { '__gate2lut.v': GATE2LUT_TECHMAP_V };
+      const vfs = { '__gate2lut.v': GATE2LUT6_WASM_V };
       for (const f of designFiles) putTree(vfs, f.path, f.content);
       for (const df of dataFiles) {
         putTree(vfs, df.path, df.content);
@@ -477,6 +542,8 @@ export async function buildBasys3BitstreamOpenXC7({
         `synth_xilinx -flatten -nowidelut -family xc7 -top ${resolvedTop} -run :map_luts`,
         'simplemap',
         'techmap -map __gate2lut.v',
+        'opt_lut',
+        'opt_lut',
         'opt_lut',
         'clean',
         'techmap -map +/xilinx/lut_map.v -map +/xilinx/cells_map.v -D LUT_WIDTH=6',
