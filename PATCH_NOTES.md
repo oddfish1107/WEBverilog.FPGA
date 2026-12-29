@@ -4,6 +4,22 @@ Nhật ký cập nhật đầy đủ các tính năng, sửa lỗi và kết qu�
 
 ---
 
+## v2025.14.0 - 2026-12-29 (Vivado Schematic: Bo Giai Ma $paramod, Header Khong Tran Chu & Mo Rong Phan Cap Tai Cho [+] / [-] De Quy)
+
+### Tinh nang & Sua loi quan trong
+- **Bo giai ma ten module tham so hoa Yosys `$paramod` (`parseYosysModuleType` trong `public/js/ui/schematic-viewer.js`):**
+  - Chuyen doi sach se cac ten noi bo Yosys dang `$paramod\debounce\COUNT_MAX=s32'00000000000011110100001001000000` hoac `$paramod$deadbeef1234\audio_player` thanh ten module goc gon gang (`debounce`, `audio_player`) cung chuoi tham so thap phan doc duoc (`COUNT_MAX=1000000`).
+  - Loai bo hoan toan hien tuong in chuoi nhi phan `$paramod` / `s32'000...` tran ra ngoai khoi module tren so do Elaborated RTL.
+- **Chong tran chu header & nhan khoi chuan Vivado (`Zero-Overflow Headers`, `public/js/ui/schematic-viewer.js`):**
+  - Ap dung `<clipPath>` theo tung khoi va cat gon chuoi thong minh (`ellipsis`) cho thanh tieu de, ten thuc the va huy hieu tham so de chu khong bao gio tran vien khoi du ten dai hay tham so nhieu bit.
+- **Mo rong / thu gon module con tai cho de quy nhieu tang (`[+] / [-] In-Place Hierarchical Expansion`, `public/js/ui/schematic-viewer.js`):**
+  - Bo sung nut bam truc tiep `[+]` / `[-]` (`.vsch-hier-toggle`) ngay tren thanh tieu de khoi phan cap (`meta.family === 'hier'`, `isExpandableSubmodule`) de mo rong truc tiep mach noi bo cua submodule trong khung chua `.vsch-hier-container` (`data-expanded="true"`) ngay tren cung so do ELK ma khong mat ngu canh mach ben ngoai.
+  - Ho tro mo rong de quy nhieu tang (vi du `u_player` -> `u_player/u_rx`) voi bo cuc ELK phan cap tu dong tinh lai kich thuoc khung chua va dinh tuyen day noi chinh xac, dong thoi giu nguyen kha nang thu gon lai ve khoi don bat ky luc nao.
+- **Mo rong bo kiem thu tu dong (`tests/verify-all.mjs`):**
+  - Bo sung **Test #26** tai su dung ket qua tong hop Demo #15 (`ducduy_voicebridge_v1` / `voicebridge_top`) de kiem chung `parseYosysModuleType`, nhan module `u_db_btnU` (`meta.family === 'hier'`, `meta.badge === 'debounce'`, khong tran `$paramod` ra `<text>`), SVG `<clipPath>` + `vsch-hier-toggle`, mo rong tai cho 1 tang (`u_db_btnU`, `u_player`) va mo rong de quy nhieu tang (`u_player`, `u_player/u_rx`).
+
+---
+
 ## v2025.13.0 - 2026-12-24 (Du An Mau #15 ducduyhsme VoiceBridge V1: 12 Module RTL, So Do Breadboard 21 Day 0-Overlap & Tong Hop Yosys)
 
 ### Tinh nang moi

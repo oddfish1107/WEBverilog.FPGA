@@ -236,6 +236,10 @@ function injectVnpStyles() {
       background: var(--viv-bg-badge, #eef2f6);
       color: var(--viv-text-secondary, #475467);
       font-weight: 600;
+      max-width: 120px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .vnp-pill-loc {
       background: #e0f2fe;
@@ -245,6 +249,14 @@ function injectVnpStyles() {
     .vnp-pill-sub {
       background: #dbeafe;
       color: #1d4ed8;
+      max-width: 120px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .vnp-sub-type {
+      color: var(--viv-text-muted, #667085);
+      font-weight: 400;
     }
     .vnp-pill-dim {
       color: var(--viv-text-muted, #667085);
@@ -439,13 +451,17 @@ function injectVnpStyles() {
       border: 1px solid var(--viv-border-subtle, #e4e7ec);
       border-radius: 4px;
       background: var(--viv-bg-panel-alt, #f8f9fb);
+      min-width: 0;
+      overflow: hidden;
     }
     .vnp-gen-title {
       font-family: var(--viv-font-mono, Consolas, monospace);
       font-size: 12px;
       font-weight: 700;
       color: var(--viv-text-primary, #181c23);
-      word-break: break-all;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       margin-bottom: 5px;
     }
     .vnp-gen-badges {
@@ -705,6 +721,172 @@ function injectVnpStyles() {
 /* ============================================================================
  * Netlist Classification & Yosys JSON Inspection Helpers
  * ============================================================================ */
+
+function decodeParamodLiteral(rawVal) {
+  const raw = String(rawVal ?? '').trim();
+  if (!raw) {
+    return { display: '', dec: null, hex: null, width: null, isSigned: false, raw: '' };
+  }
+
+  // Yosys $paramod binary bit-string: s32'0000... or 32'0000...
+  const binMatch = raw.match(/^(s)?(\d+)'([01xXzZ?_]+)$/);
+  if (binMatch) {
+    const isSigned = Boolean(binMatch[1]);
+    const width = parseInt(binMatch[2], 10);
+    const bits = binMatch[3].replace(/_/g, '');
+    if (/^[01]+$/.test(bits)) {
+      const bitLen = bits.length;
+      const effWidth = width || bitLen;
+      const unsignedVal = BigInt(`0b${bits}`);
+      const hexDigits = Math.max(1, Math.ceil(effWidth / 4));
+      const hexLiteral = `${effWidth}'h${unsignedVal.toString(16).toUpperCase().padStart(hexDigits, '0')}`;
+      const signedVal =
+        isSigned && bitLen > 0 && bits[0] === '1'
+          ? unsignedVal - (1n << BigInt(bitLen))
+          : unsignedVal;
+      const fitsCompactInt =
+        effWidth <= 32 || (signedVal >= -2147483648n && signedVal <= 4294967295n);
+      return {
+        display: fitsCompactInt ? signedVal.toString(10) : hexLiteral,
+        dec: signedVal.toString(10),
+        hex: hexLiteral,
+        width: effWidth,
+        isSigned,
+        raw,
+      };
+    }
+    return { display: `${width}'b${bits}`, dec: null, hex: null, width, isSigned, raw };
+  }
+
+  // Explicit Verilog sized literal: s32'b..., 32'h..., 32'd..., 32'o...
+  const verilogMatch = raw.match(/^(s)?(\d+)'([bBhHdDoO])([0-9a-fA-FxXzZ?_]+)$/);
+  if (verilogMatch) {
+    const isSigned = Boolean(verilogMatch[1]);
+    const width = parseInt(verilogMatch[2], 10);
+    const base = verilogMatch[3].toLowerCase();
+    const digits = verilogMatch[4].replace(/_/g, '');
+    if (!/[xXzZ?]/.test(digits)) {
+      try {
+        const prefix = base === 'b' ? '0b' : base === 'h' ? '0x' : base === 'o' ? '0o' : '';
+        const unsignedVal = BigInt(prefix ? `${prefix}${digits}` : digits);
+        const hexDigits = Math.max(1, Math.ceil(width / 4));
+        const hexLiteral = `${width}'h${unsignedVal.toString(16).toUpperCase().padStart(hexDigits, '0')}`;
+        const msbMask = width > 0 ? (1n << BigInt(width - 1)) : 0n;
+        const signedVal =
+          isSigned && width > 0 && (unsignedVal & msbMask) !== 0n
+            ? unsignedVal - (1n << BigInt(width))
+            : unsignedVal;
+        const fitsCompactInt =
+          width <= 32 || (signedVal >= -2147483648n && signedVal <= 4294967295n);
+        const display = base === 'h' && !fitsCompactInt
+          ? hexLiteral
+          : (fitsCompactInt ? signedVal.toString(10) : hexLiteral);
+        return {
+          display,
+          dec: signedVal.toString(10),
+          hex: hexLiteral,
+          width,
+          isSigned,
+          raw,
+        };
+      } catch (_err) {
+        // Fall through to raw string
+      }
+    }
+  }
+
+  return { display: raw, dec: null, hex: null, width: null, isSigned: false, raw };
+}
+
+/**
+ * Self-contained Yosys type / $paramod demangler.
+ * Handles:
+ *  - `$paramod\<base>\<P>=<V>...` (inline parameterized module names with `s32'000...` / `32'000...`)
+ *  - `$paramod$<hash>\<base>` (hashed parameterized module names)
+ *  - Leading `\` on Yosys escaped identifiers
+ * Returns `{ baseName, paramsSummary, params, hash, isParamod, rawType }`.
+ */
+export function formatYosysTypeName(rawType) {
+  const original = String(rawType ?? '').trim();
+  if (!original) {
+    return {
+      baseName: '',
+      paramsSummary: '',
+      params: [],
+      hash: null,
+      isParamod: false,
+      rawType: '',
+    };
+  }
+
+  const stripped = original.replace(/^\\+/, '');
+  const paramodMatch = stripped.match(/^\$paramod(?:\$([^\\]+))?\\(.+)$/);
+  if (!paramodMatch) {
+    return {
+      baseName: stripped,
+      paramsSummary: '',
+      params: [],
+      hash: null,
+      isParamod: false,
+      rawType: original,
+    };
+  }
+
+  const hash = paramodMatch[1] || null;
+  const rest = paramodMatch[2];
+  const segments = rest.split('\\').filter(Boolean);
+
+  let baseName = '';
+  const params = [];
+
+  for (const seg of segments) {
+    const eqIdx = seg.indexOf('=');
+    if (eqIdx === -1) {
+      if (/^\$paramod(?:\$[^\\]+)?$/.test(seg)) continue;
+      baseName = baseName ? `${baseName}/${seg}` : seg;
+    } else {
+      const pName = seg.slice(0, eqIdx).trim();
+      const pRawVal = seg.slice(eqIdx + 1).trim();
+      if (!pName) continue;
+      const decoded = decodeParamodLiteral(pRawVal);
+      params.push({
+        name: pName,
+        value: decoded.display,
+        dec: decoded.dec,
+        hex: decoded.hex,
+        raw: pRawVal,
+      });
+    }
+  }
+
+  if (!baseName) {
+    baseName = hash ? `paramod_${hash.slice(0, 8)}` : stripped;
+  }
+
+  const paramsSummary = params.map((p) => `${p.name} = ${p.value}`).join(', ');
+
+  return {
+    baseName,
+    paramsSummary,
+    params,
+    hash,
+    isParamod: true,
+    rawType: original,
+  };
+}
+
+function demangleEmbeddedParamodText(text) {
+  const str = String(text ?? '');
+  if (!str) return '';
+  const direct = formatYosysTypeName(str);
+  if (direct.isParamod) return direct.baseName;
+  if (!str.includes('$paramod')) {
+    return str.replace(/^\\+/, '');
+  }
+  return str
+    .replace(/\\?\$paramod(?:\$[^\\\s)]+)?\\[^\s)]+/g, (m) => formatYosysTypeName(m).baseName)
+    .replace(/^\\+/, '');
+}
 
 const PRIMITIVE_GROUP_ORDER = [
   'LUT',
@@ -987,7 +1169,9 @@ function analyzeModuleStructure(yosysJson, moduleName, placementsByName = null) 
   const submodules = [];
 
   for (const [cellName, cellObj] of Object.entries(rawCells)) {
-    const cellType = String(cellObj?.type || 'CELL');
+    const rawType = String(cellObj?.type || 'CELL');
+    const typeInfo = formatYosysTypeName(rawType);
+    const displayType = typeInfo.baseName || rawType;
     const cleanName = String(cellName).replace(/^\\/, '');
     const shortName = cleanCellShortName(cellName);
     const params = cellObj?.parameters || {};
@@ -1028,8 +1212,13 @@ function analyzeModuleStructure(yosysJson, moduleName, placementsByName = null) 
       }
     }
 
-    const lutInfo = analyzeLutCell(cellType, params);
+    const lutInfo = analyzeLutCell(rawType, params);
     const decodedParams = {};
+    if (typeInfo.isParamod && typeInfo.params.length > 0) {
+      for (const p of typeInfo.params) {
+        decodedParams[p.name] = p.value;
+      }
+    }
     for (const [pk, pv] of Object.entries(params)) {
       if (lutInfo && (pk === 'INIT' || pk === 'LUT')) {
         decodedParams[pk] = lutInfo.initLiteral;
@@ -1041,15 +1230,15 @@ function analyzeModuleStructure(yosysJson, moduleName, placementsByName = null) 
       }
     }
 
-    const subModDef = yosysJson?.modules?.[cellType];
+    const subModDef = yosysJson?.modules?.[rawType];
     const isSubmodule = Boolean(
       subModDef &&
-      cellType !== moduleName &&
+      rawType !== moduleName &&
       !isBlackboxModule(subModDef) &&
       (Object.keys(subModDef.cells || {}).length > 0 || Object.keys(subModDef.ports || {}).length > 0)
     );
 
-    const family = isSubmodule ? 'Submodule' : classifyPrimitiveFamily(cellType);
+    const family = isSubmodule ? 'Submodule' : classifyPrimitiveFamily(displayType);
     const estDelayNs =
       family === 'LUT' ? 0.124 :
       family === 'CARRY4' ? 0.114 :
@@ -1063,10 +1252,15 @@ function analyzeModuleStructure(yosysJson, moduleName, placementsByName = null) 
       name: cleanName,
       rawName: cellName,
       shortName,
-      type: cellType,
+      type: displayType,
+      displayType,
+      rawType,
+      typeInfo,
+      isParamod: typeInfo.isParamod,
+      paramsSummary: typeInfo.paramsSummary,
       family,
       isSubmodule,
-      submoduleName: isSubmodule ? cellType : null,
+      submoduleName: isSubmodule ? rawType : null,
       pins,
       parameters: decodedParams,
       lutInfo: lutInfo || null,
@@ -1369,10 +1563,11 @@ export class VivadoNetlistTree {
       : null;
 
     const filter = this.filterQuery.toLowerCase();
+    const rootDisplayName = formatYosysTypeName(rootModName).baseName || rootModName;
     const htmlParts = [];
     this._renderModuleBranch(activeJson, rootModName, {
       pathPrefix: 'root',
-      displayLabel: rootModName,
+      displayLabel: rootDisplayName,
       isRoot: true,
       depth: 0,
       placements,
@@ -1527,7 +1722,7 @@ export class VivadoNetlistTree {
     const filteredGroups = [];
     for (const fam of PRIMITIVE_GROUP_ORDER) {
       const cells = (info.leafGroups.get(fam) || []).filter((c) =>
-        matchText(`${c.name} ${c.shortName} ${c.type} ${c.loc || ''} ${fam}`)
+        matchText(`${c.name} ${c.shortName} ${c.displayType} ${c.rawType} ${c.paramsSummary} ${c.loc || ''} ${fam}`)
       );
       if (cells.length > 0) {
         visibleLeafCount += cells.length;
@@ -1562,12 +1757,13 @@ export class VivadoNetlistTree {
               const itemKey = `${pathPrefix}:cell:${cell.rawName}`;
               this._itemByKey.set(itemKey, { kind: 'cell', moduleName, data: cell });
               const selCls = this.selectedKey === itemKey ? ' vnp-selected' : '';
+              const cellTooltip = `${cell.name} (${cell.displayType}${cell.paramsSummary ? ` #(${cell.paramsSummary})` : ''})${cell.loc ? ` @ ${cell.loc}` : ''}`;
               out.push(
-                `<div class="vnp-tree-row${selCls}" style="padding-left:${indentPx(childDepth + 2)}px;" data-item-key="${escapeHtml(itemKey)}" title="${escapeHtml(`${cell.name} (${cell.type})${cell.loc ? ` @ ${cell.loc}` : ''}`)}">` +
+                `<div class="vnp-tree-row${selCls}" style="padding-left:${indentPx(childDepth + 2)}px;" data-item-key="${escapeHtml(itemKey)}" data-raw-type="${escapeHtml(cell.rawType)}" title="${escapeHtml(cellTooltip)}">` +
                   `<span class="vnp-chevron-spacer"></span>` +
                   `<span class="vnp-node-label mono">${escapeHtml(cell.shortName)}</span>` +
                   `<span class="vnp-meta-right">` +
-                    `<span class="vnp-pill vnp-pill-type">${escapeHtml(cell.type)}</span>` +
+                    `<span class="vnp-pill vnp-pill-type" title="${escapeHtml(cell.paramsSummary ? `${cell.displayType} — ${cell.paramsSummary}` : cell.displayType)}">${escapeHtml(cell.displayType)}</span>` +
                     (cell.loc ? `<span class="vnp-pill vnp-pill-loc">${escapeHtml(cell.loc)}</span>` : '') +
                   `</span>` +
                 `</div>`
@@ -1580,7 +1776,7 @@ export class VivadoNetlistTree {
 
     // 4. Submodules / Hierarchy (K) — expandable recursively
     const filteredSubs = info.submodules.filter((s) =>
-      matchText(`${s.name} ${s.shortName} ${s.type}`) ||
+      matchText(`${s.name} ${s.shortName} ${s.displayType} ${s.rawType} ${s.paramsSummary}`) ||
       this._submoduleHasMatch(yosysJson, s.submoduleName, filter, new Set(visited))
     );
     if (filteredSubs.length > 0) {
@@ -1604,12 +1800,14 @@ export class VivadoNetlistTree {
           // Collapse recursive submodules by default unless expanded or actively searching
           const isSubCollapsed = !forceExpand && !this._collapsed.has(`${subToggleKey}:open`);
           const canRecurse = !visited.has(sub.submoduleName);
+          const subTooltip = sub.paramsSummary
+            ? `${sub.shortName} (${sub.displayType}) — ${sub.paramsSummary}`
+            : `${sub.shortName} (${sub.displayType})`;
           out.push(
-            `<div class="vnp-tree-row${selCls}" style="padding-left:${indentPx(childDepth + 1)}px;" data-item-key="${escapeHtml(itemKey)}" data-toggle-key="${escapeHtml(`${subToggleKey}:open`)}">` +
+            `<div class="vnp-tree-row${selCls}" style="padding-left:${indentPx(childDepth + 1)}px;" data-item-key="${escapeHtml(itemKey)}" data-toggle-key="${escapeHtml(`${subToggleKey}:open`)}" data-raw-type="${escapeHtml(sub.rawType)}" title="${escapeHtml(subTooltip)}">` +
               `<span class="vnp-chevron${isSubCollapsed ? ' is-collapsed' : ''}">&#9662;</span>` +
               `<span class="vnp-icon">&#9635;</span>` +
-              `<span class="vnp-node-label mono">${escapeHtml(sub.shortName)}</span>` +
-              `<span class="vnp-meta-right"><span class="vnp-pill vnp-pill-sub">${escapeHtml(sub.type)}</span></span>` +
+              `<span class="vnp-node-label mono">${escapeHtml(sub.shortName)} <span class="vnp-sub-type">(${escapeHtml(sub.displayType)})</span></span>` +
             `</div>`
           );
           if (!isSubCollapsed && canRecurse) {
@@ -1617,7 +1815,7 @@ export class VivadoNetlistTree {
             nextVisited.add(sub.submoduleName);
             this._renderModuleBranch(yosysJson, sub.submoduleName, {
               pathPrefix: subPath,
-              displayLabel: sub.shortName,
+              displayLabel: `${sub.shortName} (${sub.displayType})`,
               isRoot: false,
               depth: childDepth + 1,
               placements: null,
@@ -1643,7 +1841,13 @@ export class VivadoNetlistTree {
       if (n.toLowerCase().includes(filter)) return true;
     }
     for (const [cName, cObj] of Object.entries(mod.cells || {})) {
-      if (cName.toLowerCase().includes(filter) || String(cObj.type || '').toLowerCase().includes(filter)) {
+      const cTypeInfo = formatYosysTypeName(cObj.type || '');
+      if (
+        cName.toLowerCase().includes(filter) ||
+        String(cObj.type || '').toLowerCase().includes(filter) ||
+        cTypeInfo.baseName.toLowerCase().includes(filter) ||
+        cTypeInfo.paramsSummary.toLowerCase().includes(filter)
+      ) {
         return true;
       }
       if (yosysJson.modules[cObj.type] && this._submoduleHasMatch(yosysJson, cObj.type, filter, visited)) {
@@ -1657,13 +1861,16 @@ export class VivadoNetlistTree {
     if (!entry) return;
     if (entry.kind === 'cell' && this.onSelectCell) {
       const c = entry.data;
+      const cleanModName = formatYosysTypeName(entry.moduleName).baseName || entry.moduleName;
+      const stageText = this.stage === 'impl' ? 'Implemented' : this.stage === 'xc7' ? 'Synthesized' : 'Elaborated';
       const rows = [
         ['NAME', c.name],
-        ['REF_NAME', c.type],
+        [c.isSubmodule || c.isParamod ? 'Module Type' : 'REF_NAME', c.displayType],
         ['PRIMITIVE_GROUP', c.family],
-        ['MODULE', entry.moduleName],
-        ['STAGE', this.stage === 'impl' ? 'Implemented' : this.stage === 'xc7' ? 'Synthesized' : 'Elaborated'],
+        ['MODULE', cleanModName],
+        ['STAGE', stageText],
       ];
+      if (c.paramsSummary) rows.push(['Parameters', c.paramsSummary]);
       if (c.srcFile) rows.push(['SOURCE', `${c.srcFile}${c.srcLine ? `:${c.srcLine}` : ''}`]);
       if (c.loc) rows.push(['LOC', c.loc]);
       if (c.bel) rows.push(['BEL', c.bel]);
@@ -1679,21 +1886,49 @@ export class VivadoNetlistTree {
         rows.push([`param.${pk}`, pv]);
       }
 
+      const cellProps = {};
+      if (c.isSubmodule || c.isParamod) {
+        cellProps['Module Type'] = c.displayType;
+      }
+      if (c.paramsSummary) {
+        cellProps.Parameters = c.paramsSummary;
+      }
+      if (c.family) {
+        cellProps['Primitive Group'] = c.family;
+      }
+
       this.onSelectCell({
         kind: 'cell',
         name: c.name,
         rawName: c.rawName,
         shortName: c.shortName,
-        type: c.type,
+        type: c.displayType,
+        rawType: c.rawType,
+        isSubmodule: c.isSubmodule,
+        isParamod: c.isParamod,
+        paramsSummary: c.paramsSummary,
         family: c.family,
+        module: cleanModName,
         moduleName: entry.moduleName,
         stage: this.stage,
+        file: c.srcFile || null,
+        line: c.srcLine || null,
+        src: c.srcFile ? `${c.srcFile}${c.srcLine ? `:${c.srcLine}` : ''}` : null,
+        loc: c.loc,
+        bel: c.bel,
+        parameters: c.parameters,
+        properties: cellProps,
         rows,
         meta: {
-          kind: 'cell',
+          kind: c.isSubmodule ? 'submodule' : 'cell',
           cellName: c.rawName || c.name,
           shortName: c.shortName,
-          type: c.type,
+          type: c.displayType,
+          rawType: c.rawType,
+          isSubmodule: c.isSubmodule,
+          isParamod: c.isParamod,
+          paramsSummary: c.paramsSummary,
+          paramodParams: c.typeInfo?.params || [],
           stage: this.stage,
           pins: c.pins,
           initHex: c.initHex,
@@ -1709,12 +1944,13 @@ export class VivadoNetlistTree {
       });
     } else if (entry.kind === 'net' && this.onSelectNet) {
       const n = entry.data;
+      const cleanModName = formatYosysTypeName(entry.moduleName).baseName || entry.moduleName;
       const rows = [
         ['NAME', n.displayName],
         ['WIDTH', `${n.width} bit${n.width > 1 ? 's' : ''}`],
         ['DRIVERS', `${n.driverCount}${n.drivers.length ? ` (${n.drivers.slice(0, 4).join(', ')})` : ''}`],
         ['LOADS', `${n.loadCount}${n.loads.length ? ` (${n.loads.slice(0, 6).join(', ')})` : ''}`],
-        ['MODULE', entry.moduleName],
+        ['MODULE', cleanModName],
       ];
       if (n.srcFile) rows.push(['SOURCE', `${n.srcFile}${n.srcLine ? `:${n.srcLine}` : ''}`]);
       this.onSelectNet({
@@ -1725,6 +1961,7 @@ export class VivadoNetlistTree {
         width: n.width,
         driverCount: n.driverCount,
         loadCount: n.loadCount,
+        module: cleanModName,
         moduleName: entry.moduleName,
         rows,
         meta: {
@@ -1747,11 +1984,12 @@ export class VivadoNetlistTree {
       });
     } else if (entry.kind === 'port' && this.onSelectPort) {
       const p = entry.data;
+      const cleanModName = formatYosysTypeName(entry.moduleName).baseName || entry.moduleName;
       const rows = [
         ['NAME', p.displayName],
         ['DIRECTION', p.direction.toUpperCase()],
         ['WIDTH', `${p.width} bit${p.width > 1 ? 's' : ''}`],
-        ['MODULE', entry.moduleName],
+        ['MODULE', cleanModName],
       ];
       if (p.pin) rows.push(['PACKAGE_PIN', p.pin]);
       if (p.loc) rows.push(['LOC', p.loc]);
@@ -1764,6 +2002,7 @@ export class VivadoNetlistTree {
         direction: p.direction,
         width: p.width,
         range: p.range,
+        module: cleanModName,
         moduleName: entry.moduleName,
         rows,
         meta: {
@@ -1807,7 +2046,7 @@ export class VivadoNetlistTree {
     const d = entry.data;
     const hdr = document.createElement('div');
     hdr.className = 'vnp-ctx-hdr';
-    hdr.textContent = entry.kind === 'cell' ? `${d.shortName} (${d.type})` : (d.displayName || d.name);
+    hdr.textContent = entry.kind === 'cell' ? `${d.shortName} (${d.displayType || d.type})` : (d.displayName || d.name);
     menu.appendChild(hdr);
 
     const addItem = ({ label, hint = '', disabled = false, onClick }) => {
@@ -2037,6 +2276,138 @@ export class VivadoPropertiesInspector {
 
   _normalizeMeta(title, rows, meta) {
     const m = meta && typeof meta === 'object' ? { ...meta } : {};
+    let detectedParamod = null;
+
+    // Inspect meta.type / meta.cellType / meta.rawType for $paramod mangled names
+    for (const typeField of ['type', 'cellType', 'rawType']) {
+      if (typeof m[typeField] === 'string' && m[typeField].trim()) {
+        const parsed = formatYosysTypeName(m[typeField]);
+        if (parsed.isParamod) {
+          detectedParamod = detectedParamod || parsed;
+          if (!m.rawType) m.rawType = m[typeField];
+          m.isParamod = true;
+          if (typeField !== 'rawType') m[typeField] = parsed.baseName;
+        } else if (typeField !== 'rawType' && m[typeField].startsWith('\\')) {
+          m[typeField] = parsed.baseName;
+        }
+      }
+    }
+
+    // Check title for direct or embedded $paramod tokens
+    const rawTitle = String(title || 'Properties');
+    const embeddedMatch = rawTitle.match(/\\?\$paramod(?:\$[^\\\s)]+)?\\[^\s)]+/);
+    if (embeddedMatch) {
+      const parsed = formatYosysTypeName(embeddedMatch[0]);
+      if (parsed.isParamod) {
+        detectedParamod = detectedParamod || parsed;
+        if (!m.rawType) m.rawType = parsed.rawType;
+        m.isParamod = true;
+      }
+    }
+    const cleanTitle = demangleEmbeddedParamodText(rawTitle) || 'Properties';
+
+    // Normalize rows: demangle any $paramod values, decode raw binary param.* values, deduplicate
+    const rawRows = Array.isArray(rows) ? rows.map(([k, v]) => [String(k ?? ''), v]) : [];
+    const normalizedRows = [];
+    let moduleTypeValue = null;
+    let existingParamsSummary = m.paramsSummary || '';
+    const existingParamKeys = new Set();
+
+    for (const [k, v] of rawRows) {
+      let nextKey = k;
+      let nextVal = v;
+
+      if (typeof v === 'string') {
+        const parsed = formatYosysTypeName(v);
+        if (parsed.isParamod) {
+          detectedParamod = detectedParamod || parsed;
+          if (!m.rawType) m.rawType = v;
+          m.isParamod = true;
+          nextVal = parsed.baseName;
+          if (/^(type|ref_name|cell_type|module_type|module type)$/i.test(k)) {
+            nextKey = 'Module Type';
+            moduleTypeValue = parsed.baseName;
+          }
+        } else if (/^param\./i.test(k)) {
+          const lit = decodeParamodLiteral(v);
+          nextVal = lit.display;
+          existingParamKeys.add(k.slice(6).toLowerCase());
+        } else if (/^(module|module type|type|ref_name)$/i.test(k) && v.startsWith('\\')) {
+          nextVal = parsed.baseName;
+        }
+      }
+
+      if (/^module type$/i.test(nextKey) && nextVal) {
+        moduleTypeValue = String(nextVal);
+        m.isSubmodule = true;
+        if (!m.type) m.type = moduleTypeValue;
+      }
+      if (/^parameters$/i.test(nextKey) && nextVal && !existingParamsSummary) {
+        existingParamsSummary = String(nextVal);
+      }
+      normalizedRows.push([nextKey, nextVal]);
+    }
+
+    if (detectedParamod) {
+      if (!m.type) m.type = detectedParamod.baseName;
+      if (!moduleTypeValue) moduleTypeValue = detectedParamod.baseName;
+      if (detectedParamod.params.length > 0) {
+        if (!existingParamsSummary) existingParamsSummary = detectedParamod.paramsSummary;
+        if (!Array.isArray(m.paramodParams) || m.paramodParams.length === 0) {
+          m.paramodParams = detectedParamod.params;
+        }
+      }
+    }
+    if (existingParamsSummary) {
+      m.paramsSummary = existingParamsSummary;
+    }
+
+    // Deduplicate rows & promote Module Type / Parameters cleanly to the top
+    const finalRows = [];
+    const seenExact = new Set();
+    let hasModuleTypeRow = false;
+    let hasParametersRow = false;
+
+    for (const [k, v] of normalizedRows) {
+      const kLow = k.toLowerCase();
+      // Drop redundant `Type` row if `Module Type` already carries the same value
+      if (kLow === 'type' && moduleTypeValue && String(v) === moduleTypeValue) {
+        if (!hasModuleTypeRow) {
+          finalRows.push(['Module Type', moduleTypeValue]);
+          seenExact.add(`module type::${moduleTypeValue}`);
+          hasModuleTypeRow = true;
+        }
+        continue;
+      }
+      if (kLow === 'module type') hasModuleTypeRow = true;
+      if (kLow === 'parameters') hasParametersRow = true;
+
+      const sig = `${kLow}::${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}`;
+      if (seenExact.has(sig)) continue;
+      seenExact.add(sig);
+      finalRows.push([k, v]);
+    }
+
+    if (moduleTypeValue && !hasModuleTypeRow) {
+      finalRows.unshift(['Module Type', moduleTypeValue]);
+    }
+    if (m.paramsSummary && !hasParametersRow) {
+      const insertAt = finalRows.findIndex(([k]) => /^(module type|type|ref_name)$/i.test(k));
+      if (insertAt >= 0) {
+        finalRows.splice(insertAt + 1, 0, ['Parameters', m.paramsSummary]);
+      } else {
+        finalRows.unshift(['Parameters', m.paramsSummary]);
+      }
+    }
+    if (detectedParamod && detectedParamod.params.length > 0) {
+      for (const p of detectedParamod.params) {
+        if (!existingParamKeys.has(p.name.toLowerCase())) {
+          finalRows.push([`param.${p.name}`, p.value]);
+          existingParamKeys.add(p.name.toLowerCase());
+        }
+      }
+    }
+
     // Decode truth table on the fly if only initHex + LUT cellType were supplied
     if (!m.truthTable && m.initHex) {
       const lutType = m.type || m.cellType || '';
@@ -2049,8 +2420,8 @@ export class VivadoPropertiesInspector {
       m.initHex = m.truthTable.initLiteral || m.truthTable.initHex || null;
     }
     return {
-      title: String(title || 'Properties'),
-      rows: Array.isArray(rows) ? rows.map(([k, v]) => [String(k ?? ''), v]) : [],
+      title: cleanTitle,
+      rows: finalRows,
       meta: m,
     };
   }
@@ -2147,6 +2518,9 @@ export class VivadoPropertiesInspector {
     this._currentEntry = entry;
     if (this.titleEl) {
       this.titleEl.textContent = entry.title || 'Properties';
+      this.titleEl.title = entry.meta?.paramsSummary
+        ? `${entry.title} (${entry.meta.type || 'Module'}: ${entry.meta.paramsSummary})`
+        : (entry.title || 'Properties');
     }
 
     // Choose tab gracefully:
@@ -2225,8 +2599,13 @@ export class VivadoPropertiesInspector {
 
   _renderGeneralTab(entry) {
     const m = entry.meta || {};
-    const kindBadge = m.kind ? String(m.kind).toUpperCase() : 'OBJECT';
-    const typeBadge = m.type || entry.rows.find(([k]) => /^(type|ref_name)$/i.test(k))?.[1] || '';
+    const kindBadge = m.isSubmodule || m.isParamod
+      ? 'SUBMODULE'
+      : (m.kind ? String(m.kind).toUpperCase() : 'OBJECT');
+    const rawTypeBadge = m.type || entry.rows.find(([k]) => /^(module type|type|ref_name)$/i.test(k))?.[1] || '';
+    const typeBadgeInfo = formatYosysTypeName(rawTypeBadge);
+    const typeBadge = typeBadgeInfo.baseName || String(rawTypeBadge || '');
+    const paramsSummary = m.paramsSummary || typeBadgeInfo.paramsSummary || entry.rows.find(([k]) => /^parameters$/i.test(k))?.[1] || '';
     const locVal = m.loc || m.stats?.loc || null;
     const belVal = m.bel || m.stats?.bel || null;
 
@@ -2248,7 +2627,8 @@ export class VivadoPropertiesInspector {
     }
 
     const summaryRows = [];
-    if (typeBadge) summaryRows.push(['Type', typeBadge]);
+    if (typeBadge) summaryRows.push([m.isSubmodule || m.isParamod ? 'Module Type' : 'Type', typeBadge]);
+    if (paramsSummary) summaryRows.push(['Parameters', paramsSummary]);
     if (m.srcFile) summaryRows.push(['Source', `${m.srcFile}${m.srcLine ? `:${m.srcLine}` : ''}`]);
     if (locVal) summaryRows.push(['LOC', locVal]);
     if (belVal) summaryRows.push(['BEL', belVal]);
@@ -2256,6 +2636,11 @@ export class VivadoPropertiesInspector {
     if (m.truthTable?.classification) summaryRows.push(['Function', m.truthTable.classification]);
 
     const seenKeys = new Set(summaryRows.map(([k]) => k.toLowerCase()));
+    if (typeBadge) {
+      seenKeys.add('type');
+      seenKeys.add('module type');
+      seenKeys.add('ref_name');
+    }
     for (const [k, v] of entry.rows) {
       if (summaryRows.length >= 10) break;
       if (!seenKeys.has(k.toLowerCase()) && !k.startsWith('pin.')) {
@@ -2269,13 +2654,15 @@ export class VivadoPropertiesInspector {
       return `<tr><td class="vnp-k">${escapeHtml(k)}</td><td class="vnp-v" data-copy-val="${escapeHtml(valStr)}" title="Click to copy">${escapeHtml(valStr)}</td></tr>`;
     }).join('');
 
+    const titleTooltip = paramsSummary ? `${entry.title} (${typeBadge}: ${paramsSummary})` : entry.title;
+
     this.els.body.innerHTML = `
       <div class="vnp-gen-wrap">
         <div class="vnp-gen-card">
-          <div class="vnp-gen-title">${escapeHtml(entry.title)}</div>
+          <div class="vnp-gen-title" title="${escapeHtml(titleTooltip)}">${escapeHtml(entry.title)}</div>
           <div class="vnp-gen-badges">
             <span class="vnp-pill vnp-pill-sub">${escapeHtml(kindBadge)}</span>
-            ${typeBadge ? `<span class="vnp-pill vnp-pill-type">${escapeHtml(String(typeBadge))}</span>` : ''}
+            ${typeBadge ? `<span class="vnp-pill vnp-pill-type" title="${escapeHtml(paramsSummary ? `${typeBadge} — ${paramsSummary}` : typeBadge)}">${escapeHtml(String(typeBadge))}</span>` : ''}
             ${locVal ? `<span class="vnp-pill vnp-pill-loc">${escapeHtml(String(locVal))}</span>` : ''}
           </div>
           ${actionBtns.length > 0 ? `<div class="vnp-gen-actions">${actionBtns.join('')}</div>` : ''}

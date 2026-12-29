@@ -1984,6 +1984,7 @@ await test('25. Real VoiceBridge 2026 (14 Verbatim FPGA Files, 21-Wire Preset, 0
   assert.equal(overlaps15, 0, `Expected 0 collinear wire overlaps across all 21 ducduy_voicebridge_v1 wires, found ${overlaps15}`);
   studio15.destroy();
 
+<<<<<<< HEAD
   // 25d. Vivado-free openXC7 physical .bit generation on ALL 3 Example Projects + structural/bitread verification
   const bins = getBundledBinaries();
   if (isOpenXC7Ready()) {
@@ -2027,6 +2028,152 @@ await test('25. Real VoiceBridge 2026 (14 Verbatim FPGA Files, 21-Wire Preset, 0
   const det = await detectPhysicalBasys3();
   assert.equal(det.ok, true, 'detectPhysicalBasys3 must succeed cleanly even with no board attached');
   assert.equal(typeof det.connected, 'boolean');
+});
+
+// 26. v2025.14.0 Vivado Schematic $paramod Demangler, Zero-Overflow Headers & Recursive In-Place [+] / [-] Expansion
+await test('26. Patch v2025.14.0 (Vivado Schematic $paramod Demangler, Zero-Overflow Headers & Recursive In-Place [+] / [-] Expansion)', async () => {
+  const { parseYosysModuleType } = await import('../public/js/ui/schematic-viewer.js');
+  assert.equal(typeof parseYosysModuleType, 'function', 'parseYosysModuleType must be exported from schematic-viewer.js');
+
+  // 26a. Yosys $paramod demangler unit checks
+  const parsedDebounce = parseYosysModuleType("$paramod\\debounce\\COUNT_MAX=s32'00000000000011110100001001000000");
+  assert.equal(parsedDebounce.isParamod, true, 'Expected isParamod === true for $paramod\\debounce\\COUNT_MAX=...');
+  assert.equal(parsedDebounce.baseName, 'debounce', `Expected baseName === "debounce", got "${parsedDebounce.baseName}"`);
+  assert.ok(
+    String(parsedDebounce.paramsSummary || '').includes('COUNT_MAX=1000000'),
+    `Expected paramsSummary to include "COUNT_MAX=1000000", got "${parsedDebounce.paramsSummary}"`
+  );
+
+  const parsedPlayer = parseYosysModuleType("$paramod$deadbeef1234\\audio_player");
+  assert.equal(parsedPlayer.isParamod, true, 'Expected isParamod === true for hashed $paramod$deadbeef1234\\audio_player');
+  assert.equal(parsedPlayer.baseName, 'audio_player', `Expected baseName === "audio_player", got "${parsedPlayer.baseName}"`);
+
+  // Elaborate real VoiceBridge 2026 top module to obtain hierarchical rtlJson with $paramod submodules
+  const vbDemo = DEMO_PROJECTS.find(
+    (p) => p.id === 'voicebridge_basys3_real' || p.id === 'ducduy_voicebridge_v1' || p.topModule === 'voicebridge_top'
+  );
+  assert.ok(vbDemo, 'Expected VoiceBridge demo (voicebridge_top) in DEMO_PROJECTS');
+  const vbXdc = vbDemo.files.find((f) => f.type === 'xdc')?.content || '';
+  const vbFilesFast = vbDemo.files.map((f) =>
+    f.path === 'src/voicebridge_top.v'
+      ? { ...f, content: f.content.replace(/\.ADDR_W\s*\(\s*13\s*\)/, '.ADDR_W(5)').replace(/\.CREDIT_SHIFT\s*\(\s*8\s*\)/, '.CREDIT_SHIFT(4)') }
+      : f
+  );
+  const demo15Synth = await runFullSynthesis(vbFilesFast, vbXdc, {
+    topModule: vbDemo.topModule,
+    forceLocalWasm: true,
+    preferBackend: false,
+    wantSimJson: false,
+  });
+  assert.equal(demo15Synth.ok, true, 'VoiceBridge elaboration must succeed for Test #26');
+  assert.ok(demo15Synth.rtlJson?.modules?.voicebridge_top, 'Expected demo15Synth.rtlJson to contain voicebridge_top');
+  const rtlJson = demo15Synth.rtlJson;
+
+  const findNodeByInst = (layout, instPath) => {
+    const all = layout.nodeById ? [...layout.nodeById.values()] : (layout.nodes || []);
+    return (
+      all.find((n) => n.instPath === instPath) ||
+      all.find((n) => n.name === instPath || n.shortName === instPath) ||
+      all.find((n) => String(n.id || '').endsWith(`:${instPath}`) || String(n.id || '').includes(instPath))
+    );
+  };
+
+  const getInnerNodes = (layout, container, instPath) => {
+    const all = layout.nodeById ? [...layout.nodeById.values()] : [];
+    return all.filter(
+      (n) =>
+        n !== container &&
+        (n.parentId === container.id ||
+          n.parentInstPath === instPath ||
+          (typeof n.instPath === 'string' && n.instPath.startsWith(`${instPath}/`)) ||
+          (Array.isArray(container.children) && container.children.some((c) => c.id === n.id)))
+    );
+  };
+
+  // 26b. Collapsed layout & zero-overflow SVG check on voicebridge_top
+  const collapsedGraph = buildSchematicGraph(rtlJson, { mode: 'rtl', topModule: 'voicebridge_top' });
+  const collapsedLayout = await runElkSchematicLayout(collapsedGraph);
+
+  const dbBtnU = findNodeByInst(collapsedLayout, 'u_db_btnU');
+  assert.ok(dbBtnU, 'Expected parameterized debounce submodule u_db_btnU in collapsed voicebridge_top layout');
+  assert.equal(dbBtnU.meta?.family, 'hier', `Expected u_db_btnU.meta.family === "hier", got "${dbBtnU.meta?.family}"`);
+  assert.equal(dbBtnU.meta?.badge, 'debounce', `Expected u_db_btnU.meta.badge === "debounce", got "${dbBtnU.meta?.badge}"`);
+  assert.equal(String(dbBtnU.meta?.badge || '').includes('$paramod'), false, 'u_db_btnU badge must not contain $paramod');
+  assert.equal(String(dbBtnU.meta?.badge || '').includes("s32'"), false, "u_db_btnU badge must not contain s32'");
+  assert.equal(dbBtnU.isExpandableSubmodule, true, 'Expected u_db_btnU.isExpandableSubmodule === true');
+
+  const collapsedSvg = renderSchematicSceneSvg(collapsedLayout);
+  assert.ok(collapsedSvg.includes('vsch-hier-toggle'), 'Expected collapsed SVG to contain vsch-hier-toggle');
+  assert.ok(collapsedSvg.includes('clipPath'), 'Expected collapsed SVG to contain clipPath for zero-overflow headers');
+  const visibleCollapsedTexts = [...collapsedSvg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)].map((m) => m[1]);
+  assert.equal(
+    visibleCollapsedTexts.some((t) => t.includes('$paramod\\debounce\\COUNT_MAX=') || t.includes('$paramod')),
+    false,
+    'Collapsed SVG must NOT render raw $paramod\\debounce\\COUNT_MAX= as visible <text>'
+  );
+
+  // 26c. Single-level in-place expansion (u_db_btnU, u_player)
+  const exp1Graph = buildSchematicGraph(rtlJson, {
+    mode: 'rtl',
+    topModule: 'voicebridge_top',
+    expandedInstPaths: ['u_db_btnU', 'u_player'],
+  });
+  const exp1Layout = await runElkSchematicLayout(exp1Graph);
+  assert.ok(exp1Layout.nodeById instanceof Map, 'Expected laidOut.nodeById to be a Map');
+
+  for (const instPath of ['u_db_btnU', 'u_player']) {
+    const container = findNodeByInst(exp1Layout, instPath);
+    assert.ok(container, `Expected expanded container ${instPath} in laidOut.nodeById`);
+    assert.equal(container.isExpandedContainer, true, `Expected ${instPath}.isExpandedContainer === true`);
+    assert.ok(
+      Number.isFinite(container.x) && Number.isFinite(container.y),
+      `Expected finite (x, y) for ${instPath}, got (${container.x}, ${container.y})`
+    );
+    assert.ok(container.width > 200, `Expected ${instPath}.width > 200, got ${container.width}`);
+    assert.ok(container.height > 100, `Expected ${instPath}.height > 100, got ${container.height}`);
+    const innerNodes = getInnerNodes(exp1Layout, container, instPath);
+    assert.ok(innerNodes.length > 0, `Expected inner nodes inside ${instPath} in laidOut.nodeById, got ${innerNodes.length}`);
+  }
+
+  const exp1Svg = renderSchematicSceneSvg(exp1Layout);
+  assert.ok(exp1Svg.includes('vsch-hier-container'), 'Expected expanded SVG to contain vsch-hier-container');
+  assert.ok(exp1Svg.includes('data-expanded="true"'), 'Expected expanded SVG to contain data-expanded="true"');
+  assert.ok(
+    exp1Svg.includes('[-]') ||
+      exp1Svg.includes('\u2212') ||
+      exp1Svg.includes('&minus;') ||
+      exp1Svg.includes('&#8722;') ||
+      /vsch-hier-toggle[\s\S]{0,400}>\s*[-\u2212]\s*</.test(exp1Svg),
+    'Expected expanded SVG to contain [-] / minus collapse button'
+  );
+
+  // 26d. Multi-level recursive in-place expansion (u_player -> u_player/u_rx)
+  const exp2Graph = buildSchematicGraph(rtlJson, {
+    mode: 'rtl',
+    topModule: 'voicebridge_top',
+    expandedInstPaths: ['u_player', 'u_player/u_rx'],
+  });
+  const exp2Layout = await runElkSchematicLayout(exp2Graph);
+  assert.ok(exp2Layout.nodeById.size > collapsedLayout.nodeById.size, 'Expected recursive expansion to add internal nodes to laidOut.nodeById');
+
+  for (const instPath of ['u_player', 'u_player/u_rx']) {
+    const container = findNodeByInst(exp2Layout, instPath);
+    assert.ok(container, `Expected recursively expanded container ${instPath} in laidOut.nodeById`);
+    assert.equal(container.isExpandedContainer, true, `Expected ${instPath}.isExpandedContainer === true`);
+    assert.ok(
+      Number.isFinite(container.x) && Number.isFinite(container.y),
+      `Expected finite (x, y) for ${instPath}, got (${container.x}, ${container.y})`
+    );
+    assert.ok(
+      Number.isFinite(container.width) && container.width > 0 && Number.isFinite(container.height) && container.height > 0,
+      `Expected finite positive (width, height) for ${instPath}, got (${container.width}, ${container.height})`
+    );
+    const innerCells = getInnerNodes(exp2Layout, container, instPath).filter((n) => n.kind === 'cell');
+    assert.ok(innerCells.length > 0, `Expected > 0 internal cells inside ${instPath}, got ${innerCells.length}`);
+  }
+
+  const exp2Svg = renderSchematicSceneSvg(exp2Layout);
+  assert.ok(exp2Svg.includes('vsch-hier-container'), 'Expected multi-level expanded SVG to contain vsch-hier-container');
 });
 
 console.log('============================================================================');

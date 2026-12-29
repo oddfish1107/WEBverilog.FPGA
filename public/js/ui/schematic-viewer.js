@@ -177,6 +177,30 @@ export function decodeYosysParam(rawVal, widthHint = null) {
     };
   }
 
+  // Yosys $paramod binary literal: e.g. s32'00000000000011110100001001000000 or 32'00000000000000000000000000001000
+  const yosysParamodBinMatch = s.match(/^([sS])?(\d+)'([01xXzZ_]+)$/);
+  if (yosysParamodBinMatch) {
+    const isSigned = Boolean(yosysParamodBinMatch[1]);
+    const bw = widthHint || parseInt(yosysParamodBinMatch[2], 10) || 1;
+    const cleanBin = yosysParamodBinMatch[3].replace(/_/g, '').replace(/[xXzZ]/g, '0');
+    const rawBi = cleanBin.length ? BigInt('0b' + cleanBin) : 0n;
+    const mask = (1n << BigInt(bw)) - 1n;
+    const masked = rawBi & mask;
+    let signedBi = masked;
+    if (isSigned && bw > 0 && (masked & (1n << BigInt(bw - 1))) !== 0n) {
+      signedBi = masked - (1n << BigInt(bw));
+    }
+    const hexDigits = Math.max(1, Math.ceil(bw / 4));
+    return {
+      raw: s,
+      bigInt: signedBi,
+      bitWidth: bw,
+      hex: masked.toString(16).toUpperCase().padStart(hexDigits, '0'),
+      isNumeric: true,
+      isSigned
+    };
+  }
+
   // Hex prefix: 0x...
   if (/^0[xX][0-9a-fA-F_]+$/.test(s)) {
     const clean = s.slice(2).replace(/_/g, '');
@@ -225,6 +249,124 @@ export function decodeYosysParam(rawVal, widthHint = null) {
   }
 
   return { raw: s, bigInt: 0n, bitWidth: widthHint || s.length, hex: s, isNumeric: false };
+}
+
+/**
+ * Parses a Yosys module/cell type name, decoding parameterized `$paramod` identifiers:
+ *  - `$paramod$<hexhash>\<baseName>` -> `{ isParamod: true, baseName, displayName: baseName, paramsSummary: '', decodedParams: {} }`
+ *  - `$paramod\<baseName>\<P1>=<V1>\<P2>=<V2>...` -> decodes each `V` via `decodeYosysParam`
+ *    (e.g. `COUNT_MAX=s32'00000000000011110100001001000000` -> `COUNT_MAX=1000000`)
+ *  - Normal module/primitive types -> `{ isParamod: false, rawType, baseName, displayName, paramsSummary: '', decodedParams: {} }`
+ */
+export function parseYosysModuleType(rawType) {
+  const raw = String(rawType ?? '').trim();
+  const cleaned = raw.replace(/^\\+/, '');
+
+  const decodeParamAssignmentValue = (vRaw) => {
+    const trimmed = String(vRaw ?? '').trim();
+    if (!trimmed) return '';
+    if (/^".*"$/.test(trimmed)) return trimmed;
+    const dec = decodeYosysParam(trimmed);
+    if (dec.isNumeric) {
+      if (dec.bitWidth <= 53 && dec.bigInt >= -9007199254740991n && dec.bigInt <= 9007199254740991n) {
+        return dec.bigInt.toString(10);
+      }
+      return `${dec.bitWidth}'h${dec.hex}`;
+    }
+    return dec.raw;
+  };
+
+  // Form 1: `$paramod$<hash>\<baseName>` (with optional trailing `\K=V` segments)
+  const hashMatch = cleaned.match(/^\$paramod\$[^\\]+\\(.+)$/);
+  if (hashMatch) {
+    const segs = hashMatch[1].split('\\').filter(Boolean);
+    const baseName = segs[0] || cleaned;
+    const decodedParams = {};
+    const summaryParts = [];
+    for (let i = 1; i < segs.length; i++) {
+      const seg = segs[i];
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx > 0) {
+        const k = seg.slice(0, eqIdx).trim();
+        const vFormatted = decodeParamAssignmentValue(seg.slice(eqIdx + 1));
+        if (k) {
+          decodedParams[k] = vFormatted;
+          summaryParts.push(`${k}=${vFormatted}`);
+        }
+      }
+    }
+    return {
+      isParamod: true,
+      rawType: raw,
+      baseName,
+      displayName: baseName,
+      paramsSummary: summaryParts.join(', '),
+      decodedParams
+    };
+  }
+
+  // Form 2: `$paramod\<baseName>\<P1>=<V1>\<P2>=<V2>...`
+  if (cleaned.startsWith('$paramod\\')) {
+    const parts = cleaned.split('\\').filter(Boolean);
+    const baseName = parts[1] || cleaned;
+    const decodedParams = {};
+    const summaryParts = [];
+    for (let i = 2; i < parts.length; i++) {
+      const seg = parts[i];
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx > 0) {
+        const k = seg.slice(0, eqIdx).trim();
+        const vFormatted = decodeParamAssignmentValue(seg.slice(eqIdx + 1));
+        if (k) {
+          decodedParams[k] = vFormatted;
+          summaryParts.push(`${k}=${vFormatted}`);
+        }
+      }
+    }
+    return {
+      isParamod: true,
+      rawType: raw,
+      baseName,
+      displayName: baseName,
+      paramsSummary: summaryParts.join(', '),
+      decodedParams
+    };
+  }
+
+  return {
+    isParamod: false,
+    rawType: raw,
+    baseName: cleaned,
+    displayName: cleaned,
+    paramsSummary: '',
+    decodedParams: {}
+  };
+}
+
+/**
+ * Truncates a label string with an ellipsis (`…`) so its estimated rendered width
+ * fits cleanly inside `maxPx` pixels.
+ */
+export function truncateLabelToPx(text, maxPx, pxPerChar = 6.2) {
+  const s = String(text ?? '');
+  if (!s) return '';
+  if (!Number.isFinite(maxPx) || maxPx <= 0) return '';
+  const maxChars = Math.floor(maxPx / pxPerChar);
+  if (maxChars <= 0) return '';
+  if (s.length <= maxChars) return s;
+  if (maxChars === 1) return '…';
+  return s.slice(0, maxChars - 1) + '…';
+}
+
+function toSafeSvgId(prefix, raw) {
+  const s = String(raw ?? '');
+  let hash = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    hash ^= s.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const slug = s.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
+  return `${prefix}-${slug}-${(hash >>> 0).toString(36)}`;
 }
 
 /**
@@ -439,8 +581,20 @@ const RTL_GATE_TYPES = {
   RTL_XOR: { shape: 'xor', invert: false, label: 'XOR' }
 };
 
-function classifyCell(cellType, parameters = {}) {
+export function classifyCellType(cellType, parameters = {}, options = {}) {
   const t = String(cellType || '').trim();
+  const parsedType = parseYosysModuleType(t);
+
+  if (parsedType.isParamod) {
+    return {
+      family: 'hier',
+      badge: parsedType.baseName,
+      cleanType: parsedType.baseName,
+      paramsSummary: parsedType.paramsSummary,
+      isParamod: true
+    };
+  }
+
   const upper = t.toUpperCase();
 
   if (/^LUT[1-6]$/i.test(t) || t === '$lut' || t === '\\$lut') {
@@ -496,8 +650,18 @@ function classifyCell(cellType, parameters = {}) {
   }
 
   // User hierarchical submodule vs unknown macro
-  const isHier = !t.startsWith('$');
-  return { family: isHier ? 'hier' : 'box', badge: t.replace(/^\\/, '') };
+  const isHier = parsedType.isParamod || !t.startsWith('$') || Boolean(options?.isExpandableSubmodule);
+  return {
+    family: isHier ? 'hier' : 'box',
+    badge: parsedType.baseName,
+    cleanType: parsedType.baseName,
+    paramsSummary: parsedType.paramsSummary,
+    isParamod: parsedType.isParamod
+  };
+}
+
+function classifyCell(cellType, parameters = {}, options = {}) {
+  return classifyCellType(cellType, parameters, options);
 }
 
 /**
@@ -550,6 +714,27 @@ function sortCellPins(pins, family, side) {
  */
 function layoutNodeGeometry(node) {
   if (node.kind === 'port') {
+    if (node.isInnerPort) {
+      const width = 10;
+      const height = 18;
+      node.width = width;
+      node.height = height;
+      if (node.direction === 'input') {
+        node.pins[0].x = width;
+        node.pins[0].y = height / 2;
+        node.pins[0].side = 'EAST';
+      } else if (node.direction === 'output') {
+        node.pins[0].x = 0;
+        node.pins[0].y = height / 2;
+        node.pins[0].side = 'WEST';
+      } else {
+        node.pins.forEach((p) => {
+          p.x = p.side === 'EAST' ? width : 0;
+          p.y = height / 2;
+        });
+      }
+      return;
+    }
     const labelLen = node.displayLabel.length;
     const width = Math.max(92, Math.min(220, 34 + labelLen * 7.4));
     const height = 30;
@@ -721,7 +906,10 @@ function layoutNodeGeometry(node) {
   }
 
   if (family === 'bram' || family === 'dsp') {
-    const width = 148;
+    const isExpandable = Boolean(node.isExpandableSubmodule || node.meta?.isExpandableSubmodule);
+    const toggleGutter = isExpandable ? 24 : 0;
+    const cleanBadgeLen = String(node.meta?.badge || '').length;
+    const width = snapHalf(Math.max(148, Math.min(260, cleanBadgeLen * 6.8 + 28 + toggleGutter)));
     const height = Math.max(118, maxSidePins * 19 + 36);
     node.width = width;
     node.height = height;
@@ -731,10 +919,16 @@ function layoutNodeGeometry(node) {
   }
 
   // Hierarchical module or generic box
-  const maxPinLabel = node.pins.reduce((acc, p) => Math.max(acc, p.displayLabel.length), 3);
-  const titleLen = Math.max(node.meta.badge.length, node.shortName.length);
-  const width = Math.max(114, Math.min(210, Math.max(titleLen * 7.2 + 24, maxPinLabel * 11 + 48)));
-  const height = Math.max(68, maxSidePins * 20 + 32);
+  const isExpandable = Boolean(node.isExpandableSubmodule || node.meta?.isExpandableSubmodule);
+  const toggleGutter = isExpandable ? 24 : 0;
+  const cleanBadge = String(node.meta?.badge || node.cleanType || '');
+  const maxWestLabel = westPins.reduce((acc, p) => Math.max(acc, (p.displayLabel || '').length), 0);
+  const maxEastLabel = eastPins.reduce((acc, p) => Math.max(acc, (p.displayLabel || '').length), 0);
+  const maxPinLabel = node.pins.reduce((acc, p) => Math.max(acc, (p.displayLabel || '').length), 3);
+  const headerNeededW = cleanBadge.length * 6.8 + 30 + toggleGutter;
+  const pinsNeededW = Math.max((maxWestLabel + maxEastLabel) * 6.2 + 44, maxPinLabel * 10 + 48);
+  const width = snapHalf(Math.max(120, Math.min(260, Math.max(headerNeededW, pinsNeededW))));
+  const height = snapHalf(Math.max(68, maxSidePins * 20 + 32));
   node.width = width;
   node.height = height;
   placeSidePins(westPins, 0, height, 28, height - 10);
@@ -1455,19 +1649,42 @@ function normalizeRtlModuleForVivado(rawPorts, rawCells, bitInfo) {
  * Builds the logical schematic graph (nodes, pins, bundled multi-bit & bit-slice edges,
  * and logical net metadata) from a Yosys `write_json` object.
  */
-export function buildSchematicGraph(yosysJson, { mode = 'rtl', topModule = '', placementsByName = null } = {}) {
+export function buildSchematicGraph(
+  yosysJson,
+  {
+    mode = 'rtl',
+    topModule = '',
+    placementsByName = null,
+    expandedInstPaths = null,
+    _instPrefix = '',
+    _visitedModules = null
+  } = {}
+) {
   const parsed = typeof yosysJson === 'string' ? JSON.parse(yosysJson) : yosysJson;
   const target = selectTargetModule(parsed, topModule);
   if (!target) {
     return {
       topModule: topModule || '',
+      cleanTopModule: parseYosysModuleType(topModule || '').baseName,
       mode,
       nodes: [],
+      nodeById: new Map(),
       edges: [],
       netsById: new Map(),
+      _isInnerGraph: Boolean(_instPrefix),
+      _instPrefix: _instPrefix || '',
       stats: { cells: 0, nets: 0, ports: 0 }
     };
   }
+
+  const expandedSet = expandedInstPaths instanceof Set
+    ? expandedInstPaths
+    : new Set(Array.isArray(expandedInstPaths) ? expandedInstPaths : []);
+  const visitedSet = _visitedModules instanceof Set
+    ? _visitedModules
+    : new Set(_visitedModules ? [_visitedModules] : []);
+  const isInnerGraph = Boolean(_instPrefix);
+  const idPrefix = isInnerGraph ? `${_instPrefix}::` : '';
 
   const modName = target.name;
   const mod = target.mod;
@@ -1684,7 +1901,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
     const rangeStr = width > 1 ? (upto ? `[${lsb}:${msb}]` : `[${msb}:${lsb}]`) : '';
     const displayLabel = `${portName}${rangeStr}`;
     const direction = portObj.direction || 'input';
-    const nodeId = `port:${portName}`;
+    const nodeId = `${idPrefix}port:${portName}`;
 
     const pins = [];
     if (direction === 'input') {
@@ -1778,6 +1995,8 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
       busWidth: width,
       rangeStr,
       type: `${direction.toUpperCase()}_PORT`,
+      isInnerPort: isInnerGraph,
+      parentInstPath: _instPrefix || '',
       srcFile: parsedPortSrc.srcFile,
       srcLine: parsedPortSrc.srcLine,
       parameters: {
@@ -1802,10 +2021,26 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
     const params = cellObj.parameters || {};
     const dirs = cellObj.port_directions || {};
     const conns = cellObj.connections || {};
-    const meta = classifyCell(cellType, params);
+    const parsedType = parseYosysModuleType(cellType);
+    const subModKey = parsed?.modules?.[cellType]
+      ? cellType
+      : (parsed?.modules?.[String(cellType).replace(/^\\/, '')] ? String(cellType).replace(/^\\/, '') : null);
+    const targetSubMod = subModKey ? parsed.modules[subModKey] : null;
+    const isExpandableSubmodule = Boolean(
+      targetSubMod &&
+      subModKey !== modName &&
+      !isBlackboxYosysModule(targetSubMod) &&
+      (Object.keys(targetSubMod.cells || {}).length > 0 || Object.keys(targetSubMod.ports || {}).length > 0)
+    );
+    const meta = classifyCellType(cellType, params, { isExpandableSubmodule });
+    if (isExpandableSubmodule) {
+      meta.isExpandableSubmodule = true;
+    }
     const rtlMuxMeta = cellObj._rtlMuxMeta || null;
-    const nodeId = `cell:${cellIndex}:${cellName}`;
+    const nodeId = `${idPrefix}cell:${cellIndex}:${cellName}`;
+    const cleanCellName = String(cellName).replace(/^\\/, '');
     const shortName = rtlMuxMeta?.preferredShortName || cellObj._vivadoShortName || formatDisplayCellName(cellName, cellIndex);
+    const instPath = _instPrefix ? `${_instPrefix}/${shortName || cleanCellName}` : (shortName || cleanCellName);
 
     const pins = [];
     for (const [pinName, rawBits] of Object.entries(conns)) {
@@ -1856,7 +2091,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
     }
 
     // Decoded human-readable parameters for Vivado Properties inspector
-    const decodedParameters = {};
+    const decodedParameters = { ...(parsedType.decodedParams || {}) };
     for (const [pk, pv] of Object.entries(params)) {
       if (meta.lutInfo && (pk === 'INIT' || pk === 'LUT')) {
         decodedParameters[pk] = meta.lutInfo.initLiteral;
@@ -1869,28 +2104,44 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
     }
 
     const parsedCellSrc = parseYosysSrc(cellObj.attributes?.src);
-    const targetSubMod = parsed?.modules?.[cellType];
-    const isExpandableSubmodule = Boolean(
-      targetSubMod &&
-      cellType !== modName &&
-      !isBlackboxYosysModule(targetSubMod) &&
-      (Object.keys(targetSubMod.cells || {}).length > 0 || Object.keys(targetSubMod.ports || {}).length > 0)
-    );
-    if (isExpandableSubmodule) {
-      meta.isExpandableSubmodule = true;
+
+    // Two-Stage In-Place Recursive Submodule Expansion (with cycle guard)
+    const nextVisited = new Set(visitedSet);
+    nextVisited.add(modName);
+    let isExpandedContainer = false;
+    let innerGraph = null;
+    if (isExpandableSubmodule && expandedSet.has(instPath) && subModKey && !nextVisited.has(subModKey)) {
+      innerGraph = buildSchematicGraph(parsed, {
+        mode,
+        topModule: subModKey,
+        placementsByName,
+        expandedInstPaths: expandedSet,
+        _instPrefix: instPath,
+        _visitedModules: nextVisited
+      });
+      if (innerGraph && innerGraph.nodes.length > 0) {
+        isExpandedContainer = true;
+      }
     }
 
     const cellNode = {
       id: nodeId,
       kind: 'cell',
-      name: String(cellName).replace(/^\\/, ''),
+      name: cleanCellName,
       rawName: cellName,
       shortName,
+      instPath,
+      parentInstPath: _instPrefix || '',
       displayLabel: meta.badge,
       type: cellType,
+      cleanType: parsedType.baseName,
+      paramsSummary: parsedType.paramsSummary,
+      isParamod: parsedType.isParamod,
       srcFile: parsedCellSrc.srcFile,
       srcLine: parsedCellSrc.srcLine,
       isExpandableSubmodule,
+      isExpandedContainer,
+      innerGraph,
       parameters: decodedParameters,
       rawParameters: params,
       attributes: cellObj.attributes || {},
@@ -1927,7 +2178,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
   // Helper to create a constant driver node (in RTL mode, 1'b1 -> VCC and 1'b0 -> GND symbols)
   const createConstDriverNode = (constBits) => {
     const constLiteral = formatConstantVector(constBits);
-    const cId = `const:${++constIndex}`;
+    const cId = `${idPrefix}const:${++constIndex}`;
     const cPinId = `${cId}:OUT`;
     const isRtlPower = mode === 'rtl' && constBits.length === 1 && (constBits[0] === '1' || constBits[0] === '0');
 
@@ -1940,6 +2191,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
         id: cId,
         kind: 'const',
         category: cat,
+        parentInstPath: _instPrefix || '',
         name: symLabel,
         shortName: symLabel,
         displayLabel: symLabel,
@@ -1955,6 +2207,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
         id: cId,
         kind: 'const',
         category: 'const',
+        parentInstPath: _instPrefix || '',
         name: constLiteral,
         shortName: constLiteral,
         displayLabel: constLiteral,
@@ -2006,7 +2259,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
         });
         netRec.loads.push(`${dstNode.shortName}.${dstPin.name}`);
 
-        const eid = `e:${++edgeIndex}`;
+        const eid = `${idPrefix}e:${++edgeIndex}`;
         netRec.edgeIds.push(eid);
         edges.push({
           id: eid,
@@ -2040,7 +2293,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
         const netRec = ensureLogicalNet(netId, { name: netLabel, driverLabel: constNode.displayLabel });
         netRec.loads.push(`${dstNode.shortName}.${dstPin.name}${dstRange}`);
 
-        const eid = `e:${++edgeIndex}`;
+        const eid = `${idPrefix}e:${++edgeIndex}`;
         netRec.edgeIds.push(eid);
         edges.push({
           id: eid,
@@ -2140,7 +2393,7 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
           sliceLabel = `[${pairs[0].dstBit}]`;
         }
 
-        const eid = `e:${++edgeIndex}`;
+        const eid = `${idPrefix}e:${++edgeIndex}`;
         netRec.edgeIds.push(eid);
         edges.push({
           id: eid,
@@ -2246,11 +2499,14 @@ function normalizeXc7ModuleForVivado(rawPorts, rawCells, bitInfo) {
 
   return {
     topModule: modName,
+    cleanTopModule: parseYosysModuleType(modName).baseName,
     mode,
     nodes,
     nodeById,
     edges,
     netsById,
+    _isInnerGraph: isInnerGraph,
+    _instPrefix: _instPrefix || '',
     stats: {
       cells: cellIndex,
       nets: realNetCount,
@@ -2337,30 +2593,271 @@ function summarizePinConnection(bits, bitInfo) {
  * ============================================================================ */
 
 /**
- * Runs ELK `layered` orthogonal layout with `FIXED_POS` port constraints.
+ * Aligns an expanded hierarchical container's WEST/EAST boundary pins with the exact `y`
+ * positions of its matching internal port nodes so wires enter/exit horizontally,
+ * resolving any collisions with `minGap = 14px`.
+ */
+function alignContainerBoundaryPins(containerNode, innerLayout, headerH = 26) {
+  const innerPortByName = new Map();
+  for (const n of innerLayout.nodes || []) {
+    if (n.kind === 'port' && n.parentInstPath === containerNode.instPath) {
+      innerPortByName.set(n.name, n);
+    }
+  }
+
+  const minGap = 14;
+  const minY = headerH + 14;
+  const sides = ['WEST', 'EAST'];
+
+  for (const side of sides) {
+    const sidePins = (containerNode.pins || []).filter((p) => p.side === side);
+    if (sidePins.length === 0) continue;
+
+    const neededSpan = sidePins.length > 1 ? (sidePins.length - 1) * minGap : 0;
+    if (minY + neededSpan + 14 > containerNode.height) {
+      containerNode.height = snapHalf(minY + neededSpan + 14);
+    }
+  }
+
+  const maxY = containerNode.height - 14;
+
+  for (const side of sides) {
+    const sidePins = (containerNode.pins || []).filter((p) => p.side === side);
+    if (sidePins.length === 0) continue;
+
+    const entries = sidePins.map((pin) => {
+      const innerPort = innerPortByName.get(pin.name) || null;
+      pin._matchedInnerPortId = innerPort ? innerPort.id : null;
+      const desiredY = innerPort
+        ? snapHalf(containerNode.innerOffsetY + innerPort.y + (innerPort.pins?.[0]?.y ?? innerPort.height / 2))
+        : null;
+      return { pin, desiredY };
+    });
+
+    entries.sort((a, b) => {
+      if (a.desiredY !== null && b.desiredY !== null) {
+        return a.desiredY - b.desiredY || a.pin.name.localeCompare(b.pin.name);
+      }
+      if (a.desiredY !== null) return -1;
+      if (b.desiredY !== null) return 1;
+      return a.pin.name.localeCompare(b.pin.name);
+    });
+
+    const ys = new Array(entries.length);
+    for (let i = 0; i < entries.length; i++) {
+      const target = entries[i].desiredY !== null
+        ? entries[i].desiredY
+        : (i > 0 ? ys[i - 1] + minGap : minY);
+      const floor = i > 0 ? ys[i - 1] + minGap : minY;
+      ys[i] = Math.max(floor, Math.max(minY, target));
+    }
+
+    // Backward clamp within [minY, maxY]
+    if (ys[ys.length - 1] > maxY) {
+      ys[ys.length - 1] = maxY;
+      for (let i = ys.length - 2; i >= 0; i--) {
+        ys[i] = Math.min(ys[i], ys[i + 1] - minGap);
+      }
+    }
+
+    const xPos = side === 'WEST' ? 0 : containerNode.width;
+    const sortedPins = [];
+    for (let i = 0; i < entries.length; i++) {
+      entries[i].pin.x = xPos;
+      entries[i].pin.y = snapHalf(Math.max(minY, Math.min(maxY, ys[i])));
+      sortedPins.push(entries[i].pin);
+    }
+
+    if (side === 'WEST') containerNode.westPins = sortedPins;
+    else containerNode.eastPins = sortedPins;
+  }
+}
+
+/**
+ * Translates an already laid-out inner subgraph (including any nested containers,
+ * wires, slice/condition labels, and T-junction dots) into parent world coordinates.
+ */
+function translateLaidOutSubgraph(innerLayout, ox, oy) {
+  for (const n of innerLayout.nodes || []) {
+    n.x = snapHalf((n.x || 0) + ox);
+    n.y = snapHalf((n.y || 0) + oy);
+  }
+  for (const e of innerLayout.edges || []) {
+    if (Array.isArray(e.polylines)) {
+      for (const pts of e.polylines) {
+        for (const pt of pts) {
+          pt.x = snapHalf(pt.x + ox);
+          pt.y = snapHalf(pt.y + oy);
+        }
+      }
+    }
+    if (e.labelPoint) {
+      e.labelPoint.x = snapHalf(e.labelPoint.x + ox);
+      e.labelPoint.y = snapHalf(e.labelPoint.y + oy);
+    }
+    if (e.conditionPoint) {
+      e.conditionPoint.x = snapHalf(e.conditionPoint.x + ox);
+      e.conditionPoint.y = snapHalf(e.conditionPoint.y + oy);
+    }
+  }
+  for (const ng of innerLayout.netGeometries || []) {
+    for (const h of ng.mergedH || []) {
+      h.y = snapHalf(h.y + oy);
+      h.x1 = snapHalf(h.x1 + ox);
+      h.x2 = snapHalf(h.x2 + ox);
+    }
+    for (const v of ng.mergedV || []) {
+      v.x = snapHalf(v.x + ox);
+      v.y1 = snapHalf(v.y1 + oy);
+      v.y2 = snapHalf(v.y2 + oy);
+    }
+    for (const j of ng.junctions || []) {
+      j.x = snapHalf(j.x + ox);
+      j.y = snapHalf(j.y + oy);
+    }
+  }
+}
+
+function appendPolylineSegmentsAndRecomputeJunctions(netGeo, pts) {
+  const horizByY = new Map();
+  const vertByX = new Map();
+
+  for (const h of netGeo.mergedH || []) {
+    if (!horizByY.has(h.y)) horizByY.set(h.y, []);
+    horizByY.get(h.y).push([h.x1, h.x2]);
+  }
+  for (const v of netGeo.mergedV || []) {
+    if (!vertByX.has(v.x)) vertByX.set(v.x, []);
+    vertByX.get(v.x).push([v.y1, v.y2]);
+  }
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (Math.abs(a.y - b.y) < 0.25 && Math.abs(a.x - b.x) >= 0.25) {
+      const y = snapHalf(a.y);
+      const x1 = Math.min(a.x, b.x);
+      const x2 = Math.max(a.x, b.x);
+      if (!horizByY.has(y)) horizByY.set(y, []);
+      horizByY.get(y).push([x1, x2]);
+    } else if (Math.abs(a.x - b.x) < 0.25 && Math.abs(a.y - b.y) >= 0.25) {
+      const x = snapHalf(a.x);
+      const y1 = Math.min(a.y, b.y);
+      const y2 = Math.max(a.y, b.y);
+      if (!vertByX.has(x)) vertByX.set(x, []);
+      vertByX.get(x).push([y1, y2]);
+    }
+  }
+
+  const mergedH = [];
+  const mergedV = [];
+  for (const [y, ranges] of horizByY.entries()) {
+    for (const [x1, x2] of mergeIntervals(ranges)) mergedH.push({ y, x1, x2 });
+  }
+  for (const [x, ranges] of vertByX.entries()) {
+    for (const [y1, y2] of mergeIntervals(ranges)) mergedV.push({ x, y1, y2 });
+  }
+
+  const candidateMap = new Map();
+  const addCandidate = (x, y) => {
+    const k = `${x},${y}`;
+    if (!candidateMap.has(k)) candidateMap.set(k, { x, y });
+  };
+  for (const h of mergedH) { addCandidate(h.x1, h.y); addCandidate(h.x2, h.y); }
+  for (const v of mergedV) { addCandidate(v.x, v.y1); addCandidate(v.x, v.y2); }
+  for (const h of mergedH) {
+    for (const v of mergedV) {
+      if (v.x >= h.x1 - 0.25 && v.x <= h.x2 + 0.25 && h.y >= v.y1 - 0.25 && h.y <= v.y2 + 0.25) {
+        addCandidate(v.x, h.y);
+      }
+    }
+  }
+
+  const junctions = [];
+  const EPS = 0.25;
+  for (const pt of candidateMap.values()) {
+    let hasLeft = false;
+    let hasRight = false;
+    let hasUp = false;
+    let hasDown = false;
+    for (const h of mergedH) {
+      if (Math.abs(h.y - pt.y) <= EPS && pt.x >= h.x1 - EPS && pt.x <= h.x2 + EPS) {
+        if (h.x1 < pt.x - EPS) hasLeft = true;
+        if (h.x2 > pt.x + EPS) hasRight = true;
+      }
+    }
+    for (const v of mergedV) {
+      if (Math.abs(v.x - pt.x) <= EPS && pt.y >= v.y1 - EPS && pt.y <= v.y2 + EPS) {
+        if (v.y1 < pt.y - EPS) hasUp = true;
+        if (v.y2 > pt.y + EPS) hasDown = true;
+      }
+    }
+    const degree = (hasLeft ? 1 : 0) + (hasRight ? 1 : 0) + (hasUp ? 1 : 0) + (hasDown ? 1 : 0);
+    if (degree >= 3) junctions.push({ x: pt.x, y: pt.y, degree });
+  }
+
+  netGeo.mergedH = mergedH;
+  netGeo.mergedV = mergedV;
+  netGeo.junctions = junctions;
+}
+
+/**
+ * Runs ELK `layered` orthogonal layout with `FIXED_POS` port constraints,
+ * including two-stage bottom-up recursive layout for any in-place expanded submodules.
  */
 export async function runElkSchematicLayout(schematicGraph) {
   const elk = await getElkInstance();
 
+  // Stage 1: Bottom-up recursive ELK layout for any expanded hierarchical containers
+  for (const node of schematicGraph.nodes) {
+    if (!node.isExpandedContainer || !node.innerGraph) continue;
+
+    const innerLayout = await runElkSchematicLayout(node.innerGraph);
+    node.innerLayout = innerLayout;
+
+    const headerH = 26;
+    const padLeft = 26;
+    const padRight = 26;
+    const padTop = 14;
+    const padBottom = 16;
+
+    const innerW = Math.max(180, innerLayout.width || 0);
+    const innerH = Math.max(96, innerLayout.height || 0);
+
+    const headerTitle = `${node.shortName} (${node.cleanType || node.meta?.badge || ''})`;
+    const minHeaderW = Math.min(420, Math.max(220, headerTitle.length * 6.4 + 54));
+
+    node.width = snapHalf(Math.max(minHeaderW, innerW + padLeft + padRight));
+    node.height = snapHalf(Math.max(130, headerH + padTop + innerH + padBottom));
+    node.innerOffsetX = snapHalf(padLeft + Math.max(0, (node.width - padLeft - padRight - innerW) / 2));
+    node.innerOffsetY = snapHalf(headerH + padTop);
+
+    alignContainerBoundaryPins(node, innerLayout, headerH);
+  }
+
+  const isInner = Boolean(schematicGraph._isInnerGraph);
   const isRtlMode = schematicGraph.mode === 'rtl';
   const hasCondLabels = schematicGraph.edges.some((e) => Boolean(e.conditionLabel));
   const hasLongCondLabels = schematicGraph.edges.some((e) => (e.conditionLabel || '').length > 12);
 
+  const layerSpacing = isInner
+    ? (isRtlMode && hasLongCondLabels ? '110' : (isRtlMode && hasCondLabels ? '78' : (isRtlMode ? '64' : '56')))
+    : (isRtlMode && hasLongCondLabels ? '132' : (isRtlMode && hasCondLabels ? '92' : (isRtlMode ? '78' : '68')));
+
   const elkGraph = {
-    id: 'vivado_schematic_root',
+    id: isInner ? `vivado_sub_${toSafeSvgId('g', schematicGraph._instPrefix)}` : 'vivado_schematic_root',
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'RIGHT',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': isRtlMode && hasLongCondLabels ? '132' : (isRtlMode && hasCondLabels ? '92' : (isRtlMode ? '78' : '68')),
-      'elk.spacing.nodeNode': '28',
-      'elk.spacing.edgeNode': '18',
-      'elk.spacing.edgeEdge': '12',
-      'elk.layered.spacing.edgeNodeBetweenLayers': '22',
-      'elk.layered.spacing.edgeEdgeBetweenLayers': '12',
+      'elk.layered.spacing.nodeNodeBetweenLayers': layerSpacing,
+      'elk.spacing.nodeNode': isInner ? '22' : '28',
+      'elk.spacing.edgeNode': isInner ? '14' : '18',
+      'elk.spacing.edgeEdge': isInner ? '10' : '12',
+      'elk.layered.spacing.edgeNodeBetweenLayers': isInner ? '18' : '22',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': isInner ? '10' : '12',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-      'elk.padding': '[top=36,left=36,bottom=36,right=36]'
+      'elk.padding': isInner ? '[top=14,left=22,bottom=14,right=22]' : '[top=36,left=36,bottom=36,right=36]'
     },
     children: schematicGraph.nodes.map((node) => {
       const nodeLayoutOpts = {
@@ -2576,12 +3073,167 @@ export async function runElkSchematicLayout(schematicGraph) {
     });
   }
 
-  const totalWidth = Math.max(420, Math.ceil((laidOut.width || 600) + 40));
-  const totalHeight = Math.max(280, Math.ceil((laidOut.height || 360) + 40));
+  const totalWidth = isInner
+    ? Math.max(180, Math.ceil(laidOut.width || 180))
+    : Math.max(420, Math.ceil((laidOut.width || 600) + 40));
+  const totalHeight = isInner
+    ? Math.max(96, Math.ceil(laidOut.height || 96))
+    : Math.max(280, Math.ceil((laidOut.height || 360) + 40));
+
+  // Stage 2: Translate all expanded container subgraphs into world coordinates,
+  // connect boundary pins to internal ports with crisp orthogonal bridges, and merge metadata.
+  const allNodes = [...schematicGraph.nodes];
+  const allEdges = [...schematicGraph.edges];
+  const allNetGeometries = [...netGeometries];
+  const mergedNodeById = new Map(schematicGraph.nodeById);
+  const mergedNetsById = new Map(schematicGraph.netsById);
+  const expandedContainers = [];
+
+  for (const node of schematicGraph.nodes) {
+    if (!node.isExpandedContainer || !node.innerLayout) continue;
+
+    expandedContainers.push(node);
+    const innerLayout = node.innerLayout;
+    const ox = snapHalf((node.x || 0) + (node.innerOffsetX || 0));
+    const oy = snapHalf((node.y || 0) + (node.innerOffsetY || 0));
+
+    translateLaidOutSubgraph(innerLayout, ox, oy);
+
+    if (Array.isArray(innerLayout.expandedContainers)) {
+      for (const nestedC of innerLayout.expandedContainers) {
+        expandedContainers.push(nestedC);
+      }
+    }
+
+    // Index inner net geometries by netId for seamless boundary bridge attachment
+    const innerNetGeoById = new Map();
+    for (const ng of innerLayout.netGeometries || []) {
+      innerNetGeoById.set(ng.netId, ng);
+    }
+
+    // Route crisp orthogonal boundary bridges from container boundary pins into inner ports
+    for (const pin of node.pins || []) {
+      const innerPort = pin._matchedInnerPortId ? innerLayout.nodeById?.get(pin._matchedInnerPortId) : null;
+      if (!innerPort || !innerPort.pins?.[0]) continue;
+      const innerPin = innerPort.pins[0];
+
+      const touchingInnerEdges = (innerLayout.edges || []).filter(
+        (e) => e.sourcePinId === innerPin.id || e.targetPinId === innerPin.id
+      );
+      if (touchingInnerEdges.length === 0) continue;
+
+      const bx = snapHalf((node.x || 0) + pin.x);
+      const by = snapHalf((node.y || 0) + pin.y);
+      const ix = snapHalf((innerPort.x || 0) + innerPin.x);
+      const iy = snapHalf((innerPort.y || 0) + innerPin.y);
+
+      let pts;
+      if (Math.abs(by - iy) < 0.5) {
+        pts = [{ x: bx, y: by }, { x: ix, y: iy }];
+      } else {
+        const midX = snapHalf(
+          pin.side === 'WEST'
+            ? bx + Math.max(12, (ix - bx) * 0.48)
+            : ix + Math.max(12, (bx - ix) * 0.52)
+        );
+        pts = [
+          { x: bx, y: by },
+          { x: midX, y: by },
+          { x: midX, y: iy },
+          { x: ix, y: iy }
+        ];
+      }
+
+      const targetNetId = touchingInnerEdges[0].netId || `net:bridge:${pin.id}`;
+      const isWest = pin.side === 'WEST';
+      const bridgeEdge = {
+        id: `${node.instPath}::bridge:${pin.name}`,
+        netId: targetNetId,
+        netName: pin.name,
+        sourceNodeId: isWest ? node.id : innerPort.id,
+        sourcePinId: isWest ? pin.id : innerPin.id,
+        targetNodeId: isWest ? innerPort.id : node.id,
+        targetPinId: isWest ? innerPin.id : pin.id,
+        width: pin.bits?.length || 1,
+        isBus: (pin.bits?.length || 1) > 1,
+        isConst: false,
+        isBoundaryBridge: true,
+        sliceLabel: '',
+        conditionLabel: '',
+        polylines: [pts],
+        labelPoint: null,
+        conditionPoint: null
+      };
+      allEdges.push(bridgeEdge);
+
+      const existingNetGeo = innerNetGeoById.get(targetNetId);
+      if (existingNetGeo) {
+        existingNetGeo.edges.push(bridgeEdge);
+        if (bridgeEdge.isBus) existingNetGeo.isBus = true;
+        appendPolylineSegmentsAndRecomputeJunctions(existingNetGeo, pts);
+      } else {
+        const bridgeNetGeo = {
+          netId: targetNetId,
+          isBus: bridgeEdge.isBus,
+          isConst: false,
+          mergedH: [],
+          mergedV: [],
+          junctions: [],
+          edges: [bridgeEdge]
+        };
+        appendPolylineSegmentsAndRecomputeJunctions(bridgeNetGeo, pts);
+        innerLayout.netGeometries.push(bridgeNetGeo);
+        innerNetGeoById.set(targetNetId, bridgeNetGeo);
+      }
+    }
+
+    for (const n of innerLayout.nodes || []) {
+      allNodes.push(n);
+      mergedNodeById.set(n.id, n);
+    }
+    for (const e of innerLayout.edges || []) {
+      allEdges.push(e);
+    }
+    for (const ng of innerLayout.netGeometries || []) {
+      allNetGeometries.push(ng);
+    }
+    if (innerLayout.netsById) {
+      for (const [nid, nRec] of innerLayout.netsById.entries()) {
+        mergedNetsById.set(nid, nRec);
+      }
+    }
+  }
+
+  let finalStats = schematicGraph.stats;
+  if (expandedContainers.length > 0) {
+    let leafCells = 0;
+    let topPorts = 0;
+    for (const n of allNodes) {
+      if (n.kind === 'cell' && !n.isExpandedContainer) leafCells++;
+      else if (n.kind === 'port' && !n.isInnerPort) topPorts++;
+    }
+    let realNets = 0;
+    for (const nRec of mergedNetsById.values()) {
+      if (!nRec.id.startsWith('net:const:') && !nRec.id.startsWith('net:bridge:')) realNets++;
+    }
+    finalStats = {
+      cells: leafCells,
+      nets: realNets,
+      ports: topPorts,
+      expandedSubmodules: expandedContainers.length
+    };
+  }
 
   return {
     ...schematicGraph,
-    netGeometries,
+    nodes: allNodes,
+    allNodes,
+    nodeById: mergedNodeById,
+    edges: allEdges,
+    netsById: mergedNetsById,
+    netGeometries: allNetGeometries,
+    expandedContainers,
+    stats: finalStats,
     width: totalWidth,
     height: totalHeight
   };
@@ -2806,17 +3458,57 @@ const EMBEDDED_SVG_RULES = `
     cursor: pointer;
   }
   .vsch-hier-badge rect {
-    fill: rgba(255, 255, 255, 0.2);
-    stroke: rgba(255, 255, 255, 0.78);
+    fill: rgba(255, 255, 255, 0.22);
+    stroke: rgba(255, 255, 255, 0.85);
     stroke-width: 1px;
+    transition: fill 0.12s ease, stroke 0.12s ease;
   }
   .vsch-hier-badge:hover rect {
-    fill: rgba(255, 255, 255, 0.38);
+    fill: rgba(255, 255, 255, 0.44);
+    stroke: #ffffff;
   }
   .vsch-hier-badge text {
     fill: #ffffff;
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 800;
+    pointer-events: none;
+  }
+  .vsch-hier-container-body {
+    fill: var(--vsch-hier-container-bg, rgba(239, 246, 255, 0.72));
+    stroke: var(--vsch-hier-container-stroke, #2563eb);
+    stroke-width: 1.8px;
+  }
+  .vsch-hier-container[data-depth="1"] .vsch-hier-container-body,
+  .vsch-hier-container[data-depth="3"] .vsch-hier-container-body {
+    fill: var(--vsch-hier-container-bg-alt, rgba(224, 242, 254, 0.78));
+    stroke: var(--vsch-hier-container-stroke-alt, #0284c7);
+  }
+  .vsch-hier-container-frame {
+    fill: none;
+    stroke: var(--vsch-hier-container-stroke, #2563eb);
+    stroke-width: 0.9px;
+    stroke-dasharray: 4 2.5;
+    opacity: 0.42;
+    pointer-events: none;
+  }
+  .vsch-hier-container-hdr {
+    fill: var(--vsch-hier-container-hdr, #1e40af);
+  }
+  .vsch-hier-container[data-depth="1"] .vsch-hier-container-hdr,
+  .vsch-hier-container[data-depth="3"] .vsch-hier-container-hdr {
+    fill: var(--vsch-hier-container-hdr-alt, #0369a1);
+  }
+  .vsch-container-pin-box {
+    fill: var(--vsch-hier-container-bg, #eff6ff);
+    stroke: var(--vsch-hier-container-stroke, #2563eb);
+    stroke-width: 1.2px;
+  }
+  .vsch-container-pin-label {
+    font-size: 9px;
+    paint-order: stroke;
+    stroke: var(--vsch-canvas-bg, #f8fafc);
+    stroke-width: 2.8px;
+    stroke-linejoin: round;
   }
   .vsch-pin-stub {
     stroke: var(--vsch-pin-stub, #334155);
@@ -2863,9 +3555,22 @@ const EMBEDDED_SVG_RULES = `
  * Generates the complete inner `<g class="vsch-scene">` SVG markup for a laid-out schematic.
  */
 export function renderSchematicSceneSvg(laidOutGraph) {
+  const containerParts = [];
   const wireParts = [];
   const labelParts = [];
   const nodeParts = [];
+
+  // 0. Render Expanded Hierarchical Container Backdrops FIRST (sorted shallowest -> deepest
+  //    so nested containers render cleanly over outer containers, and all wires/gates render on top!)
+  const expandedNodes = laidOutGraph.nodes.filter((n) => n.isExpandedContainer);
+  expandedNodes.sort((a, b) => {
+    const da = (String(a.instPath || '').match(/\//g) || []).length;
+    const db = (String(b.instPath || '').match(/\//g) || []).length;
+    return da - db;
+  });
+  for (const containerNode of expandedNodes) {
+    containerParts.push(renderExpandedContainerSvg(containerNode));
+  }
 
   // 1. Render Orthogonal Nets, Hit Targets, T-Junction Dots & Bit-Slice Pills
   for (const netGeo of laidOutGraph.netGeometries) {
@@ -2923,15 +3628,89 @@ export function renderSchematicSceneSvg(laidOutGraph) {
     );
   }
 
-  // 2. Render Vivado Schematic Symbols
+  // 2. Render Vivado Schematic Leaf Symbols (skipping expanded containers in layer 0 & inner boundary port anchors)
   for (const node of laidOutGraph.nodes) {
+    if (node.isExpandedContainer || node.isInnerPort) continue;
     nodeParts.push(renderNodeSymbolSvg(node));
   }
 
   const modeCls = (laidOutGraph.mode === 'xc7' || laidOutGraph.mode === 'impl') ? 'vsch-mode-xc7' : 'vsch-mode-rtl';
   return (
+    `<g class="vsch-containers-layer ${modeCls}">${containerParts.join('')}</g>` +
     `<g class="vsch-wires-layer ${modeCls}">${wireParts.join('')}${labelParts.join('')}</g>` +
     `<g class="vsch-nodes-layer ${modeCls}">${nodeParts.join('')}</g>`
+  );
+}
+
+/**
+ * Renders an authentic AMD Vivado expanded hierarchical submodule container box with:
+ *  - translucent tinted backdrop & subtle dashed inner frame
+ *  - blue header bar (`height=24`) with `<clipPath>`-protected title `${shortName} (${cleanType})`
+ *  - clickable top-right `[-]` collapse toggle button
+ *  - boundary port stubs, terminal boxes, and haloed pin labels right on the container walls
+ */
+function renderExpandedContainerSvg(node) {
+  const { x, y, width: w, height: h, meta } = node;
+  const STUB = 9;
+  const x0 = STUB;
+  const x1 = w - STUB;
+  const bw = x1 - x0;
+  const headerH = 24;
+  const depth = (String(node.instPath || '').match(/\//g) || []).length;
+
+  const cleanType = node.cleanType || meta?.cleanType || parseYosysModuleType(node.type).baseName;
+  const rawTitle = `${node.shortName} (${cleanType})`;
+  const clipX = x0 + 8;
+  const clipRight = x1 - 24;
+  const clipW = Math.max(16, clipRight - clipX);
+  const clipId = toSafeSvgId('vsch-cont-clip', node.id);
+  const titleDisplay = truncateLabelToPx(rawTitle, clipW - 4, 6.2);
+
+  const paramsSuffix = node.paramsSummary ? `\nParams: ${node.paramsSummary}` : '';
+  const titleTip = `${node.instPath || node.name} (${cleanType})${paramsSuffix}\nClick [-] or double-click to collapse`;
+  const searchTokens = `${node.name} ${node.shortName} ${cleanType} ${meta?.badge || ''} ${node.paramsSummary || ''} ${node.instPath || ''}`.toLowerCase();
+
+  const markRingSvg = node.markColor
+    ? `<rect class="vsch-mark-ring" x="-4" y="-4" width="${(w + 8).toFixed(1)}" height="${(h + 8).toFixed(1)}" rx="7" fill="none" stroke="${escapeXml(node.markColor)}" stroke-width="2.6" stroke-dasharray="6 2.5"/>`
+    : '';
+
+  const collapseBadge =
+    `<g class="vsch-hier-badge vsch-hier-toggle" data-hier-toggle-id="${escapeXml(node.id)}" transform="translate(${(x1 - 20).toFixed(1)},5.5)">` +
+      `<title>Click [-] to collapse submodule ${escapeXml(node.shortName)}</title>` +
+      `<rect x="0" y="0" width="15" height="13" rx="2.5"/>` +
+      `<text x="7.5" y="9.8" text-anchor="middle">-</text>` +
+    `</g>`;
+
+  const pinEls = (node.pins || []).map((pin) => {
+    const isWest = pin.side === 'WEST';
+    const busCls = pin.bits.length > 1 ? ' is-bus' : '';
+    const sx1 = isWest ? 0 : x1;
+    const sx2 = isWest ? x0 : w;
+    const boxX = isWest ? (x0 - 2.5) : (x1 - 2.5);
+    const labelX = isWest ? (x0 + 5.5) : (x1 - 5.5);
+    const labelY = snapHalf(pin.y - 4);
+    return (
+      `<g class="vsch-pin-group" data-pin-id="${escapeXml(pin.id)}">` +
+        `<line class="vsch-pin-stub${busCls}" x1="${sx1}" y1="${pin.y}" x2="${sx2}" y2="${pin.y}"/>` +
+        `<rect class="vsch-container-pin-box" x="${boxX.toFixed(1)}" y="${(pin.y - 2.5).toFixed(1)}" width="5" height="5" rx="1"/>` +
+        `<circle class="vsch-pin-dot" cx="${pin.x}" cy="${pin.y}" r="3.4"/>` +
+        `<text class="vsch-pin-label vsch-container-pin-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${isWest ? 'start' : 'end'}">${escapeXml(pin.displayLabel)}</text>` +
+      `</g>`
+    );
+  });
+
+  return (
+    `<g class="vsch-node vsch-node-cell vsch-hier-container${node.markColor ? ' is-marked' : ''}" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-inst-path="${escapeXml(node.instPath || node.shortName)}" data-expanded="true" data-depth="${depth}" data-expandable-module="${escapeXml(node.type)}" data-search="${escapeXml(searchTokens)}">` +
+      `<title>${escapeXml(titleTip)}</title>` +
+      `<defs><clipPath id="${clipId}"><rect x="${clipX.toFixed(1)}" y="2" width="${clipW.toFixed(1)}" height="${headerH}"/></clipPath></defs>` +
+      markRingSvg +
+      `<rect class="vsch-shape-main vsch-hier-container-body" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="5"/>` +
+      `<rect class="vsch-hier-container-frame" x="${x0 + 3}" y="${headerH + 3}" width="${bw - 6}" height="${Math.max(10, h - headerH - 8)}" rx="3"/>` +
+      `<path class="vsch-hier-container-hdr" d="M ${x0} 7 Q ${x0} 2 ${x0 + 5} 2 L ${x1 - 5} 2 Q ${x1} 2 ${x1} 7 L ${x1} ${headerH} L ${x0} ${headerH} Z"/>` +
+      `<text x="${clipX.toFixed(1)}" y="16.5" text-anchor="start" font-size="10" font-weight="800" fill="#ffffff" clip-path="url(#${clipId})">${escapeXml(titleDisplay)}</text>` +
+      collapseBadge +
+      pinEls.join('') +
+    `</g>`
   );
 }
 
@@ -3280,18 +4059,25 @@ function renderNodeSymbolSvg(node) {
       ? `<rect x="${x0 + 3}" y="23" width="${bw - 6}" height="${h - 28}" rx="2" fill="none" stroke="${boxStroke}" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.5"/>`
       : '';
     const isExpandable = Boolean(node.isExpandableSubmodule || meta.isExpandableSubmodule);
+    const cleanBadge = node.cleanType || meta.cleanType || meta.badge;
+    const clipX = x0 + 5;
+    const clipRight = x1 - (isExpandable ? 21 : 5);
+    const clipW = Math.max(12, clipRight - clipX);
+    const clipId = toSafeSvgId('vsch-hdr-clip', node.id);
+    const truncatedBadge = truncateLabelToPx(cleanBadge, clipW - 2, 6.2);
+    const titleX = clipX + clipW / 2;
     const hierPlusBadge = isExpandable
-      ? `<g class="vsch-hier-badge" transform="translate(${(x1 - 16).toFixed(1)},5)">` +
-          `<title>Double-click to expand submodule ${escapeXml(node.type)}</title>` +
-          `<rect x="0" y="0" width="12" height="12" rx="2"/>` +
-          `<text x="6" y="9.2" text-anchor="middle">+</text>` +
+      ? `<g class="vsch-hier-badge vsch-hier-toggle" data-hier-toggle-id="${escapeXml(node.id)}" transform="translate(${(x1 - 18.5).toFixed(1)},4.5)">` +
+          `<title>Click [+] to expand submodule ${escapeXml(cleanBadge)}${node.paramsSummary ? ` (${escapeXml(node.paramsSummary)})` : ''} in-place</title>` +
+          `<rect x="0" y="0" width="15" height="13" rx="2.5"/>` +
+          `<text x="7.5" y="9.8" text-anchor="middle">+</text>` +
         `</g>`
       : '';
-    const titleX = isExpandable ? (x0 + (bw - 14) / 2) : (x0 + bw / 2);
     bodySvg =
+      `<defs><clipPath id="${clipId}"><rect x="${clipX.toFixed(1)}" y="2" width="${clipW.toFixed(1)}" height="19"/></clipPath></defs>` +
       `<rect class="vsch-shape-main" x="${x0}" y="2" width="${bw}" height="${h - 4}" rx="4" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.7"/>` +
       `<path d="M ${x0} 6 Q ${x0} 2 ${x0 + 4} 2 L ${x1 - 4} 2 Q ${x1} 2 ${x1} 6 L ${x1} 21 L ${x0} 21 Z" fill="${hdrFill}"/>` +
-      `<text x="${titleX.toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff">${escapeXml(meta.badge)}</text>` +
+      `<text x="${titleX.toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff" clip-path="url(#${clipId})">${escapeXml(truncatedBadge)}</text>` +
       hierPlusBadge +
       innerFrame;
   }
@@ -3364,10 +4150,12 @@ function renderNodeSymbolSvg(node) {
     );
   });
 
-  const searchTokens = `${node.name} ${node.shortName} ${node.type} ${meta.badge}`.toLowerCase();
+  const cleanType = node.cleanType || meta.cleanType || parseYosysModuleType(node.type).baseName;
+  const paramsSuffix = node.paramsSummary ? `\nParams: ${node.paramsSummary}` : '';
+  const searchTokens = `${node.name} ${node.shortName} ${cleanType} ${meta.badge} ${node.paramsSummary || ''} ${node.instPath || ''}`.toLowerCase();
   const titleTip = node.lutInfo
-    ? `${node.name} (${node.type})\n${node.lutInfo.initLiteral} — ${node.lutInfo.classification}\n${node.lutInfo.sopExpression}`
-    : `${node.name} (${node.type})`;
+    ? `${node.name} (${cleanType})\n${node.lutInfo.initLiteral} — ${node.lutInfo.classification}\n${node.lutInfo.sopExpression}`
+    : `${node.name} (${cleanType})${paramsSuffix}`;
 
   const hasNorthPins = (node.northPins || []).length > 0;
   const finalInstX = hasNorthPins ? x0 : instLabelX;
@@ -3375,12 +4163,15 @@ function renderNodeSymbolSvg(node) {
   const expandAttr = (node.isExpandableSubmodule || meta.isExpandableSubmodule)
     ? ` data-expandable-module="${escapeXml(node.type)}"`
     : '';
+  const instPathAttr = node.instPath
+    ? ` data-inst-path="${escapeXml(node.instPath)}"`
+    : '';
   const markRingSvg = node.markColor
     ? `<rect class="vsch-mark-ring" x="-4" y="-4" width="${(w + 8).toFixed(1)}" height="${(h + 8).toFixed(1)}" rx="6" fill="none" stroke="${escapeXml(node.markColor)}" stroke-width="2.6" stroke-dasharray="6 2.5"/>`
     : '';
 
   return (
-    `<g class="vsch-node vsch-node-cell${node.markColor ? ' is-marked' : ''}" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}"${expandAttr}>` +
+    `<g class="vsch-node vsch-node-cell${node.markColor ? ' is-marked' : ''}" transform="translate(${x},${y})" data-node-id="${escapeXml(node.id)}" data-node-kind="cell" data-search="${escapeXml(searchTokens)}"${instPathAttr}${expandAttr}>` +
       `<title>${escapeXml(titleTip)}</title>` +
       markRingSvg +
       `<text class="vsch-inst-label" x="${finalInstX.toFixed(1)}" y="-3.5" text-anchor="${finalInstAnchor}">${escapeXml(node.shortName)}</text>` +
@@ -3440,6 +4231,13 @@ export function buildStandaloneSvgDocument(laidOutGraph, { dark = false } = {}) 
       --vsch-const0-fg: #94a3b8;
       --vsch-const1-bg: #064e3b;
       --vsch-const1-fg: #34d399;
+      --vsch-hier-bg: #172554;
+      --vsch-hier-container-bg: rgba(23, 37, 84, 0.56);
+      --vsch-hier-container-bg-alt: rgba(12, 74, 110, 0.54);
+      --vsch-hier-container-stroke: #3b82f6;
+      --vsch-hier-container-stroke-alt: #38bdf8;
+      --vsch-hier-container-hdr: #1d4ed8;
+      --vsch-hier-container-hdr-alt: #0284c7;
     `
     : '';
 
@@ -3544,6 +4342,12 @@ function injectViewerStyles() {
       --vsch-bram-bg: #042f2e;
       --vsch-dsp-bg: #431407;
       --vsch-hier-bg: #172554;
+      --vsch-hier-container-bg: rgba(23, 37, 84, 0.56);
+      --vsch-hier-container-bg-alt: rgba(12, 74, 110, 0.54);
+      --vsch-hier-container-stroke: #3b82f6;
+      --vsch-hier-container-stroke-alt: #38bdf8;
+      --vsch-hier-container-hdr: #1d4ed8;
+      --vsch-hier-container-hdr-alt: #0284c7;
       --vsch-box-bg: #1e293b;
       --vsch-const0-bg: #1e293b;
       --vsch-const0-fg: #94a3b8;
@@ -4043,8 +4847,9 @@ export class VivadoSchematicViewer {
     this.selectedId = null;
     this.selectedKind = null;
 
-    // Hierarchy drill-down stack, fanin/fanout cone filter, and cell mark colors
+    // Hierarchy drill-down stack, in-place expanded submodules, fanin/fanout cone filter, and cell mark colors
     this.hierarchyStack = [];
+    this.expandedInstPaths = new Set();
     this.markedCells = new Map(); // cellName -> colorHex
     this.activeCone = null;       // { direction, rootCellName, rootNodeId, nodeIds, netIds }
     this._ctxMenuEl = null;
@@ -4181,12 +4986,20 @@ export class VivadoSchematicViewer {
       xc7Json = null,
       implPlacements = undefined,
       _preserveHierarchy = false,
+      _preserveExpanded = false,
       _targetModule = ''
     } = {}
   ) {
     const normalizedMode = mode === 'impl' ? 'impl' : (mode === 'xc7' ? 'xc7' : 'rtl');
+    const prevTopModule = this.topModule;
     this.mode = normalizedMode;
     if (topModule && !_preserveHierarchy) this.topModule = topModule;
+    if (!_preserveExpanded) {
+      const nextMod = _targetModule || topModule || this.topModule;
+      if (!prevTopModule || (nextMod && nextMod !== prevTopModule) || !_preserveHierarchy) {
+        this.expandedInstPaths.clear();
+      }
+    }
     if (rtlJson) this.cachedNetlists.rtl = rtlJson;
     if (xc7Json) this.cachedNetlists.xc7 = xc7Json;
     if (implPlacements !== undefined && implPlacements !== null) {
@@ -4226,42 +5039,53 @@ export class VivadoSchematicViewer {
       mode: normalizedMode,
       topModule: renderModuleName,
       placementsByName: normalizedMode === 'impl' ? this.implPlacements : null,
+      expandedInstPaths: this.expandedInstPaths
     });
     if (normalizedMode === 'impl' && this.implPlacements !== null && graph?.nodes) {
-      for (const node of graph.nodes) {
-        const lookupKeys = [
-          node.rawName,
-          node.name,
-          node.shortName,
-          node.displayLabel,
-          node.meta?.rawName,
-        ].filter(Boolean);
-        let p = null;
-        for (const k of lookupKeys) {
-          if (this.implPlacements[k]) {
-            p = this.implPlacements[k];
-            break;
+      const applyImplPlacements = (g) => {
+        for (const node of g.nodes || []) {
+          const lookupKeys = [
+            node.rawName,
+            node.name,
+            node.shortName,
+            node.displayLabel,
+            node.meta?.rawName,
+          ].filter(Boolean);
+          let p = null;
+          for (const k of lookupKeys) {
+            if (this.implPlacements[k]) {
+              p = this.implPlacements[k];
+              break;
+            }
+          }
+          if (p) {
+            const locStr = p.pin ? `${p.loc} (${p.pin})` : p.loc;
+            node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
+            node.stats = { ...(node.stats || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
+            if (node.kind === 'cell' && locStr) {
+              node.shortName = `${node.shortName || node.name} [${locStr}]`;
+            } else if (node.kind === 'port' && locStr) {
+              node.displayLabel = `${node.displayLabel || node.name} [${p.pin || p.loc}]`;
+            }
+          }
+          if (node.isExpandedContainer && node.innerGraph) {
+            applyImplPlacements(node.innerGraph);
           }
         }
-        if (p) {
-          const locStr = p.pin ? `${p.loc} (${p.pin})` : p.loc;
-          node.meta = { ...(node.meta || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
-          node.stats = { ...(node.stats || {}), loc: p.loc, bel: p.bel, clockRegion: p.clockRegion, pin: p.pin };
-          if (node.kind === 'cell' && locStr) {
-            node.shortName = `${node.shortName || node.name} [${locStr}]`;
-          } else if (node.kind === 'port' && locStr) {
-            node.displayLabel = `${node.displayLabel || node.name} [${p.pin || p.loc}]`;
-          }
-        }
-      }
+      };
+      applyImplPlacements(graph);
     }
 
-    // Apply any active mark colors onto graph nodes before SVG generation
+    // Apply any active mark colors onto graph nodes (including expanded inner subgraphs) before SVG generation
     if (this.markedCells.size > 0 && graph?.nodes) {
-      for (const node of graph.nodes) {
-        const c = this._getNodeMarkColor(node);
-        if (c) node.markColor = c;
-      }
+      const applyMarks = (g) => {
+        for (const node of g.nodes || []) {
+          const c = this._getNodeMarkColor(node);
+          if (c) node.markColor = c;
+          if (node.isExpandedContainer && node.innerGraph) applyMarks(node.innerGraph);
+        }
+      };
+      applyMarks(graph);
     }
 
     if (!_preserveHierarchy) {
@@ -4338,6 +5162,8 @@ export class VivadoSchematicViewer {
           <button type="button" class="vsch-btn" data-vsch-action="zoom-in" title="Zoom In">+</button>
           <button type="button" class="vsch-btn" data-vsch-action="fit" title="Fit Schematic to Screen">Fit</button>
           <button type="button" class="vsch-btn" data-vsch-action="grid" title="Toggle Sheet Grid">Grid</button>
+          <button type="button" class="vsch-btn" data-vsch-action="expand-all" title="Expand All Hierarchical Submodules In-Place">Expand All</button>
+          <button type="button" class="vsch-btn" data-vsch-action="collapse-all" title="Collapse All Expanded Submodules">Collapse All</button>
 
           <div class="vsch-sep"></div>
 
@@ -4408,6 +5234,8 @@ export class VivadoSchematicViewer {
       else if (act === 'zoom-out') this.zoomOut();
       else if (act === 'fit') this.fitToScreen();
       else if (act === 'grid') viewport.classList.toggle('no-grid');
+      else if (act === 'expand-all') this.expandAllSubmodules();
+      else if (act === 'collapse-all') this.collapseAllSubmodules();
       else if (act === 'export-svg') this.exportSvg();
       else if (act === 'export-png') this.exportPng();
     });
@@ -4504,17 +5332,18 @@ export class VivadoSchematicViewer {
     viewport.addEventListener('pointerup', finishPointer);
     viewport.addEventListener('pointercancel', finishPointer);
 
-    // Double-click hierarchical submodule cell to drill down
+    // Double-click hierarchical submodule cell or expanded container to toggle in-place expand/collapse
     viewport.addEventListener('dblclick', (ev) => {
       if (!this.currentLayout) return;
+      if (ev.target?.closest?.('.vsch-hier-toggle')) return;
       const nodeEl = ev.target?.closest?.('.vsch-node-cell');
       if (!nodeEl) return;
       const nodeId = nodeEl.getAttribute('data-node-id');
       const node = this.currentLayout.nodeById.get(nodeId);
-      if (node && this._isExpandableSubmodule(node)) {
+      if (node && (node.isExpandedContainer || this._isExpandableSubmodule(node))) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.drillIntoModule(node.type, node.shortName || node.name);
+        this.toggleExpandSubmodule(node.id);
       }
     });
 
@@ -4633,17 +5462,21 @@ export class VivadoSchematicViewer {
     if (!cellName || !this.currentLayout?.nodes?.length) return false;
     const q = String(cellName).trim().toLowerCase();
     const qClean = q.replace(/^\\/, '');
+    const visibleNodes = this.currentLayout.nodes.filter((n) => !n.isInnerPort);
     const match =
-      this.currentLayout.nodes.find((n) => {
+      visibleNodes.find((n) => {
         const raw = String(n.rawName || '').toLowerCase();
         const name = String(n.name || '').toLowerCase();
         const shortN = String(n.shortName || '').toLowerCase();
+        const instP = String(n.instPath || '').toLowerCase();
         const metaRaw = String(n.meta?.rawName || '').toLowerCase();
-        return raw === q || name === qClean || shortN === qClean || metaRaw === q;
+        return raw === q || name === qClean || shortN === qClean || instP === qClean || metaRaw === q;
       }) ||
-      this.currentLayout.nodes.find((n) =>
+      visibleNodes.find((n) =>
         String(n.name || '').toLowerCase().includes(qClean) ||
         String(n.shortName || '').toLowerCase().includes(qClean) ||
+        String(n.instPath || '').toLowerCase().includes(qClean) ||
+        String(n.cleanType || '').toLowerCase().includes(qClean) ||
         String(n.displayLabel || '').toLowerCase().includes(qClean)
       );
     if (!match) return false;
@@ -4690,6 +5523,109 @@ export class VivadoSchematicViewer {
     if (node.isExpandableSubmodule || node.meta?.isExpandableSubmodule) return true;
     const json = this._findJsonWithModule(node.type);
     return Boolean(json && node.type !== this.currentLayout?.topModule);
+  }
+
+  /**
+   * Toggles authentic Vivado in-place hierarchical expansion (`[+]` / `[-]`) for a submodule
+   * instance by node ID or hierarchical `instPath` (e.g. `'u_db_btnU'` or `'u_player/u_rx'`).
+   */
+  async toggleExpandSubmodule(nodeIdOrInstPath) {
+    if (!this.currentLayout || !nodeIdOrInstPath) return null;
+    const node =
+      this.currentLayout.nodeById.get(nodeIdOrInstPath) ||
+      this.currentLayout.nodes.find((n) => n.instPath === nodeIdOrInstPath);
+
+    if (node && !node.isExpandedContainer && !this._isExpandableSubmodule(node)) {
+      return null;
+    }
+
+    const instPath = node?.instPath || node?.shortName || node?.name || String(nodeIdOrInstPath);
+    if (!instPath) return null;
+
+    if (this.expandedInstPaths.has(instPath)) {
+      this.expandedInstPaths.delete(instPath);
+      const prefix = `${instPath}/`;
+      for (const p of [...this.expandedInstPaths]) {
+        if (p.startsWith(prefix)) this.expandedInstPaths.delete(p);
+      }
+    } else {
+      this.expandedInstPaths.add(instPath);
+    }
+
+    const activeMod = this.currentLayout.topModule || this.topModule;
+    const sourceJson = this._findJsonWithModule(activeMod) || this._getActiveNetlistJson();
+    if (!sourceJson) return null;
+
+    return this.renderNetlist(sourceJson, {
+      mode: this.mode,
+      implPlacements: this.implPlacements,
+      _preserveHierarchy: true,
+      _preserveExpanded: true,
+      _targetModule: activeMod
+    });
+  }
+
+  /**
+   * Recursively expands all hierarchical submodules in-place (bounded to 4 nesting levels / 32 instances).
+   */
+  async expandAllSubmodules() {
+    if (!this.currentLayout) return null;
+    const activeMod = this.currentLayout.topModule || this.topModule;
+    const sourceJson = this._findJsonWithModule(activeMod) || this._getActiveNetlistJson();
+    if (!sourceJson) return null;
+
+    const MAX_EXPANDED = 32;
+    const MAX_DEPTH = 4;
+    for (let depth = 0; depth < MAX_DEPTH && this.expandedInstPaths.size < MAX_EXPANDED; depth++) {
+      const probe = buildSchematicGraph(sourceJson, {
+        mode: this.mode,
+        topModule: activeMod,
+        expandedInstPaths: this.expandedInstPaths
+      });
+      const discovered = [];
+      const walk = (g) => {
+        for (const n of g.nodes || []) {
+          if (n.isExpandedContainer && n.innerGraph) {
+            walk(n.innerGraph);
+          } else if (n.isExpandableSubmodule && n.instPath && !this.expandedInstPaths.has(n.instPath)) {
+            discovered.push(n.instPath);
+          }
+        }
+      };
+      walk(probe);
+      if (discovered.length === 0) break;
+      for (const p of discovered) {
+        if (this.expandedInstPaths.size >= MAX_EXPANDED) break;
+        this.expandedInstPaths.add(p);
+      }
+    }
+
+    return this.renderNetlist(sourceJson, {
+      mode: this.mode,
+      implPlacements: this.implPlacements,
+      _preserveHierarchy: true,
+      _preserveExpanded: true,
+      _targetModule: activeMod
+    });
+  }
+
+  /**
+   * Collapses all in-place expanded submodules back into compact Vivado hierarchical blocks.
+   */
+  async collapseAllSubmodules() {
+    if (!this.currentLayout) return null;
+    this.expandedInstPaths.clear();
+    const activeMod = this.currentLayout.topModule || this.topModule;
+    const sourceJson = this._findJsonWithModule(activeMod) || this._getActiveNetlistJson();
+    if (!sourceJson) return null;
+
+    return this.renderNetlist(sourceJson, {
+      mode: this.mode,
+      implPlacements: this.implPlacements,
+      _preserveHierarchy: true,
+      _preserveExpanded: true,
+      _targetModule: activeMod
+    });
   }
 
   async drillIntoModule(moduleName, instanceName = '') {
@@ -4739,14 +5675,17 @@ export class VivadoSchematicViewer {
 
     const crumbs = this.hierarchyStack.map((item, idx) => {
       const isLast = idx === this.hierarchyStack.length - 1;
+      const parsedMod = parseYosysModuleType(item.moduleName);
+      const cleanMod = parsedMod.baseName;
       const label = idx === 0
-        ? item.moduleName
-        : (item.instanceName && item.instanceName !== item.moduleName
-          ? `${item.instanceName} (${item.moduleName})`
-          : item.moduleName);
+        ? cleanMod
+        : (item.instanceName && item.instanceName !== item.moduleName && item.instanceName !== cleanMod
+          ? `${item.instanceName} (${cleanMod})`
+          : cleanMod);
+      const crumbTitle = parsedMod.paramsSummary ? `${cleanMod} — ${parsedMod.paramsSummary}` : cleanMod;
       const sep = idx > 0 ? '<span class="vsch-bc-sep">&rsaquo;</span>' : '';
       return (
-        `${sep}<button type="button" class="vsch-bc-item${isLast ? ' is-current' : ''}" data-bc-idx="${idx}" ${isLast ? 'disabled' : ''}>` +
+        `${sep}<button type="button" class="vsch-bc-item${isLast ? ' is-current' : ''}" data-bc-idx="${idx}" title="${escapeXml(crumbTitle)}" ${isLast ? 'disabled' : ''}>` +
           `${escapeXml(label)}` +
         `</button>`
       );
@@ -5005,9 +5944,11 @@ export class VivadoSchematicViewer {
     menu.className = 'vsch-ctx-menu';
     menu.setAttribute('role', 'menu');
 
+    const cleanNodeType = node.cleanType || parseYosysModuleType(node.type).baseName;
     const header = document.createElement('div');
     header.className = 'vsch-ctx-header';
-    header.textContent = `${node.shortName || node.name} (${node.type})`;
+    header.textContent = `${node.shortName || node.name} (${cleanNodeType})`;
+    if (node.paramsSummary) header.title = `${cleanNodeType} — ${node.paramsSummary}`;
     menu.appendChild(header);
 
     const addItem = ({ label, hint = '', swatch = '', disabled = false, onClick }) => {
@@ -5066,11 +6007,28 @@ export class VivadoSchematicViewer {
       });
     }
 
-    if (this._isExpandableSubmodule(node)) {
+    if (node.isExpandedContainer) {
       hasTopSection = true;
       addItem({
-        label: 'Expand Submodule',
-        hint: node.type,
+        label: 'Collapse Submodule (-)',
+        hint: cleanNodeType,
+        onClick: () => this.toggleExpandSubmodule(node.id)
+      });
+      addItem({
+        label: 'Open in Isolated Sheet (Drill Down)',
+        hint: cleanNodeType,
+        onClick: () => this.drillIntoModule(node.type, node.shortName || node.name)
+      });
+    } else if (this._isExpandableSubmodule(node)) {
+      hasTopSection = true;
+      addItem({
+        label: 'Expand Submodule In-Place (+)',
+        hint: cleanNodeType,
+        onClick: () => this.toggleExpandSubmodule(node.id)
+      });
+      addItem({
+        label: 'Open in Isolated Sheet (Drill Down)',
+        hint: cleanNodeType,
         onClick: () => this.drillIntoModule(node.type, node.shortName || node.name)
       });
     }
@@ -5143,6 +6101,15 @@ export class VivadoSchematicViewer {
   _handleCanvasClick(targetEl) {
     if (!this.currentLayout || !targetEl) return;
 
+    const toggleEl = targetEl.closest?.('.vsch-hier-toggle');
+    if (toggleEl) {
+      const toggleId = toggleEl.getAttribute('data-hier-toggle-id');
+      if (toggleId) {
+        this.toggleExpandSubmodule(toggleId);
+      }
+      return;
+    }
+
     const nodeEl = targetEl.closest?.('.vsch-node');
     if (nodeEl) {
       const nodeId = nodeEl.getAttribute('data-node-id');
@@ -5211,11 +6178,15 @@ export class VivadoSchematicViewer {
         pin: node.meta?.pin || node.stats?.pin || null,
         estimatedDelayNs: node.stats?.estimatedDelayNs ?? null
       };
+      const cleanNodeType = node.cleanType || parseYosysModuleType(node.type).baseName;
       const richMeta = {
         kind,
         cellName: node.rawName || node.name,
         shortName: node.shortName,
+        instPath: node.instPath || node.shortName || node.name,
         type: node.type,
+        cleanType: cleanNodeType,
+        paramsSummary: node.paramsSummary || '',
         mode: this.mode,
         pins: pinsList,
         initHex: node.lutInfo?.initLiteral || null,
@@ -5227,6 +6198,7 @@ export class VivadoSchematicViewer {
         clockRegion: statsObj.clockRegion,
         pin: statsObj.pin,
         isExpandableSubmodule: Boolean(node.isExpandableSubmodule),
+        isExpandedContainer: Boolean(node.isExpandedContainer),
         stats: statsObj
       };
       this.onSelectObject({
@@ -5234,7 +6206,10 @@ export class VivadoSchematicViewer {
         name: node.name,
         rawName: node.rawName || node.name,
         shortName: node.shortName,
-        type: node.type,
+        instPath: node.instPath || node.shortName || node.name,
+        type: cleanNodeType,
+        rawType: node.type,
+        paramsSummary: node.paramsSummary || '',
         mode: this.mode,
         srcFile: node.srcFile || null,
         srcLine: node.srcLine || null,
@@ -5395,15 +6370,16 @@ export class VivadoSchematicViewer {
     const matchedNetIds = new Set();
 
     for (const node of this.currentLayout.nodes) {
-      if (node.kind === 'const') continue;
-      const hay = `${node.name} ${node.shortName} ${node.type}`.toLowerCase();
+      if (node.kind === 'const' || node.isInnerPort) continue;
+      const cleanType = node.cleanType || parseYosysModuleType(node.type).baseName;
+      const hay = `${node.name} ${node.shortName} ${node.instPath || ''} ${cleanType} ${node.paramsSummary || ''} ${node.type}`.toLowerCase();
       if (hay.includes(needle)) {
         matchedNodeIds.add(node.id);
         this.searchMatches.push({
           kind: node.kind,
           id: node.id,
-          label: node.kind === 'port' ? node.displayLabel : `${node.shortName} (${node.type})`,
-          badge: node.kind === 'port' ? 'PORT' : node.type
+          label: node.kind === 'port' ? node.displayLabel : `${node.shortName} (${cleanType})`,
+          badge: node.kind === 'port' ? 'PORT' : cleanType
         });
       }
     }
