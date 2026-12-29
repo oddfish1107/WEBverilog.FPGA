@@ -263,16 +263,21 @@ async function serveSafeStaticFile(req, res, allowedRoot, relativeSubPath) {
 
   const mimeType = getMimeType(finalPath);
   const ext = path.extname(finalPath).toLowerCase();
+  const isIndexHtml = path.basename(finalPath).toLowerCase() === 'index.html' && finalPath.startsWith(PUBLIC_ROOT);
   const cacheControl = (ext === '.wasm' || ext === '.tar')
     ? 'public, max-age=3600'
-    : 'no-cache';
+    : 'no-store, no-cache, must-revalidate, max-age=0';
 
-  res.writeHead(200, {
+  const headers = {
     ...COMMON_SECURITY_HEADERS,
     'Content-Type': mimeType,
     'Content-Length': stat.size,
     'Cache-Control': cacheControl
-  });
+  };
+  if (isIndexHtml) {
+    headers['Clear-Site-Data'] = '"cache"';
+  }
+  res.writeHead(200, headers);
 
   if (req.method === 'HEAD') {
     res.end();
@@ -1079,6 +1084,108 @@ function buildHttpAndWsServer({ quiet = false } = {}) {
           uptimeSec: Math.round(process.uptime())
         });
         return;
+      }
+
+      if (decodedPathname === '/api/translate' && method === 'GET') {
+        const searchParams = new URLSearchParams(qIndex >= 0 ? rawUrl.slice(qIndex + 1) : '');
+        const q = String(searchParams.get('q') || '').trim();
+        const sl = String(searchParams.get('sl') || 'en').trim() || 'en';
+        const tl = String(searchParams.get('tl') || 'vi').trim() || 'vi';
+        if (!q) {
+          sendJson(res, 200, { ok: true, translatedText: '', provider: 'google-gtx' });
+          return;
+        }
+        try {
+          const gUrl =
+            `https://translate.googleapis.com/translate_a/single?client=gtx` +
+            `&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}` +
+            `&dt=t&q=${encodeURIComponent(q)}`;
+          const gResp = await fetch(gUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36',
+              Accept: 'application/json'
+            }
+          });
+          if (!gResp.ok) {
+            sendJson(res, 502, { ok: false, error: `Upstream HTTP ${gResp.status}` });
+            return;
+          }
+          const gData = await gResp.json();
+          let out = '';
+          if (Array.isArray(gData) && Array.isArray(gData[0])) {
+            for (const seg of gData[0]) {
+              if (Array.isArray(seg) && typeof seg[0] === 'string') out += seg[0];
+            }
+          }
+          out = out.trim();
+          if (out) {
+            sendJson(res, 200, { ok: true, translatedText: out, provider: 'google-gtx' });
+            return;
+          }
+          sendJson(res, 502, { ok: false, error: 'Empty translation' });
+          return;
+        } catch (err) {
+          sendJson(res, 502, { ok: false, error: String(err?.message || err) });
+          return;
+        }
+      }
+
+      if (decodedPathname === '/api/tts' && method === 'GET') {
+        const searchParams = new URLSearchParams(qIndex >= 0 ? rawUrl.slice(qIndex + 1) : '');
+        const q = String(searchParams.get('q') || searchParams.get('text') || '').trim();
+        const rawTl = String(searchParams.get('tl') || searchParams.get('lang') || 'vi').trim().toLowerCase();
+        const tl = rawTl.startsWith('en') ? 'en' : 'vi';
+        if (!q) {
+          sendJson(res, 400, { ok: false, error: 'Missing text' });
+          return;
+        }
+        try {
+          const sentences = q.replace(/\s+/g, ' ').split(/(?<=[.!?…;:,])\s+/);
+          const chunks = [];
+          let cur = '';
+          for (const part of sentences) {
+            if (!part) continue;
+            const cand = cur ? `${cur} ${part}` : part;
+            if (cand.length <= 175) {
+              cur = cand;
+            } else {
+              if (cur) chunks.push(cur);
+              cur = part.slice(0, 175);
+            }
+          }
+          if (cur) chunks.push(cur);
+
+          const buffers = [];
+          for (const chunk of chunks) {
+            const ttsUrl =
+              `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8` +
+              `&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunk)}`;
+            const tResp = await fetch(ttsUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36',
+                Referer: 'https://translate.google.com/'
+              }
+            });
+            if (!tResp.ok) {
+              sendJson(res, 502, { ok: false, error: `TTS upstream HTTP ${tResp.status}` });
+              return;
+            }
+            const ab = await tResp.arrayBuffer();
+            if (ab && ab.byteLength > 0) buffers.push(Buffer.from(ab));
+          }
+          const merged = Buffer.concat(buffers);
+          res.writeHead(200, {
+            ...COMMON_SECURITY_HEADERS,
+            'Content-Type': 'audio/mpeg',
+            'Cache-Control': 'public, max-age=3600',
+            'Content-Length': merged.length
+          });
+          res.end(merged);
+          return;
+        } catch (err) {
+          sendJson(res, 502, { ok: false, error: String(err?.message || err) });
+          return;
+        }
       }
 
       if (decodedPathname === '/api/lint' && method === 'POST') {
