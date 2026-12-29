@@ -1984,7 +1984,6 @@ await test('25. Real VoiceBridge 2026 (14 Verbatim FPGA Files, 21-Wire Preset, 0
   assert.equal(overlaps15, 0, `Expected 0 collinear wire overlaps across all 21 ducduy_voicebridge_v1 wires, found ${overlaps15}`);
   studio15.destroy();
 
-<<<<<<< HEAD
   // 25d. Vivado-free openXC7 physical .bit generation on ALL 3 Example Projects + structural/bitread verification
   const bins = getBundledBinaries();
   if (isOpenXC7Ready()) {
