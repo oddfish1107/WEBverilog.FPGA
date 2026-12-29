@@ -200,10 +200,33 @@ const PHRASE_PAIRS = [
   ['testing audio system', 'Đang kiểm tra hệ thống âm thanh'],
   ['testing one two three', 'Kiểm tra một hai ba'],
   ['hello from basys 3', 'Xin chào từ bo mạch Basys 3'],
-  ['fpga audio translation ready', 'Hệ thống dịch âm thanh FPGA sẵn sàng'],
-  ['speech translation complete', 'Đã dịch giọng nói xong'],
+  ['fpga audio translation ready', 'Hệ thống dịch âm thanh FPGA đã sẵn sàng'],
+  ['speech translation complete', 'Đã dịch giọng nói hoàn tất'],
   ['turn on the light', 'Hãy bật đèn lên'],
   ['turn off the light', 'Hãy tắt đèn đi'],
+  ['how are you doing', 'Dạo này bạn thế nào?'],
+  ['how are you doing today', 'Hôm nay bạn khỏe không?'],
+  ['how is it going', 'Mọi việc thế nào rồi?'],
+  ['nice to meet you too', 'Tôi cũng rất vui được gặp bạn'],
+  ['pleased to meet you', 'Rất hân hạnh được gặp bạn'],
+  ['have a nice day', 'Chúc bạn một ngày tốt lành'],
+  ['have a great day', 'Chúc bạn một ngày tuyệt vời'],
+  ['see you tomorrow', 'Hẹn gặp lại bạn ngày mai'],
+  ['take care', 'Giữ gìn sức khỏe nhé'],
+  ['good luck', 'Chúc may mắn nhé'],
+  ['congratulations', 'Xin chúc mừng bạn'],
+  ['can you repeat that', 'Bạn có thể nhắc lại được không?'],
+  ['could you speak slower please', 'Bạn làm ơn nói chậm hơn một chút được không?'],
+  ['what does this mean', 'Cái này có nghĩa là gì?'],
+  ['i understand', 'Tôi hiểu rồi'],
+  ['i see', 'À, tôi hiểu rồi'],
+  ['no problem', 'Không sao đâu'],
+  ['of course', 'Tất nhiên rồi'],
+  ['just a moment', 'Vui lòng đợi một chút'],
+  ['wait a minute', 'Đợi một lát nhé'],
+  ['let me check', 'Để tôi kiểm tra nhé'],
+  ['everything is working well', 'Mọi thứ đang hoạt động rất tốt'],
+  ['the sound is very clear', 'Âm thanh nghe rất rõ và tự nhiên'],
 ];
 
 const EN_TO_VI_WORDS = {
@@ -341,8 +364,34 @@ export function translateOfflineFallback(text, sourceLang = 'en', targetLang = '
 }
 
 /* ==========================================================================
- * 3. Online CORS-Friendly Translation (MyMemory -> Google gtx -> Offline)
+ * 3. Online & Hybrid Natural Translation (Backend GTX -> Google GTX -> MyMemory -> Offline)
  * ========================================================================== */
+
+function decodeHtmlEntities(input) {
+  const raw = String(input ?? '');
+  if (!raw.includes('&')) return raw;
+  return raw
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function polishNaturalVietnameseText(text) {
+  let out = decodeHtmlEntities(text).replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  // Fix stiff literal copula artifacts ("Tôi là khỏe" -> "Tôi khỏe", "Bạn là khỏe" -> "Bạn khỏe")
+  out = out
+    .replace(/\b(tôi|bạn|anh ấy|cô ấy|chúng tôi|họ)\s+là\s+(khỏe|đói|khát|vui|buồn|mệt|sẵn sàng|tốt|ổn)\b/gi, '$1 $2')
+    .replace(/\s+([,.!?;:])/g, '$1');
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
 
 async function fetchJsonWithTimeout(url, timeoutMs = 3500) {
   if (typeof fetch !== 'function') return null;
@@ -363,10 +412,21 @@ async function fetchJsonWithTimeout(url, timeoutMs = 3500) {
   }
 }
 
+function extractGoogleGtxText(gData) {
+  if (!Array.isArray(gData) || !Array.isArray(gData[0])) return '';
+  let out = '';
+  for (const seg of gData[0]) {
+    if (Array.isArray(seg) && typeof seg[0] === 'string') {
+      out += seg[0];
+    }
+  }
+  return out.trim();
+}
+
 /**
- * Translates text between English and Vietnamese.
- * Tries online translation first (unless `allowOnline: false`), then falls back
- * immediately to the built-in offline EN <-> VI dictionary so it never fails.
+ * Translates text between English and Vietnamese with natural phrasing.
+ * Tries local `/api/translate` (Google Neural GTX), direct browser Google GTX,
+ * cleaned MyMemory, then built-in offline EN <-> VI dictionary so it never fails.
  *
  * @param {string} text
  * @param {{ sourceLang?: 'en'|'vi', targetLang?: 'vi'|'en', allowOnline?: boolean, timeoutMs?: number }} [options]
@@ -375,7 +435,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 3500) {
  *   translatedText: string,
  *   lcdAscii: string,
  *   lcdLines: [string, string],
- *   provider: 'mymemory'|'google-gtx'|'offline-dict',
+ *   provider: 'google-gtx'|'mymemory'|'offline-dict',
  *   sourceLang: 'en'|'vi',
  *   targetLang: 'vi'|'en',
  *   dir: 'en-vi'|'vi-en'
@@ -406,25 +466,59 @@ export async function translateText(text, options = {}) {
   let provider = 'offline-dict';
 
   if (allowOnline) {
-    // Provider 1: MyMemory public CORS-enabled API (zero browser CORS errors)
-    const mUrl =
-      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sourceText)}` +
-      `&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
-    const mData = await fetchJsonWithTimeout(mUrl, timeoutMs);
-    const candidate = mData?.responseData?.translatedText;
-    if (
-      typeof candidate === 'string' &&
-      candidate.trim() &&
-      !/MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE/i.test(candidate)
-    ) {
-      translatedText = candidate.trim();
-      provider = 'mymemory';
+    // Provider 1a: Same-origin backend `/api/translate` (zero-CORS Google Neural GTX)
+    if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
+      const apiUrl =
+        `/api/translate?sl=${encodeURIComponent(sourceLang)}` +
+        `&tl=${encodeURIComponent(targetLang)}` +
+        `&q=${encodeURIComponent(sourceText)}`;
+      const apiData = await fetchJsonWithTimeout(apiUrl, Math.min(2500, timeoutMs));
+      if (apiData?.ok && typeof apiData.translatedText === 'string' && apiData.translatedText.trim()) {
+        translatedText = apiData.translatedText.trim();
+        provider = 'google-gtx';
+      }
+    }
+
+    // Provider 1b: Direct browser Google Neural GTX endpoint (works on GitHub Pages & Chrome)
+    if (!translatedText) {
+      const gUrl =
+        `https://translate.googleapis.com/translate_a/single?client=gtx` +
+        `&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}` +
+        `&dt=t&q=${encodeURIComponent(sourceText)}`;
+      const gData = await fetchJsonWithTimeout(gUrl, Math.min(2800, timeoutMs));
+      const gCandidate = extractGoogleGtxText(gData);
+      if (gCandidate) {
+        translatedText = gCandidate;
+        provider = 'google-gtx';
+      }
+    }
+
+    // Provider 2: MyMemory public CORS-enabled API (with HTML entity decoding & quality guard)
+    if (!translatedText) {
+      const mUrl =
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sourceText)}` +
+        `&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
+      const mData = await fetchJsonWithTimeout(mUrl, timeoutMs);
+      const candidate = decodeHtmlEntities(mData?.responseData?.translatedText || '').trim();
+      if (
+        candidate &&
+        !/MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE|PLEASE SELECT TWO/i.test(candidate)
+      ) {
+        translatedText = candidate;
+        provider = 'mymemory';
+      }
     }
   }
 
   if (!translatedText) {
     translatedText = translateOfflineFallback(sourceText, sourceLang, targetLang);
     provider = 'offline-dict';
+  }
+
+  if (targetLang === 'vi' && provider !== 'offline-dict') {
+    translatedText = polishNaturalVietnameseText(translatedText);
+  } else {
+    translatedText = decodeHtmlEntities(translatedText).trim();
   }
 
   const lcdAscii = stripVietnameseAccents(translatedText);
@@ -488,6 +582,95 @@ export const QUICK_VOICEBRIDGE_PHRASES = [
   { label: 'Xin chào, tôi cần giúp đỡ', text: 'Xin chào, tôi cần giúp đỡ', dir: 'vi-en' },
 ];
 
+/**
+ * Splits text into natural breath/clause chunks (<= maxLen chars) so Neural TTS
+ * speaks long Vietnamese sentences smoothly with natural prosody & pauses.
+ */
+export function splitTtsNaturalChunks(text, maxLen = 175) {
+  const clean = decodeHtmlEntities(String(text ?? '')).replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+
+  const chunks = [];
+  const sentences = clean.split(/(?<=[.!?…;:])\s+/);
+  let cur = '';
+
+  const pushClausePieces = (piece) => {
+    const clauses = piece.split(/(?<=[,–—])\s+/);
+    for (const cl of clauses) {
+      if (!cl) continue;
+      const cand = cur ? `${cur} ${cl}` : cl;
+      if (cand.length <= maxLen) {
+        cur = cand;
+      } else {
+        if (cur) {
+          chunks.push(cur);
+          cur = '';
+        }
+        if (cl.length <= maxLen) {
+          cur = cl;
+        } else {
+          const words = cl.split(' ');
+          for (const w of words) {
+            const wc = cur ? `${cur} ${w}` : w;
+            if (wc.length <= maxLen) {
+              cur = wc;
+            } else {
+              if (cur) chunks.push(cur);
+              cur = w.slice(0, maxLen);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  for (const s of sentences) {
+    if (!s) continue;
+    const cand = cur ? `${cur} ${s}` : s;
+    if (cand.length <= maxLen) {
+      cur = cand;
+    } else {
+      if (cur) {
+        chunks.push(cur);
+        cur = '';
+      }
+      pushClausePieces(s);
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+/**
+ * Scores a browser `SpeechSynthesisVoice` for naturalness in `targetLang` ('vi' | 'en').
+ * Returns `-1` if the voice does NOT match `targetLang` (preventing English SAPI5
+ * voices like Microsoft David from reading Vietnamese text with a robotic English accent).
+ */
+function scoreBrowserVoice(voice, targetLang = 'vi') {
+  if (!voice) return -1;
+  const lang = String(voice.lang || '').toLowerCase().replace(/_/g, '-');
+  const name = String(voice.name || '').toLowerCase();
+  const wantPrefix = targetLang === 'vi' ? 'vi' : 'en';
+  const matchesLang =
+    lang === (targetLang === 'vi' ? 'vi-vn' : 'en-us') ||
+    lang.startsWith(`${wantPrefix}-`) ||
+    lang === wantPrefix ||
+    (targetLang === 'vi' && (name.includes('vietnam') || name.includes('tiếng việt') || name.includes('hoaimy') || name.includes('namminh')));
+
+  if (!matchesLang) return -1;
+
+  let score = 20;
+  if (lang === (targetLang === 'vi' ? 'vi-vn' : 'en-us')) score += 10;
+  // Prefer neural / online natural voices (Microsoft HoaiMy/NamMinh Online Natural, Google Tiếng Việt)
+  if (/natural|neural|online|wavenet/i.test(name)) score += 90;
+  if (/hoaimy|namminh/i.test(name)) score += 50;
+  if (/google/i.test(name)) score += 65;
+  if (/aria|jenny|guy|sonia|samantha/i.test(name)) score += 45;
+  if (voice.localService === false) score += 25;
+  return score;
+}
+
 export class VoiceBridgeSpeechController {
   constructor({ onInterim, onFinal, onStateChange, onError } = {}) {
     this._onInterim = typeof onInterim === 'function' ? onInterim : null;
@@ -497,6 +680,27 @@ export class VoiceBridgeSpeechController {
     this._rec = null;
     this._listening = false;
     this._lang = 'en-US';
+    this._speakSeq = 0;
+    this._activeAudioEl = null;
+    this._activeBufferSrc = null;
+    this._ttsAudioCtx = null;
+
+    if (typeof window !== 'undefined') {
+      if (window.speechSynthesis) {
+        try {
+          window.speechSynthesis.getVoices?.();
+        } catch {
+          // Warm up voice list asynchronously
+        }
+      }
+      const unlockOnce = () => {
+        this.unlockAudio();
+        window.removeEventListener('pointerdown', unlockOnce, true);
+        window.removeEventListener('keydown', unlockOnce, true);
+      };
+      window.addEventListener('pointerdown', unlockOnce, true);
+      window.addEventListener('keydown', unlockOnce, true);
+    }
   }
 
   static isRecognitionSupported() {
@@ -505,11 +709,33 @@ export class VoiceBridgeSpeechController {
   }
 
   static isTtsSupported() {
-    return typeof window !== 'undefined' && Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      typeof window.Audio === 'function' ||
+      window.AudioContext ||
+      window.webkitAudioContext ||
+      (window.speechSynthesis && window.SpeechSynthesisUtterance)
+    );
   }
 
   get listening() {
     return this._listening;
+  }
+
+  unlockAudio() {
+    const ctx = this._ensureTtsAudioCtx();
+    if (ctx && ctx.state === 'suspended') {
+      try {
+        ctx.resume?.().catch(() => {});
+        const silent = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        // Ignore autoplay pre-warm error
+      }
+    }
   }
 
   startListening(lang = 'en-US') {
@@ -517,6 +743,7 @@ export class VoiceBridgeSpeechController {
       this._onError?.('Browser does not support Web Speech Recognition (use Chrome/Edge or type text below).');
       return false;
     }
+    this.unlockAudio();
     this.stopListening();
     const RecCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = new RecCtor();
@@ -593,33 +820,284 @@ export class VoiceBridgeSpeechController {
     }
   }
 
-  /**
-   * Speaks translated text through browser Web Speech Synthesis (`vi-VN` / `en-US`).
-   * Caller must check hardware Speaker/MAX98357A gating before calling!
-   *
-   * @param {string} text
-   * @param {'vi'|'en'} [targetLang='vi']
-   * @param {{ volume?: number, rate?: number }} [opts]
-   * @returns {boolean}
-   */
-  speak(text, targetLang = 'vi', { volume = 0.85, rate = 1.0 } = {}) {
-    if (!VoiceBridgeSpeechController.isTtsSupported()) return false;
-    const clean = String(text ?? '').trim();
-    if (!clean) return false;
+  stopSpeaking() {
+    this._speakSeq += 1;
+    if (this._activeBufferSrc) {
+      try {
+        this._activeBufferSrc.onended = null;
+        this._activeBufferSrc.stop();
+        this._activeBufferSrc.disconnect();
+      } catch {
+        // Ignore
+      }
+      this._activeBufferSrc = null;
+    }
+    if (this._activeAudioEl) {
+      try {
+        this._activeAudioEl.onended = null;
+        this._activeAudioEl.onerror = null;
+        this._activeAudioEl.pause();
+        this._activeAudioEl.removeAttribute('src');
+      } catch {
+        // Ignore
+      }
+      this._activeAudioEl = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  _pickBestBrowserVoice(targetLang = 'vi') {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return { voice: null, score: -1 };
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    let bestVoice = null;
+    let bestScore = -1;
+    for (const v of voices) {
+      const sc = scoreBrowserVoice(v, targetLang);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestVoice = v;
+      }
+    }
+    return { voice: bestVoice, score: bestScore };
+  }
+
+  _ensureTtsAudioCtx() {
+    if (typeof window === 'undefined') return null;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    if (!this._ttsAudioCtx || this._ttsAudioCtx.state === 'closed') {
+      this._ttsAudioCtx = new Ctor();
+    }
+    if (this._ttsAudioCtx.state === 'suspended') {
+      this._ttsAudioCtx.resume?.().catch(() => {});
+    }
+    return this._ttsAudioCtx;
+  }
+
+  async _tryPlayBackendNeuralTts(cleanText, targetLang, vol, playbackRate, seq, callbacks) {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
+    if (!window.location || !/^https?:$/i.test(window.location.protocol)) return false;
+
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+    try {
+      const url = `/api/tts?tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(cleanText)}`;
+      const res = await fetch(url, { method: 'GET', signal: ctrl?.signal });
+      if (!res.ok || seq !== this._speakSeq) return false;
+      const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('audio')) return false;
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 256 || seq !== this._speakSeq) return false;
+
+      const ctx = this._ensureTtsAudioCtx();
+      if (ctx) {
+        if (ctx.state === 'suspended') {
+          await Promise.race([
+            Promise.resolve(ctx.resume?.()).catch(() => {}),
+            new Promise((r) => setTimeout(r, 350)),
+          ]);
+        }
+        const audioBuffer = await ctx.decodeAudioData(buf.slice(0));
+        if (seq !== this._speakSeq) return true;
+        const pcm = audioBuffer.getChannelData(0);
+        const durationMs = Math.round((audioBuffer.duration / playbackRate) * 1000);
+        callbacks.onStart?.(durationMs);
+        callbacks.onPcmDecoded?.(new Float32Array(pcm), audioBuffer.sampleRate, durationMs);
+
+        if (ctx.state === 'running') {
+          const gain = ctx.createGain();
+          gain.gain.value = vol;
+          gain.connect(ctx.destination);
+
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuffer;
+          src.playbackRate.value = playbackRate;
+          src.connect(gain);
+          this._activeBufferSrc = src;
+
+          await new Promise((resolve) => {
+            src.onended = () => {
+              if (this._activeBufferSrc === src) this._activeBufferSrc = null;
+              try {
+                src.disconnect();
+                gain.disconnect();
+              } catch {
+                // Ignore
+              }
+              resolve();
+            };
+            src.start(0);
+          });
+          if (seq === this._speakSeq) callbacks.onEnd?.();
+          return true;
+        }
+      }
+
+      // Fallback if AudioContext remained suspended: play fetched MP3 bytes via Blob HTMLAudioElement
+      if (typeof window.Audio === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' }));
+        const playedBlob = await new Promise((resolve) => {
+          try {
+            const audio = new window.Audio();
+            audio.volume = vol;
+            audio.playbackRate = playbackRate;
+            audio.src = blobUrl;
+            this._activeAudioEl = audio;
+            const cleanup = () => {
+              if (this._activeAudioEl === audio) this._activeAudioEl = null;
+              try {
+                URL.revokeObjectURL(blobUrl);
+              } catch {
+                // Ignore
+              }
+            };
+            audio.onended = () => {
+              cleanup();
+              resolve(true);
+            };
+            audio.onerror = () => {
+              cleanup();
+              resolve(false);
+            };
+            const p = audio.play();
+            if (p && typeof p.catch === 'function') {
+              p.catch(() => {
+                cleanup();
+                resolve(false);
+              });
+            }
+          } catch {
+            try {
+              URL.revokeObjectURL(blobUrl);
+            } catch {
+              // Ignore
+            }
+            resolve(false);
+          }
+        });
+        if (playedBlob) {
+          if (seq === this._speakSeq) callbacks.onEnd?.();
+          return true;
+        }
+      }
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return false;
+  }
+
+  async _tryPlayClientNeuralTtsChunks(chunks, targetLang, vol, playbackRate, seq, callbacks) {
+    if (typeof window === 'undefined' || typeof window.Audio !== 'function') return false;
+    if (!chunks.length) return false;
+
+    // Ensure document omits Referer header on HTMLMediaElement requests (required on static GitHub Pages)
+    if (typeof document !== 'undefined' && document.head) {
+      let refMeta = document.head.querySelector('meta[name="referrer"]');
+      if (!refMeta) {
+        refMeta = document.createElement('meta');
+        refMeta.name = 'referrer';
+        document.head.appendChild(refMeta);
+      }
+      if (refMeta.content !== 'no-referrer') {
+        refMeta.content = 'no-referrer';
+      }
+    }
+
+    const tl = targetLang === 'vi' ? 'vi' : 'en';
+    const estTotalMs = Math.max(900, Math.round(chunks.join(' ').length * 72));
+    let started = false;
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      if (seq !== this._speakSeq) return true;
+      const chunk = chunks[idx];
+      const url =
+        `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8` +
+        `&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunk)}`;
+
+      const ok = await new Promise((resolve) => {
+        try {
+          const audio = new window.Audio();
+          audio.referrerPolicy = 'no-referrer';
+          audio.preload = 'auto';
+          audio.volume = vol;
+          audio.playbackRate = playbackRate;
+          audio.src = url;
+          this._activeAudioEl = audio;
+
+          audio.onloadedmetadata = () => {
+            if (!started && seq === this._speakSeq) {
+              started = true;
+              const durMs = Number.isFinite(audio.duration) && audio.duration > 0
+                ? Math.round((audio.duration * chunks.length * 1000) / playbackRate)
+                : estTotalMs;
+              callbacks.onStart?.(durMs);
+            }
+          };
+          audio.onended = () => {
+            if (this._activeAudioEl === audio) this._activeAudioEl = null;
+            resolve(true);
+          };
+          audio.onerror = () => {
+            if (this._activeAudioEl === audio) this._activeAudioEl = null;
+            resolve(false);
+          };
+          const playPromise = audio.play();
+          if (playPromise && typeof playPromise.then === 'function') {
+            playPromise
+              .then(() => {
+                if (!started && seq === this._speakSeq) {
+                  started = true;
+                  callbacks.onStart?.(estTotalMs);
+                }
+              })
+              .catch(() => {
+                if (this._activeAudioEl === audio) this._activeAudioEl = null;
+                resolve(false);
+              });
+          }
+        } catch {
+          resolve(false);
+        }
+      });
+
+      if (!ok) return false;
+    }
+
+    if (seq === this._speakSeq) callbacks.onEnd?.();
+    return true;
+  }
+
+  _speakWithBrowserSynthesis(cleanText, targetLang, voice, vol, rate, seq, callbacks) {
+    if (typeof window === 'undefined' || !window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      return false;
+    }
     try {
       const synth = window.speechSynthesis;
       synth.cancel();
-      const utter = new window.SpeechSynthesisUtterance(clean);
-      const bcp = targetLang === 'vi' ? 'vi-VN' : 'en-US';
-      utter.lang = bcp;
-      utter.volume = Math.max(0, Math.min(1, Number(volume) || 0.85));
-      utter.rate = Math.max(0.6, Math.min(1.5, Number(rate) || 1.0));
-      const voices = synth.getVoices?.() || [];
-      const exact = voices.find((v) => String(v.lang || '').toLowerCase() === bcp.toLowerCase());
-      const prefix = voices.find((v) => String(v.lang || '').toLowerCase().startsWith(targetLang));
-      if (exact || prefix) {
-        utter.voice = exact || prefix;
-      }
+      const utter = new window.SpeechSynthesisUtterance(cleanText);
+      utter.lang = targetLang === 'vi' ? 'vi-VN' : 'en-US';
+      utter.volume = vol;
+      utter.rate = rate;
+      if (voice) utter.voice = voice;
+      const estMs = Math.max(800, Math.round(cleanText.length * 70));
+      utter.onstart = () => {
+        if (seq === this._speakSeq) callbacks.onStart?.(estMs);
+      };
+      utter.onend = () => {
+        if (seq === this._speakSeq) callbacks.onEnd?.();
+      };
+      utter.onerror = () => {
+        if (seq === this._speakSeq) callbacks.onEnd?.();
+      };
+      callbacks.onStart?.(estMs);
       synth.speak(utter);
       return true;
     } catch {
@@ -627,14 +1105,84 @@ export class VoiceBridgeSpeechController {
     }
   }
 
+  /**
+   * Speaks translated text with natural Vietnamese (`vi-VN`) or English (`en-US`) prosody.
+   *
+   * Priority for Vietnamese (`targetLang === 'vi'`):
+   *  1. High-naturalness native browser Neural voice (e.g. `Microsoft HoaiMy Online (Natural)`) if installed
+   *  2. Same-origin `/api/tts` Neural Vietnamese MP3 decoded via Web Audio API (zero robotic SAPI5 accent + real PCM waveform)
+   *  3. Direct client-side Google Neural Vietnamese TTS (`referrerPolicy="no-referrer"`, works on static GitHub Pages)
+   *  4. Matching-language local `vi-VN` voice (NEVER falls back to English `Microsoft David` reading Vietnamese!)
+   *
+   * @param {string} text
+   * @param {'vi'|'en'} [targetLang='vi']
+   * @param {{
+   *   volume?: number,
+   *   rate?: number,
+   *   onStart?: (durationMs: number) => void,
+   *   onEnd?: () => void,
+   *   onPcmDecoded?: (pcm: Float32Array, sampleRate: number, durationMs: number) => void
+   * }} [opts]
+   * @returns {boolean}
+   */
+  speak(text, targetLang = 'vi', opts = {}) {
+    if (!VoiceBridgeSpeechController.isTtsSupported()) return false;
+    const clean = decodeHtmlEntities(String(text ?? '')).replace(/\s+/g, ' ').trim();
+    if (!clean) return false;
+
+    const lang = targetLang === 'en' ? 'en' : 'vi';
+    const vol = Math.max(0, Math.min(1, Number.isFinite(Number(opts.volume)) ? Number(opts.volume) : 0.9));
+    // Slightly gentler speaking rate (0.98) for Vietnamese gives clearer 6-tone articulation
+    const defaultRate = lang === 'vi' ? 0.98 : 1.0;
+    const rate = Math.max(0.65, Math.min(1.45, Number.isFinite(Number(opts.rate)) ? Number(opts.rate) : defaultRate));
+    const callbacks = {
+      onStart: typeof opts.onStart === 'function' ? opts.onStart : null,
+      onEnd: typeof opts.onEnd === 'function' ? opts.onEnd : null,
+      onPcmDecoded: typeof opts.onPcmDecoded === 'function' ? opts.onPcmDecoded : null,
+    };
+
+    this.stopSpeaking();
+    const seq = this._speakSeq;
+    const { voice: bestVoice, score: bestScore } = this._pickBestBrowserVoice(lang);
+
+    // If user's browser already exposes a genuine Neural/Natural voice for this language (score >= 95),
+    // or for English when offline, we still prefer `/api/tts` when available for Vietnamese so real voice PCM drives VU LEDs.
+    (async () => {
+      // 1. Try local backend Neural TTS first (decodes real voice PCM + natural Vietnamese Neural voice)
+      const playedBackend = await this._tryPlayBackendNeuralTts(clean, lang, vol, rate, seq, callbacks);
+      if (playedBackend || seq !== this._speakSeq) return;
+
+      // 2. If browser has a true Neural/Online Natural voice (e.g., Edge HoaiMy Online Natural, score >= 95), use it
+      if (bestVoice && bestScore >= 95) {
+        if (this._speakWithBrowserSynthesis(clean, lang, bestVoice, vol, rate, seq, callbacks)) return;
+      }
+
+      // 3. Pure client-side Neural TTS stream (works directly on GitHub Pages & Windows Chrome with 0 vi-VN SAPI voices!)
+      const chunks = splitTtsNaturalChunks(clean, 175);
+      const playedClientNeural = await this._tryPlayClientNeuralTtsChunks(chunks, lang, vol, rate, seq, callbacks);
+      if (playedClientNeural || seq !== this._speakSeq) return;
+
+      // 4. Offline fallback: ONLY use browser speechSynthesis if a matching-language voice exists (bestScore > 0)
+      if (bestVoice && bestScore > 0) {
+        this._speakWithBrowserSynthesis(clean, lang, bestVoice, vol, rate, seq, callbacks);
+      } else {
+        callbacks.onEnd?.();
+      }
+    })();
+
+    return true;
+  }
+
   destroy() {
     this.stopListening();
-    if (VoiceBridgeSpeechController.isTtsSupported()) {
+    this.stopSpeaking();
+    if (this._ttsAudioCtx) {
       try {
-        window.speechSynthesis.cancel();
+        this._ttsAudioCtx.close?.();
       } catch {
         // Ignore
       }
+      this._ttsAudioCtx = null;
     }
   }
 }

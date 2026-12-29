@@ -6708,17 +6708,19 @@ export class VirtualBreadboardStudio {
 
     // Keep live voice monitor gate strictly synced even between UI snapshots
     const liveMonitorActive = this._syncLiveMicMonitorGate(now);
+    const ttsMonitorActive = now < (this._ttsPlayingUntilMs || 0);
 
     const shouldSilence = (
       !this._spkStreaming ||
       this._spkMuted ||
       !hwOk ||
       !fpgaActive ||
-      liveMonitorActive
+      liveMonitorActive ||
+      ttsMonitorActive
     );
 
     if (shouldSilence) {
-      if (!hwOk || !fpgaActive || liveMonitorActive) {
+      if (!hwOk || !fpgaActive || liveMonitorActive || ttsMonitorActive) {
         this._clearSpeakerStreamQueue();
       }
       const prev = this._streamPrevOutSample;
@@ -7127,25 +7129,57 @@ export class VirtualBreadboardStudio {
       : Boolean(this._dom?.trAutoSpeak?.checked !== false);
 
     if (spkReady) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const dur = Math.max(0.4, Math.min(1.6, res.translatedText.length * 0.055));
-      const cadence = synthesizeVoiceCadencePcm(dur, 48000);
-      if (useRealRtl) {
-        const chunk = cadence.subarray(0, Math.min(cadence.length, 2048));
-        this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(3, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
-        this._sim.enqueueUartRxBytes(encodeVoiceBridgeFlushCommand(), VB_UART_BAUD, 100_000_000);
-        this._sim.enqueueUartRxBytes(encodeVoiceBridgeAudioFrames(chunk, 0.5), VB_UART_BAUD, 100_000_000);
-      } else if (this._micSource !== 'live_mic') {
-        this.runtime.pushExternalMicSamples(cadence, 'custom_pcm');
-        if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
-          this._sim.pushExternalMicSamples(cadence, 48000, 'custom_pcm');
+      const willSpeakAudibly = Boolean(wantSpeak && !this._spkMuted);
+
+      if (willSpeakAudibly) {
+        // Gate out the sub-real-time FPGA ring-buffer drone so ONLY pure natural Neural TTS plays audibly
+        this._ttsPlayingUntilMs = nowMs + Math.max(1500, Math.round(res.translatedText.length * 85));
+        this._clearSpeakerStreamQueue?.();
+      }
+
+      const streamWaveformToHardware = (pcmWave) => {
+        if (useRealRtl) {
+          const chunk = pcmWave.subarray(0, Math.min(pcmWave.length, 2048));
+          this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(3, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
+          this._sim.enqueueUartRxBytes(encodeVoiceBridgeFlushCommand(), VB_UART_BAUD, 100_000_000);
+          this._sim.enqueueUartRxBytes(encodeVoiceBridgeAudioFrames(chunk, 0.5), VB_UART_BAUD, 100_000_000);
+          this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(0, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
+        } else if (this._micSource !== 'live_mic') {
+          this.runtime.pushExternalMicSamples(pcmWave, 'custom_pcm');
+          if (this._sim && typeof this._sim.pushExternalMicSamples === 'function') {
+            this._sim.pushExternalMicSamples(pcmWave, 48000, 'custom_pcm');
+          }
         }
-      }
-      if (wantSpeak && !this._spkMuted) {
+      };
+
+      // Pulse VU LEDs immediately with a short cadence envelope; if real Neural TTS PCM decodes, replace with real voice PCM!
+      streamWaveformToHardware(synthesizeVoiceCadencePcm(dur, 48000));
+
+      if (willSpeakAudibly) {
         const ctrl = this._ensureTranslatorSpeech();
-        ttsSpoken = ctrl.speak(res.translatedText, targetLang, { volume: this._spkVolume });
+        ttsSpoken = ctrl.speak(res.translatedText, targetLang, {
+          volume: this._spkVolume,
+          onStart: (durationMs) => {
+            const tNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            this._ttsPlayingUntilMs = tNow + Math.max(800, Number(durationMs) || 1800) + 350;
+            this._clearSpeakerStreamQueue?.();
+          },
+          onPcmDecoded: (voicePcm) => {
+            if (voicePcm && voicePcm.length > 64) {
+              streamWaveformToHardware(voicePcm);
+            }
+          },
+          onEnd: () => {
+            const tNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            // Keep brief 300ms post-speech tail muted so residual FIFO samples drain silently
+            this._ttsPlayingUntilMs = tNow + 300;
+            this._clearSpeakerStreamQueue?.();
+          },
+        });
       }
-    }
-    if (useRealRtl) {
+    } else if (useRealRtl) {
       this._sim.enqueueUartRxBytes(encodeVoiceBridgeStatusCommand(0, false, dir === 'en-vi'), VB_UART_BAUD, 100_000_000);
     }
 
